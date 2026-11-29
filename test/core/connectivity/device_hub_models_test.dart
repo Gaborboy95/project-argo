@@ -290,7 +290,8 @@ void main() {
       carPlayTarget: _address.toLowerCase(),
     );
     expect(connecting.first.id, _phoneId);
-    expect(connecting.first.selected && connecting.first.paired, isTrue);
+    expect(connecting.first.selected && connecting.first.saved, isTrue);
+    expect(connecting.first.paired, isFalse);
     expect(connecting.first.connected, isFalse);
     expect(connecting.first.connecting, isTrue);
     expect(connecting.last.connecting, isFalse);

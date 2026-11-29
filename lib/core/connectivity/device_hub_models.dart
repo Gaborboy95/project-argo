@@ -140,6 +140,7 @@ final class DeviceHubDevice {
     required this.protocol,
     required this.selected,
     required this.paired,
+    this.saved = false,
     required this.connected,
     required this.connecting,
     this.address,
@@ -157,7 +158,7 @@ final class DeviceHubDevice {
   final List<ProjectionSession> sessions;
   final Set<ProjectionProtocol> protocols;
   final ProjectionProtocol? protocol;
-  final bool selected, paired, connected, connecting;
+  final bool selected, paired, saved, connected, connecting;
   final bool bluetoothOnly;
   final bool audioSource, mediaConnected;
 
@@ -407,7 +408,8 @@ List<DeviceHubDevice> buildDeviceInventory(
           connectivity.music?['phase'] == 'connected' &&
           connectivity.music?['source'] is Map,
       selected: current.id == normalizedSelection,
-      paired: current.remembered || current.endpoints.any((e) => e.paired),
+      saved: current.remembered,
+      paired: current.endpoints.any((e) => e.paired),
       connected: established || current.endpoints.any((e) => e.connected),
       connecting:
           !established &&

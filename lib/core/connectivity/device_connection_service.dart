@@ -86,6 +86,8 @@ class DeviceConnectionService {
   String get selectedId => _selectedId;
   bool get autoConnect => settings.get(AppSettingKeys.autoConnectPhone);
   bool get carPlayAvailable => carPlay?.available == true;
+  String? get carPlayTransport =>
+      carPlay?.current['settings']?['transport'] as String?;
   bool busy = false;
   String? error;
   ProjectionProtocol? pairingProtocol;
@@ -147,6 +149,23 @@ class DeviceConnectionService {
     if (_closed || _reconciling) return;
     _reconciling = true;
     try {
+      final cp = carPlay;
+      final addingCarPlay = pairingProtocol == ProjectionProtocol.carPlay;
+      final cpAddress = cp?.current['running'] == true
+          ? bluetoothAddress(cp!.current['target'] as String? ?? '')
+          : null;
+      if (addingCarPlay && cpAddress != null) {
+        // An explicit add and a new native peer selection allow re-pairing.
+        _forgotten.remove('bluetooth:$cpAddress');
+      } else if (addingCarPlay &&
+          !busy &&
+          cp?.available == true &&
+          cp!.current['running'] == false) {
+        pairingProtocol = null;
+        error =
+            cp.current['connection_error'] as String? ??
+            'CarPlay pairing ended. Add the iPhone to try again.';
+      }
       _refreshInventory();
       for (final device in _devices) {
         if (!device.paired && device.sessions.isEmpty) continue;
@@ -177,9 +196,6 @@ class DeviceConnectionService {
           projectionIds: bindings,
         );
       }
-      final cpAddress = bluetoothAddress(
-        carPlay?.current['target'] as String? ?? '',
-      );
       final pairedDevice = pairingProtocol == ProjectionProtocol.carPlay
           ? _devices
                 .where(
@@ -251,18 +267,27 @@ class DeviceConnectionService {
   void _refreshInventory() {
     final requested = _devices.where((d) => d.id == _requestingId).firstOrNull;
     final target = carPlay?.current['target'] as String? ?? '';
-    _devices = buildDeviceInventory(
-      connectivity,
-      projection.current,
-      remembered: _remembered.values.toList(),
-      selectedId: _selectedId,
-      carPlayRunning: carPlay?.current['running'] == true,
-      carPlayTarget: target.isNotEmpty
-          ? target
-          : requested?.protocol == ProjectionProtocol.carPlay
-          ? requested!.id
-          : '',
-    ).where((d) => !_forgotten.contains(d.id)).toList(growable: false);
+    _devices =
+        buildDeviceInventory(
+              connectivity,
+              projection.current,
+              remembered: _remembered.values.toList(),
+              selectedId: _selectedId,
+              carPlayRunning: carPlay?.current['running'] == true,
+              carPlayTarget: target.isNotEmpty
+                  ? target
+                  : requested?.protocol == ProjectionProtocol.carPlay
+                  ? requested!.id
+                  : '',
+            )
+            .where(
+              (d) =>
+                  !_forgotten.contains(d.id) ||
+                  pairingProtocol == ProjectionProtocol.androidAuto &&
+                      !d.paired &&
+                      d.endpoints.isNotEmpty,
+            )
+            .toList(growable: false);
   }
 
   void _incomingSession() {
@@ -352,7 +377,15 @@ class DeviceConnectionService {
     if (selected == null || selected.protocol == null) return;
     final ready = switch (selected.protocol!) {
       ProjectionProtocol.carPlay =>
-        carPlayAvailable && carPlay!.current['settings']?['enabled'] == true,
+        carPlayAvailable &&
+            carPlay!.current['settings']?['enabled'] == true &&
+            (carPlayTransport != 'host_wireless' ||
+                selected.endpoints.any(
+                  (endpoint) =>
+                      endpoint.paired &&
+                      (connectivity.adapter.isEmpty ||
+                          endpoint.adapterId == connectivity.adapter),
+                )),
       ProjectionProtocol.androidAuto =>
         connectivity.daemonConnected &&
             connectivity.available &&
@@ -436,6 +469,8 @@ class DeviceConnectionService {
       throw StateError('CarPlay receiver is unavailable.');
     }
     await action();
+    final failure = cp.failure;
+    if (failure != null) throw StateError(failure.summary);
     await cp.refresh();
     if (cp.failure != null) throw StateError(cp.failure!.summary);
   }
@@ -800,10 +835,14 @@ class DeviceConnectionService {
   });
 
   Future<void> beginPairing(ProjectionProtocol protocol) {
+    if (!busy && pairingProtocol == protocol) return Future.value();
     _cancelStartup();
     final intent = ++_intent;
     _notify();
     return _enqueue(() async {
+      _check(intent);
+      if (pairingProtocol == protocol) return;
+      pairingProtocol = null;
       await _stopCarPlay();
       await _stopAndroidAuto();
       await _stopDiscovery();
@@ -812,7 +851,6 @@ class DeviceConnectionService {
       _pairingKnown
         ..clear()
         ..addAll(_devices.where((d) => d.paired).map((d) => d.id));
-      pairingProtocol = protocol;
       if (protocol == ProjectionProtocol.carPlay) {
         final cp = carPlay;
         if (cp == null || cp.current['settings']?['enabled'] != true) {
@@ -821,7 +859,6 @@ class DeviceConnectionService {
         _check(intent);
         if (cp.current['settings']?['transport'] == 'host_wireless' &&
             cp.current['file_identity_ready'] == false) {
-          pairingProtocol = null;
           throw StateError(
             'Configure the CarPlay accessory certificate and private key first.',
           );
@@ -840,6 +877,9 @@ class DeviceConnectionService {
         }
         await backend.connectivityCommand('discover', accept: true);
       }
+      // Connect preflight polls can still carry the previous receiver's target.
+      // Accept a peer only after the new pairing operation has completed.
+      pairingProtocol = protocol;
     });
   }
 
@@ -862,6 +902,7 @@ class DeviceConnectionService {
       throw StateError('Choose this device’s Bluetooth controller first.');
     }
     await backend.connectivityCommand('pair', target: endpoint.id);
+    _forgotten.remove(id);
   });
 
   Future<void> forget(String id) {
@@ -871,11 +912,6 @@ class DeviceConnectionService {
     return _enqueue(() async {
       final device = _device(id);
       final pairings = device.endpoints.where((d) => d.paired).toList();
-      if (device.bluetoothAddress != null && pairings.isEmpty) {
-        throw StateError(
-          'Connect the phone’s Bluetooth controller before removing its pairing.',
-        );
-      }
       // The Link controller disappears when its receiver stops. Remove its
       // bonds while the controller still exists, then finish device cleanup.
       for (final endpoint in pairings) {
@@ -885,9 +921,16 @@ class DeviceConnectionService {
               !connectivity.devices.any((d) => d.id == endpoint.id && d.paired),
         );
       }
-      await _disconnectDevice(id);
+      if (device.connected || device.connecting || _requestingId == id) {
+        await _disconnectDevice(id);
+      }
       _forgotten.add(id);
       _remembered.remove(id);
+      final legacy = settings.get(AppSettingKeys.connectivityPhone);
+      if (device.address != null &&
+          bluetoothAddress(legacy.split('/').last) == device.address) {
+        await settings.reset(AppSettingKeys.connectivityPhone);
+      }
       if (_selectedId == id) await _select('');
       _schedulePersist();
     });

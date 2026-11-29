@@ -126,7 +126,7 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
                 const SizedBox(height: 8),
                 Text(
                   pairing == ProjectionProtocol.carPlay
-                      ? 'Use the connection method selected in CarPlay settings. For USB, plug in your iPhone and allow CarPlay. For wireless, open Bluetooth settings on your iPhone and choose Argo CarPlay; approve pairing in Argo and allow CarPlay on your phone.'
+                      ? _carPlayPairingInstructions(service)
                       : 'Open Bluetooth settings on your Android phone. Choose the phone below to pair; approve any matching code in Argo.',
                 ),
                 Align(
@@ -171,6 +171,29 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
     },
   );
 
+  String _carPlayPairingInstructions(DeviceConnectionService service) {
+    final method = service.carPlayTransport;
+    if (method == 'usb') return 'Plug in your iPhone and allow CarPlay.';
+    var name = 'Argo CarPlay';
+    if (method == 'host_wireless') {
+      final state = service.connectivity;
+      final radio = state.adapters
+          .where((r) => r.id == state.adapter)
+          .firstOrNull;
+      final label = radio?.name ?? '';
+      final suffix = ' (${radio?.id})';
+      name = label.endsWith(suffix)
+          ? label.substring(0, label.length - suffix.length).trim()
+          : label.trim();
+      if (name == radio?.id) name = '';
+    }
+    if (method != 'host_wireless' && method != 'wireless') {
+      return 'Follow the connection method selected in CarPlay settings.';
+    }
+    final device = name.isEmpty ? 'this computer’s Bluetooth name' : '“$name”';
+    return 'On your iPhone, open Bluetooth settings and choose $device. Approve pairing in Argo and allow CarPlay on your iPhone.';
+  }
+
   Widget _phone(
     DeviceHubDevice device, {
     required bool ready,
@@ -192,14 +215,23 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
         device.id.startsWith('projection:') &&
         device.bluetoothAddress == null &&
         device.protocol != null;
-    final connectable = device.paired || usbProjection;
+    final connectable =
+        device.paired ||
+        usbProjection ||
+        device.saved &&
+            device.protocol == ProjectionProtocol.carPlay &&
+            service.carPlayTransport != 'host_wireless';
     final linkCandidates =
         usbProjection &&
             device.liveSessions.any(
               (session) => session.device.transport == ProjectionTransport.usb,
             )
         ? service.devices
-              .where((phone) => phone.bluetoothAddress != null && phone.paired)
+              .where(
+                (phone) =>
+                    phone.bluetoothAddress != null &&
+                    (phone.paired || phone.saved),
+              )
               .toList()
         : const <DeviceHubDevice>[];
     final identified = device.protocol != null || device.bluetoothOnly;
@@ -220,6 +252,8 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
               : 'Connected'
         : device.paired
         ? 'Disconnected'
+        : device.saved
+        ? 'Saved'
         : 'Nearby';
     return ArgoDeviceChoice(
       key: ValueKey(device.id),
@@ -294,7 +328,7 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
                     icon: const Icon(Icons.link_off),
                     label: const Text('Disconnect device'),
                   )
-                else if (!connectable)
+                else if (!connectable && device.endpoints.isNotEmpty)
                   FilledButton.icon(
                     key: ValueKey('device-pair:${device.id}'),
                     onPressed: ready && pairing
@@ -348,7 +382,7 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
                       child: Text('Link to saved phone'),
                     ),
                   ),
-                if (device.paired)
+                if (device.saved || device.paired)
                   TextButton(
                     key: ValueKey('device-forget:${device.id}'),
                     onPressed: ready
@@ -356,7 +390,9 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
                             if (await confirmArgoAction(
                                   context,
                                   title: 'Forget ${device.name}?',
-                                  explanation: 'Disconnect this device and remove its saved pairings and connection preferences from Argo.',
+                                  explanation: device.paired
+                                      ? 'Remove this phone from Argo and unpair it from the available Bluetooth controllers.'
+                                      : 'Remove this saved phone and its connection preferences from Argo. Pairings on disconnected Bluetooth controllers must be removed separately.',
                                   action: 'Forget device',
                                 ) &&
                                 mounted) {

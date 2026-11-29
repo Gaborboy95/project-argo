@@ -16,6 +16,7 @@ DeviceHubDevice phone({
   ProjectionProtocol? protocol = ProjectionProtocol.carPlay,
   bool bluetoothOnly = false,
   bool paired = true,
+  bool saved = false,
   bool connected = false,
   bool connecting = false,
   bool projecting = false,
@@ -48,6 +49,7 @@ DeviceHubDevice phone({
   bluetoothOnly: bluetoothOnly,
   selected: true,
   paired: paired,
+  saved: saved,
   connected: connected,
   connecting: connecting,
   audioSource: audioSource,
@@ -375,6 +377,48 @@ void main() {
     },
   );
 
+  testWidgets('a saved phone without a Bluetooth bond can be forgotten', (
+    tester,
+  ) async {
+    final hub = _Hub()..devices = [phone(saved: true, paired: false)];
+    await tester.pumpWidget(_page(hub));
+    expect(find.text('CarPlay · Saved'), findsOneWidget);
+    await tap(tester, find.byKey(const ValueKey('device-forget:$_id')));
+    expect(
+      find.textContaining('disconnected Bluetooth controllers'),
+      findsOneWidget,
+    );
+    await tap(tester, find.widgetWithText(FilledButton, 'Forget device'));
+    expect(hub.actions, [('forget', _id)]);
+    await tester.pumpWidget(const SizedBox());
+    await hub.events.close();
+  });
+
+  testWidgets(
+    'host pairing shows the selected Bluetooth alias or the computer name hint',
+    (tester) async {
+      final hub = _Hub()
+        ..carPlayTransport = 'host_wireless'
+        ..pairingProtocol = ProjectionProtocol.carPlay
+        ..connectivity = const ConnectivitySnapshot(
+          adapter: 'hci0',
+          adapters: [ConnectivityRadio('hci0', 'PhaetonLink (hci0)')],
+        );
+      await tester.pumpWidget(_page(hub));
+      expect(find.textContaining('choose “PhaetonLink”'), findsOneWidget);
+      expect(find.byKey(const ValueKey('add-iphone')), findsNothing);
+      hub.connectivity = const ConnectivitySnapshot(adapter: 'hci0');
+      hub.events.add(null);
+      await tester.pump();
+      expect(
+        find.textContaining('this computer’s Bluetooth name'),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox());
+      await hub.events.close();
+    },
+  );
+
   testWidgets('forget confirms once for the entire device', (tester) async {
     final hub = _Hub()..devices = [phone()];
     await tester.pumpWidget(_page(hub));
@@ -406,7 +450,7 @@ void main() {
       await tap(tester, find.byKey(const ValueKey('add-iphone')));
       expect(hub.pairingChoices, [ProjectionProtocol.carPlay]);
       expect(find.text('Adding CarPlay phone'), findsOneWidget);
-      expect(find.textContaining('choose Argo CarPlay'), findsOneWidget);
+      expect(find.textContaining('choose “Argo CarPlay”'), findsOneWidget);
       await tap(tester, find.byKey(const ValueKey('cancel-device-pairing')));
       expect(hub.actions, [('cancelPairing', '')]);
       await tap(tester, find.byKey(const ValueKey('add-android-phone')));
@@ -475,6 +519,8 @@ class _Hub implements DeviceConnectionService {
   );
   @override
   bool carPlayAvailable = true;
+  @override
+  String? carPlayTransport = 'wireless';
   final events = StreamController<void>.broadcast(sync: true);
   final actions = <(String, String)>[];
   final protocolChoices = <(String, ProjectionProtocol?)>[];

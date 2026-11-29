@@ -273,6 +273,92 @@ void main() {
     expect(fixture.hub.error, isNull);
   });
 
+  test('startup host CarPlay waits for the selected phone’s bond on the host controller', () async {
+    final fixture = await _Fixture.create(
+      selected: _cp,
+      auto: false,
+      phones: const [],
+      remembered: [
+        RememberedPhone(
+          id: _cp,
+          name: 'Saved on Link',
+          address: _cpAddress,
+          protocol: ProjectionProtocol.carPlay,
+        ),
+      ],
+    );
+    addTearDown(fixture.close);
+    fixture.carPlay.current['settings']['transport'] = 'host_wireless';
+    await fixture.hub.setAutoConnect(true);
+    fixture.backend.phones = [
+      _phone(_cpEndpoint, protocol: ProjectionProtocol.carPlay),
+    ];
+    fixture.backend.publish();
+    await _drain();
+    expect(fixture.calls, isEmpty);
+    fixture.backend.phones = [
+      _phone('hci0/$_cpAddress', protocol: ProjectionProtocol.carPlay),
+    ];
+    fixture.backend.publish();
+    await _drain();
+    expect(fixture.calls, contains('cp.connect:$_cpAddress'));
+  });
+
+  test(
+    'stale target during connect preflight cannot finish a new pairing',
+    () async {
+      final fixture = await _Fixture.create(selected: _aa);
+      addTearDown(fixture.close);
+      fixture.carPlay.publish(running: false, target: _cpAddress);
+      await fixture.hub.beginPairing(ProjectionProtocol.carPlay);
+      expect(fixture.hub.selectedId, _aa);
+      expect(fixture.hub.pairingProtocol, ProjectionProtocol.carPlay);
+      await fixture.hub.beginPairing(ProjectionProtocol.carPlay);
+      expect(fixture.calls, ['cp.connect:']);
+      fixture.carPlay.publish(running: false, phase: 'Disconnected');
+      expect(fixture.hub.pairingProtocol, isNull);
+      await fixture.hub.beginPairing(ProjectionProtocol.carPlay);
+      expect(fixture.calls, ['cp.connect:', 'cp.connect:']);
+    },
+  );
+
+  test('forget without a controller clears the saved phone and permits explicit re-pairing', () async {
+    final fixture = await _Fixture.create(
+      selected: _cp,
+      phones: const [],
+      remembered: [
+        RememberedPhone(
+          id: _cp,
+          address: _cpAddress,
+          name: 'Saved iPhone',
+          protocol: ProjectionProtocol.carPlay,
+        ),
+      ],
+    );
+    addTearDown(fixture.close);
+    await fixture.settings.set(AppSettingKeys.connectivityPhone, _cpEndpoint);
+    await fixture.hub.forget(_cp);
+    await _drain();
+    expect(fixture.hub.error, isNull);
+    expect(fixture.hub.selectedId, isEmpty);
+    expect(fixture.settings.get(AppSettingKeys.connectivityPhone), isEmpty);
+    expect(
+      jsonDecode(fixture.settings.get(AppSettingKeys.deviceInventory)),
+      isEmpty,
+    );
+    expect(fixture.calls, isEmpty);
+    fixture.backend.phones = [
+      _phone(_cpEndpoint, protocol: ProjectionProtocol.carPlay),
+    ];
+    fixture.backend.publish();
+    expect(fixture.hub.selectedId, isEmpty);
+    await fixture.hub.beginPairing(ProjectionProtocol.carPlay);
+    expect(fixture.hub.selectedId, isEmpty);
+    fixture.carPlay.publish(target: _cpAddress);
+    expect(fixture.hub.selectedId, _cp);
+    expect(fixture.hub.devices.single.paired, isTrue);
+  });
+
   test(
     'adding an iPhone binds the native selected peer to one remembered device',
     () async {
@@ -1054,6 +1140,8 @@ class _CarPlay implements CarPlaySettingsService {
   Future<void> connect() => connectDevice('');
   @override
   Future<void> connectDevice(String address) async {
+    // The production service publishes the previous native status before connect.
+    publish();
     calls.add('cp.connect:$address');
     publish(running: true, phase: 'Waiting for iPhone', target: address);
   }
