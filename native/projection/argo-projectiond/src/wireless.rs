@@ -227,8 +227,12 @@ pub async fn run(
                 if r.action=="forget" && c.state.borrow().music.as_ref().is_some_and(|m|m.device==r.target) {
                     let _=music_requests.try_send(Request{generation:0,device:String::new(),device_generation:0, action:"musicDisconnect".into(),target:r.target.clone(),accept:false,prompt:0});
                 }
+                let connect = r.action == "connect";
+                let operation = ((connect || r.action == "select") && r.prompt != 0).then_some(r.prompt);
                 let result = process_request(r, &bt, &host, &state, &mut activity, &mut discovery, &mut pairing).await;
-                if let Err(e) = result { c.state.send_modify(|s| s.detail = e); }
+                if result.is_err() || operation.is_some() {
+                    c.state.send_modify(|s| s.connection_command_finished(connect, operation, activity.is_some(), result.err()));
+                }
             }
         }
     }
@@ -510,10 +514,7 @@ async fn process_request(
                 return Err("Enable wireless first".into());
             }
             if host.readiness != 0 {
-                return Err(
-                    "Projection identity/native engine is not ready; pairing remains available"
-                        .into(),
-                );
+                return Err(host.readiness_detail.clone());
             }
             config.require_selected_adapter(&config.selected)?;
             let device = bt.device(&config.selected)?;

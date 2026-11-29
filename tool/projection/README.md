@@ -31,7 +31,7 @@ libraries. Hardware daemon builds select `linux-usb,linux-media`. Required runti
 media plugins include H.264 decoding and PipeWire audio output.
 
 On Debian/Ubuntu, provisioning is an explicit administrator action. Typical packages
-include build-essential, pkg-config, cmake, ninja-build, openssl, usbutils,
+include build-essential, pkg-config, cmake, ninja-build, openssl, libssl-dev, usbutils,
 libudev-dev, libdbus-1-dev, libgbm-dev, libegl-dev, libvulkan-dev,
 libgstreamer1.0-dev, libgstreamer-plugins-base1.0-dev, gstreamer1.0-tools,
 gstreamer1.0-plugins-base/good/bad, gstreamer1.0-libav, gstreamer1.0-pipewire,
@@ -222,7 +222,10 @@ image and engine together.
 ## Identity and USB permissions
 
 Use existing external daemon identity files. The [configuration contract](../../docs/configuration.md#projection)
-requires PEM certificates and a PKCS#8 `BEGIN PRIVATE KEY` PEM. No credentials or
+requires PEM certificates and a PKCS#8 `BEGIN PRIVATE KEY` PEM. For a provisioned
+X.509 v1 head-unit certificate, the daemon uses OpenSSL to read the leaf public
+key and checks it against the TLS signer before offering the original certificate
+to the phone. No credentials or
 phone-accepted self-signed generation workflow are supplied here. Wireless TLS
 signature verification is distinct from the legacy USB certificate policy.
 

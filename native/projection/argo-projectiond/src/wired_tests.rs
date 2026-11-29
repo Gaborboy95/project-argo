@@ -92,6 +92,49 @@ impl Drop for IdentityFixture {
 }
 
 #[test]
+fn legacy_local_v1_identity_keeps_the_issued_der_and_requires_a_matching_key() {
+    let fixture = IdentityFixture::new();
+    let template =
+        openssl::x509::X509::from_pem(&std::fs::read(&fixture.identity.certificate).unwrap())
+            .unwrap();
+    let signer = openssl::pkey::PKey::private_key_from_pem(
+        &std::fs::read(&fixture.identity.private_key).unwrap(),
+    )
+    .unwrap();
+    let mut leaf = openssl::x509::X509::builder().unwrap();
+    leaf.set_version(0).unwrap();
+    leaf.set_serial_number(template.serial_number()).unwrap();
+    leaf.set_not_before(template.not_before()).unwrap();
+    leaf.set_not_after(template.not_after()).unwrap();
+    leaf.set_subject_name(template.subject_name()).unwrap();
+    leaf.set_issuer_name(template.issuer_name()).unwrap();
+    leaf.set_pubkey(&signer).unwrap();
+    leaf.sign(&signer, openssl::hash::MessageDigest::sha256())
+        .unwrap();
+    let leaf = leaf.build();
+    std::fs::write(&fixture.identity.certificate, leaf.to_pem().unwrap()).unwrap();
+    assert_eq!(leaf.version(), 0);
+    let key = fixture
+        .identity
+        .certified_key(&rustls::crypto::ring::default_provider())
+        .unwrap();
+    assert_eq!(key.cert[0].as_ref(), leaf.to_der().unwrap());
+    assert!(AaTls::new(&fixture.identity).is_ok());
+    assert!(AaTls::test_wireless(&fixture.identity).is_ok());
+
+    let other = IdentityFixture::new();
+    let mismatch = AndroidAutoIdentity {
+        certificate: fixture.identity.certificate.clone(),
+        private_key: other.identity.private_key.clone(),
+    };
+    assert_eq!(
+        mismatch.validate_files(),
+        Err(crate::identity::IdentityError::CertificateKeyMismatch)
+    );
+    assert!(AaTls::test_wireless(&mismatch).is_err());
+}
+
+#[test]
 fn argo_rsa_identity_tls12_memory_handshake_and_encrypted_exchange() {
     let fixture = IdentityFixture::new();
     let mut phone = fixture.server();

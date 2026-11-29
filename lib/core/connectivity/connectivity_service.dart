@@ -187,9 +187,17 @@ final class ConnectivitySnapshot {
     this.voice,
     this.stopped,
     this.wirelessAvailable,
+    this.wirelessDisabled,
+    this.connectResult,
   });
   final bool daemonConnected;
   final bool? wirelessAvailable;
+
+  /// Explicit Disable survives temporary radio contention. Older daemons omit it.
+  final bool? wirelessDisabled;
+
+  /// Absent on daemons predating per-request wireless selection/start results.
+  final ({int operation, String? error})? connectResult;
   final bool available, enabled, discovering, wifiConnected;
   final List<ConnectivityRadio> adapters, networks;
   final List<ConnectivityDevice> devices;
@@ -251,6 +259,7 @@ final class ConnectivitySnapshot {
         )
         .toList(growable: false);
     final p = j['prompt'];
+    final result = j['connect_result'] as Map<String, dynamic>?;
     final adapters = _radios(radios('adapters'));
     Map<String, dynamic>? state(String key) {
       final value = j[key] as Map<String, dynamic>?;
@@ -269,6 +278,13 @@ final class ConnectivitySnapshot {
       voice: state('voice'),
       stopped: j['stopped'] as int?,
       wirelessAvailable: j['wireless_available'] as bool?,
+      wirelessDisabled: j['wireless_disabled'] as bool?,
+      connectResult: result == null
+          ? null
+          : (
+              operation: result['operation'] as int,
+              error: result['error'] as String?,
+            ),
       available: j['phase'] != 'unavailable',
       adapters: adapters,
       networks: _radios(radios('networks')),

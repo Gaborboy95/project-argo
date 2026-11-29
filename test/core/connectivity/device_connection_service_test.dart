@@ -125,6 +125,135 @@ void main() {
     },
   );
 
+  test(
+    'host CarPlay releases the shared Wi-Fi before AA checks readiness',
+    () async {
+      final fixture = await _Fixture.create(selected: _cp);
+      addTearDown(fixture.close);
+      fixture.carPlay.current['settings']['transport'] = 'host_wireless';
+      await fixture.hub.connect(_cp);
+      fixture.backend.wirelessReady = false;
+      fixture.backend.publish();
+      fixture.calls.clear();
+      final switching = fixture.hub.connect(_aa);
+      await _drain();
+      expect(fixture.calls, contains('cp.disconnect'));
+      expect(fixture.calls, isNot(contains('aa.connect:$_aaEndpoint')));
+      fixture.backend.wirelessReady = true;
+      fixture.backend.publish();
+      await switching;
+      expect(fixture.calls, contains('aa.connect:$_aaEndpoint'));
+      expect(fixture.hub.error, isNull);
+    },
+  );
+
+  test(
+    'an explicitly disabled AA receiver does not evict host CarPlay',
+    () async {
+      final fixture = await _Fixture.create(selected: _cp);
+      addTearDown(fixture.close);
+      fixture.backend.wirelessReady = false;
+      fixture.backend.phase = 'disabled';
+      fixture.backend.explicitlyDisabled = true;
+      fixture.carPlay.current['settings']['transport'] = 'host_wireless';
+      await fixture.hub.connect(_cp);
+      expect(fixture.carPlay.current['running'], isTrue);
+      fixture.calls.clear();
+      await fixture.hub.connect(_aa);
+      expect(fixture.calls, isEmpty);
+      expect(fixture.hub.error, contains('Enable wireless Android Auto'));
+    },
+  );
+
+  test(
+    'disabling wireless after host CarPlay starts prevents an AA handoff',
+    () async {
+      final fixture = await _Fixture.create(selected: _cp);
+      addTearDown(fixture.close);
+      fixture.carPlay.current['settings']['transport'] = 'host_wireless';
+      await fixture.hub.connect(_cp);
+      fixture.backend.wirelessReady = false;
+      fixture.backend.explicitlyDisabled = true;
+      fixture.backend.publish();
+      fixture.calls.clear();
+      await fixture.hub.connect(_aa);
+      expect(fixture.calls, isEmpty);
+      expect(fixture.carPlay.current['running'], isTrue);
+      expect(fixture.hub.error, contains('Enable wireless Android Auto'));
+    },
+  );
+
+  for (final action in ['select', 'connect']) {
+    test(
+      'shows the current Android Auto $action rejection even after an identical failure',
+      () async {
+        final fixture = await _Fixture.create(selected: _cp);
+        addTearDown(fixture.close);
+        fixture.backend.connectResult = (operation: 0, error: null);
+        fixture.backend.rejectedAction = action;
+        fixture.backend.phase = 'paired';
+        for (var attempt = 0; attempt < 2; attempt++) {
+          await fixture.hub.connect(_aa);
+          expect(fixture.hub.error, 'Native $action rejection');
+          expect(fixture.hub.busy, isFalse);
+        }
+        if (action == 'select') {
+          expect(fixture.calls, isNot(contains('aa.connect:$_aaEndpoint')));
+        }
+      },
+    );
+  }
+
+  test(
+    'an old command acknowledgement cannot complete the current AA start',
+    () async {
+      final fixture = await _Fixture.create(selected: _aa);
+      addTearDown(fixture.close);
+      fixture.backend.connectResult = (operation: 0, error: null);
+      fixture.backend.withholdStartResult = true;
+      fixture.backend.phase = 'paired';
+      final operation = fixture.hub.connect(_aa);
+      await _drain();
+      expect(fixture.hub.busy, isTrue);
+      expect(fixture.backend.startOperation, isNot(0));
+      fixture.backend.connectResult = (
+        operation: fixture.backend.startOperation - 1,
+        error: 'Older result',
+      );
+      fixture.backend.publish();
+      await _drain();
+      expect(fixture.hub.busy, isTrue);
+      fixture.backend.connectResult = (
+        operation: fixture.backend.startOperation,
+        error: null,
+      );
+      fixture.backend.publish();
+      await operation;
+      expect(fixture.hub.error, isNull);
+    },
+  );
+
+  test('selects the paired endpoint when another controller can see the same Android phone', () async {
+    const paired = 'hci1/$_aaAddress';
+    final fixture = await _Fixture.create(
+      phones: [
+        const ConnectivityDevice(_aaEndpoint, 'Discovered', false, false),
+        _phone(paired, protocol: ProjectionProtocol.androidAuto),
+      ],
+    );
+    addTearDown(fixture.close);
+    await fixture.hub.connect(_aa);
+    expect(
+      fixture.calls,
+      containsAllInOrder([
+        'aa.adapter:hci1',
+        'aa.select:$paired',
+        'aa.connect:$paired',
+      ]),
+    );
+    expect(fixture.hub.error, isNull);
+  });
+
   test('switch to CarPlay waits through Android Auto cleanup', () async {
     final fixture = await _Fixture.create(selected: _aa);
     addTearDown(fixture.close);
@@ -913,8 +1042,15 @@ class _Connectivity implements ConnectivityService {
       selected = _aaEndpoint,
       adapter = 'hci0',
       cleanupError = '';
-  bool autoStop = true, autoForget = true, wirelessReady = true;
+  bool autoStop = true,
+      autoForget = true,
+      wirelessReady = true,
+      explicitlyDisabled = false;
   Completer<void>? selectionGate;
+  ({int operation, String? error})? connectResult;
+  String? rejectedAction;
+  bool withholdStartResult = false;
+  int startOperation = 0;
   String? musicFailure;
   Map<String, dynamic> music = {
     'phase': 'disconnected',
@@ -927,6 +1063,8 @@ class _Connectivity implements ConnectivityService {
     daemonConnected: true,
     enabled: wirelessReady,
     wirelessAvailable: wirelessReady,
+    wirelessDisabled: explicitlyDisabled,
+    connectResult: connectResult,
     phase: phase,
     selected: selected,
     adapter: adapter,
@@ -973,6 +1111,16 @@ class _Connectivity implements ConnectivityService {
     int prompt = 0,
   }) async {
     calls.add('aa.$action:$target');
+    if ((action == 'select' || action == 'connect') && connectResult != null) {
+      if (action == 'connect') startOperation = prompt;
+      if (action == 'connect' && withholdStartResult) return;
+      final rejection = rejectedAction == action
+          ? 'Native $action rejection'
+          : null;
+      connectResult = (operation: prompt, error: rejection);
+      publish();
+      if (rejection != null) return;
+    }
     switch (action) {
       case 'adapter':
         adapter = target;

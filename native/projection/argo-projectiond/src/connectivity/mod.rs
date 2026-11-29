@@ -40,11 +40,18 @@ pub struct Prompt {
     pub name: String,
     pub text: String,
 }
+/// Acknowledges the explicitly tagged select/connect command from Devices.
+#[derive(Clone, Default, Serialize)]
+pub struct ConnectResult {
+    pub operation: u64,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Default, Serialize)]
 pub struct Snapshot {
+    pub connect_result: ConnectResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wireless_available: Option<bool>,
-    #[serde(skip)]
     pub wireless_disabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub music: Option<music::Snapshot>,
@@ -73,6 +80,24 @@ pub struct Snapshot {
     pub ap_frequency_mhz: Option<u32>,
 }
 impl Snapshot {
+    pub(crate) fn connection_command_finished(
+        &mut self,
+        connect: bool,
+        operation: Option<u64>,
+        active_attempt: bool,
+        error: Option<String>,
+    ) {
+        if let Some(detail) = &error {
+            self.detail.clone_from(detail);
+            if connect && !active_attempt {
+                self.phase = "failed".into();
+            }
+        }
+        if let Some(operation) = operation {
+            self.connect_result = ConnectResult { operation, error };
+        }
+    }
+
     /// Availability never creates a connection request or resets an explicit Disable.
     pub fn update_networks(&mut self, radios: Vec<Radio>, projection_enabled: bool) {
         let usable: Vec<_> = radios.iter().filter(|r| r.usable == Some(true)).collect();
@@ -358,6 +383,32 @@ mod tests {
             .request(br#"{"action":"musicConnect","target":"hci0/02:00:00:00:00:01"}"#)
             .unwrap();
         assert!(control.request_current(&requests.try_recv().unwrap()));
+    }
+
+    #[test]
+    fn a_rejected_connect_is_correlated_even_when_an_existing_session_owns_wireless() {
+        let mut snapshot = Snapshot::default();
+        snapshot.connection_command_finished(
+            true,
+            Some(7),
+            false,
+            Some("identity not ready".into()),
+        );
+        assert_eq!(snapshot.phase, "failed");
+        assert_eq!(snapshot.connect_result.operation, 7);
+        assert_eq!(
+            snapshot.connect_result.error.as_deref(),
+            Some("identity not ready")
+        );
+        snapshot.phase = "streaming".into();
+        snapshot.connection_command_finished(true, Some(8), true, Some("busy".into()));
+        assert_eq!(snapshot.phase, "streaming");
+        assert_eq!(snapshot.connect_result.operation, 8);
+        snapshot.connection_command_finished(false, None, false, Some("unrelated command".into()));
+        assert_eq!(snapshot.connect_result.error.as_deref(), Some("busy"));
+        snapshot.connection_command_finished(false, Some(9), true, None);
+        assert_eq!(snapshot.connect_result.operation, 9);
+        assert!(snapshot.connect_result.error.is_none());
     }
 
     #[test]

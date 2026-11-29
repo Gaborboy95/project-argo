@@ -7,7 +7,7 @@ use crate::identity::AndroidAutoIdentity;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme};
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use rustls_pki_types::CertificateDer;
 use std::{
     io::{self, Read, Write},
     sync::Arc,
@@ -108,27 +108,20 @@ impl AaTls {
         Self::with_policy(identity, true)
     }
     fn with_policy(identity: &AndroidAutoIdentity, wireless: bool) -> Result<Self, String> {
-        identity
-            .validate_files()
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let certified = identity
+            .certified_key(&provider)
             .map_err(|error| format!("AA identity: {error:?}"))?;
-        let cert = std::fs::read(&identity.certificate).map_err(|e| e.to_string())?;
-        let key = std::fs::read(&identity.private_key).map_err(|e| e.to_string())?;
-        let certs = CertificateDer::pem_slice_iter(&cert)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        let key = PrivateKeyDer::from_pem_slice(&key).map_err(|e| e.to_string())?;
-        let mut config =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_protocol_versions(&[&rustls::version::TLS12])
-                .map_err(|e| e.to_string())?
-                .dangerous()
-                .with_custom_certificate_verifier(if wireless {
-                    Arc::new(AdmittedWirelessPeer)
-                } else {
-                    Arc::new(AttachedUsbPeer)
-                })
-                .with_client_auth_cert(certs, key)
-                .map_err(|e| e.to_string())?;
+        let mut config = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .map_err(|e| e.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(if wireless {
+                Arc::new(AdmittedWirelessPeer)
+            } else {
+                Arc::new(AttachedUsbPeer)
+            })
+            .with_client_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
         config.enable_sni = false;
         config.resumption = rustls::client::Resumption::disabled();
         let mut connection = ClientConnection::new(

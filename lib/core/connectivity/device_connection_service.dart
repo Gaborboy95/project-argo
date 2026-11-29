@@ -94,10 +94,13 @@ class DeviceConnectionService {
   String _selectedId = '';
   String? _requestingId;
   String? _pairedAndroidId;
+  String? _hostCarPlayInterface;
+  bool get _wirelessReady =>
+      connectivity.wirelessAvailable == true && connectivity.enabled;
   bool _closed = false, _startupConsumed = false, _reconciling = false;
   bool _exiting = false;
   int _intent = 0;
-  int _musicOperation = DateTime.now().microsecondsSinceEpoch;
+  int _nextOperation = DateTime.now().microsecondsSinceEpoch;
   Timer? _startupTimer;
   Future<void> _tail = Future.value();
   Future<void>? _persisting;
@@ -150,6 +153,10 @@ class DeviceConnectionService {
     _reconciling = true;
     try {
       final cp = carPlay;
+      if (cp?.current['running'] == false &&
+          connectivity.wirelessAvailable == true) {
+        _hostCarPlayInterface = null;
+      }
       final addingCarPlay = pairingProtocol == ProjectionProtocol.carPlay;
       final cpAddress = cp?.current['running'] == true
           ? bluetoothAddress(cp!.current['target'] as String? ?? '')
@@ -425,7 +432,7 @@ class DeviceConnectionService {
     if (_closed || _exiting || intent != _intent) throw const _Superseded();
   }
 
-  Future<void> _wait(bool Function() ready, {int? intent}) async {
+  Future<void> _wait(String stage, bool Function() ready, {int? intent}) async {
     void checkIntent() {
       if (intent != null) _check(intent);
     }
@@ -447,11 +454,7 @@ class DeviceConnectionService {
     final subscription = changes.listen((_) => check());
     final deadline = Timer(operationTimeout, () {
       if (!done.isCompleted) {
-        done.completeError(
-          TimeoutException(
-            'The previous connection has not finished. Try again.',
-          ),
-        );
+        done.completeError(StateError('Timed out waiting for $stage.'));
       }
     });
     check();
@@ -475,6 +478,44 @@ class DeviceConnectionService {
     if (cp.failure != null) throw StateError(cp.failure!.summary);
   }
 
+  Future<bool> _wirelessCommand(
+    String action,
+    String endpoint,
+    int intent,
+  ) async {
+    final supportsResult = connectivity.connectResult != null;
+    final operation = supportsResult ? ++_nextOperation : 0;
+    await backend.connectivityCommand(
+      action,
+      target: endpoint,
+      prompt: operation,
+    );
+    if (!supportsResult) return false;
+    await _wait('Android Auto to acknowledge $action', () {
+      final result = connectivity.connectResult;
+      if (result == null || result.operation != operation) return false;
+      if (result.error case final String failure when failure.isNotEmpty) {
+        throw StateError(failure);
+      }
+      return true;
+    }, intent: intent);
+    return true;
+  }
+
+  Future<void> _connectHost(
+    CarPlaySettingsService cp, {
+    String? address,
+  }) async {
+    final interface = connectivity.interface;
+    final handoff = interface.isNotEmpty && _wirelessReady;
+    await cp.connectHost(
+      address: address,
+      adapter: connectivity.adapter,
+      interface: interface,
+    );
+    _hostCarPlayInterface = handoff && cp.failure == null ? interface : null;
+  }
+
   Future<void> _stopCarPlay() async {
     final cp = carPlay;
     if (cp == null || (!cp.available && cp.current.isEmpty)) return;
@@ -487,6 +528,7 @@ class DeviceConnectionService {
     }
     if (cp.current['running'] == true) await _cpCommand(cp.disconnect);
     await _wait(
+      'CarPlay to disconnect',
       () =>
           cp.current['running'] == false &&
           cp.current['phase'] == 'Disconnected',
@@ -499,7 +541,10 @@ class DeviceConnectionService {
     }
     if (_activeAa.contains(connectivity.phase)) {
       await backend.connectivityCommand('disconnect');
-      await _wait(() => !_activeAa.contains(connectivity.phase));
+      await _wait(
+        'wireless Android Auto to stop',
+        () => !_activeAa.contains(connectivity.phase),
+      );
       if (connectivity.cleanupError.isNotEmpty) {
         throw StateError(connectivity.cleanupError);
       }
@@ -514,6 +559,7 @@ class DeviceConnectionService {
             .toList()) {
       await projection.disconnect(session.id);
       await _wait(
+        'the Android Auto session to close',
         () => !projection.current.sessions.any(
           (s) => s.id == session.id && _live(s),
         ),
@@ -524,7 +570,7 @@ class DeviceConnectionService {
   Future<void> _stopDiscovery() async {
     if (!connectivity.discovering) return;
     await backend.connectivityCommand('discover', accept: false);
-    await _wait(() => !connectivity.discovering);
+    await _wait('Bluetooth discovery to stop', () => !connectivity.discovering);
   }
 
   Future<void> _select(String id) async {
@@ -556,11 +602,23 @@ class DeviceConnectionService {
             carPlay?.current['settings']?['enabled'] != true)) {
       throw StateError('Enable CarPlay in its settings first.');
     }
-    if (!liveSession &&
-        device.protocol == ProjectionProtocol.androidAuto &&
-        device.endpoints.isNotEmpty &&
-        (!connectivity.enabled || connectivity.wirelessAvailable != true)) {
-      throw StateError('Enable wireless Android Auto in its settings first.');
+    // Host CarPlay temporarily makes its Wi-Fi interface ineligible for AA.
+    // Only defer preflight for an interface this hub gave to CarPlay while AA
+    // was enabled. A genuinely disabled receiver must not evict a working phone.
+    final handoffInterface = _hostCarPlayInterface;
+    final handOffWifi =
+        handoffInterface != null &&
+        handoffInterface == connectivity.interface &&
+        carPlayTransport == 'host_wireless' &&
+        connectivity.wirelessDisabled == false &&
+        connectivity.wirelessAvailable == false;
+    if (!liveSession && device.protocol == ProjectionProtocol.androidAuto) {
+      if (device.paired && !_wirelessReady && !handOffWifi) {
+        throw StateError('Enable wireless Android Auto in its settings first.');
+      }
+      if (!device.paired && _usbDevice(device) == null) {
+        throw StateError('The phone’s Bluetooth pairing is unavailable.');
+      }
     }
     await _select(id);
     _check(intent);
@@ -596,6 +654,7 @@ class DeviceConnectionService {
         );
       }
       await _wait(
+        'the previous phone to disconnect',
         () => !_devices.any((d) => d.id == other.id && d.connected),
         intent: intent,
       );
@@ -620,25 +679,25 @@ class DeviceConnectionService {
       _check(intent);
       await _cpCommand(
         method == 'host_wireless'
-            ? () => cp.connectHost(
-                address: address,
-                adapter: connectivity.adapter,
-                interface: connectivity.interface,
-              )
+            ? () => _connectHost(cp, address: address)
             : address == null
             ? cp.connect
             : () => cp.connectDevice(address),
       );
       await _wait(
+        'CarPlay to accept this phone',
         () =>
             cp.current['running'] == true &&
             (address == null || cp.current['target'] == address),
         intent: intent,
       );
     } else if (protocol == ProjectionProtocol.androidAuto) {
+      final paired = device.endpoints.where((d) => d.paired);
       final endpoint =
-          device.forAdapter(connectivity.adapter) ??
-          device.endpoints.where((d) => d.paired).firstOrNull;
+          paired
+              .where((d) => d.adapterId == connectivity.adapter)
+              .firstOrNull ??
+          paired.firstOrNull;
       if (endpoint == null) {
         final usb = _usbDevice(device);
         if (usb != null) {
@@ -647,7 +706,22 @@ class DeviceConnectionService {
         }
         throw StateError('The phone’s Bluetooth pairing is unavailable.');
       }
-      if (!connectivity.enabled || connectivity.wirelessAvailable != true) {
+      if (handOffWifi) {
+        await _wait('CarPlay to release the Android Auto Wi-Fi interface', () {
+          if (connectivity.wirelessDisabled == true) {
+            throw StateError(
+              'Enable wireless Android Auto in its settings first.',
+            );
+          }
+          if (connectivity.interface != handoffInterface) {
+            throw StateError(
+              'The selected Wi-Fi interface changed. Connect the phone again.',
+            );
+          }
+          return connectivity.wirelessAvailable == true;
+        }, intent: intent);
+      }
+      if (!_wirelessReady) {
         throw StateError('Enable wireless Android Auto in its settings first.');
       }
       if (endpoint.adapterId != connectivity.adapter) {
@@ -656,15 +730,26 @@ class DeviceConnectionService {
           target: endpoint.adapterId,
         );
         await _wait(
+          'the Bluetooth controller selection',
           () => connectivity.adapter == endpoint.adapterId,
           intent: intent,
         );
       }
-      await backend.connectivityCommand('select', target: endpoint.id);
-      await _wait(() => connectivity.selected == endpoint.id, intent: intent);
-      _check(intent);
-      await backend.connectivityCommand('connect', target: endpoint.id);
+      await _wirelessCommand('select', endpoint.id, intent);
       await _wait(
+        'the Android Auto phone selection',
+        () => connectivity.selected == endpoint.id,
+        intent: intent,
+      );
+      _check(intent);
+      final acknowledged = await _wirelessCommand(
+        'connect',
+        endpoint.id,
+        intent,
+      );
+      if (acknowledged) return;
+      await _wait(
+        'Android Auto to start',
         () =>
             _activeAa.contains(connectivity.phase) ||
             connectivity.phase == 'failed',
@@ -700,24 +785,30 @@ class DeviceConnectionService {
           target: endpoint.adapterId,
         );
         await _wait(
+          'the Bluetooth controller selection',
           () => connectivity.adapter == endpoint.adapterId,
           intent: intent,
         );
       }
       await backend.connectivityCommand('deviceConnect', target: endpoint.id);
-      await _wait(() => _device(id).connected, intent: intent);
+      await _wait(
+        'the Bluetooth device to connect',
+        () => _device(id).connected,
+        intent: intent,
+      );
       final musicPhone = _device(id).endpoints
           .where((d) => d.paired && d.audioSource)
           .firstOrNull;
       if (musicPhone != null && connectivity.music != null) {
         _check(intent);
-        final operation = ++_musicOperation;
+        final operation = ++_nextOperation;
         await backend.connectivityCommand(
           'musicConnect',
           target: musicPhone.id,
           prompt: operation,
         );
         await _wait(
+          'Bluetooth audio to connect',
           () => connectivity.music?['operation'] == operation,
           intent: intent,
         );
@@ -759,7 +850,9 @@ class DeviceConnectionService {
         target: endpoint.id,
       );
     }
-    if (device.endpoints.isNotEmpty) await _wait(() => !_device(id).connected);
+    if (device.endpoints.isNotEmpty) {
+      await _wait('the device to disconnect', () => !_device(id).connected);
+    }
     if (_requestingId == id) _requestingId = null;
     pairingProtocol = null;
   }
@@ -865,10 +958,7 @@ class DeviceConnectionService {
         }
         await _cpCommand(
           cp.current['settings']?['transport'] == 'host_wireless'
-              ? () => cp.connectHost(
-                  adapter: connectivity.adapter,
-                  interface: connectivity.interface,
-                )
+              ? () => _connectHost(cp)
               : cp.connect,
         );
       } else {
@@ -917,6 +1007,7 @@ class DeviceConnectionService {
       for (final endpoint in pairings) {
         await backend.connectivityCommand('forget', target: endpoint.id);
         await _wait(
+          'Bluetooth to remove the phone pairing',
           () =>
               !connectivity.devices.any((d) => d.id == endpoint.id && d.paired),
         );
