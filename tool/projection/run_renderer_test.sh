@@ -23,7 +23,7 @@ if [[ $# -eq 0 ]]; then
     done
   fi
 fi
-renderer_ihs=${IHS_PREFIX:-"$HOME/dev/ivi-build-3/sampler/usr/local"}
+renderer_ihs=${IHS_PREFIX:-"$HOME/dev/ivi-build-3.1.0/usr/local"}
 if [[ $# -eq 1 ]]; then
   source "$argo_root/tool/deployment/ihs-prefix.sh"
   renderer_ihs=$(argo_ihs_prefix "$renderer_bundle" "$renderer_ihs")

@@ -44,8 +44,8 @@ is separate from an Argo build.
 
 ## Building IHS for development
 
-Current Linux development uses the upstream [IHS v3.0.0 release](https://github.com/toyota-connected/ivi-homescreen/releases/tag/v3.0.0),
-commit `05fb91a0d0e09cd0fb099299dcf2202e1a4d21e4`, and Flutter 3.50.1's
+Current Linux development uses the upstream [IHS v3.1.0 release](https://github.com/toyota-connected/ivi-homescreen/releases/tag/v3.1.0),
+commit `090a1344e0f2e3234ed047687b8f53f6dd17c74c`, and Flutter 3.50.1's
 matched x86_64 Engine SDK. The Standard 3 reproducible-build definition under
 `tool/release/` still describes its historical toolchains and patches.
 
@@ -59,16 +59,15 @@ It does not start a display session.
 set -euo pipefail
 : "${ARGO:?Set the Argo checkout}"
 : "${ENGINE_SDK:?Set the Flutter 3.50.1 x86_64 release engine SDK path}"
-IHS_SOURCE="$HOME/dev/ivi-homescreen-3"
-IHS_BUILD="$HOME/dev/ivi-build-3/sampler"
-export IHS_PREFIX="$IHS_BUILD/usr/local"
+IHS_SOURCE="${IHS_SOURCE:-$HOME/dev/ivi-homescreen-3.1.0}"
+IHS_BUILD="${IHS_BUILD:-$HOME/dev/ivi-build-3.1.0}"
+export IHS_PREFIX="${IHS_PREFIX:-$IHS_BUILD/usr/local}"
 
-git clone --branch v3.0.0 --recurse-submodules \
+git clone --branch v3.1.0 --recurse-submodules \
   https://github.com/toyota-connected/ivi-homescreen.git "$IHS_SOURCE"
-test "$(git -C "$IHS_SOURCE" rev-parse HEAD)" = 05fb91a0d0e09cd0fb099299dcf2202e1a4d21e4
+test "$(git -C "$IHS_SOURCE" rev-parse HEAD)" = 090a1344e0f2e3234ed047687b8f53f6dd17c74c
 echo "e0a9fa7b06957842c18e874ff9da293d6a6f181bf8c8b9c8a7608b12ca4e4596  $ENGINE_SDK/include/flutter_embedder.h" | sha256sum --check
 echo "e6f08bfd68e731f7da2494aa825a961fc1cab006c635f79069299d77c9f86807  $ENGINE_SDK/lib/libflutter_engine.so" | sha256sum --check
-git -C "$IHS_SOURCE" apply "$ARGO/tool/projection/patches/ihs-3.0.0-gl-sampler.patch"
 cp "$ENGINE_SDK/include/flutter_embedder.h" \
   "$IHS_SOURCE/third_party/flutter/shell/platform/embedder/embedder.h"
 cmake -S "$IHS_SOURCE" -B "$IHS_BUILD/build" -G Ninja \
@@ -87,7 +86,7 @@ for component in projection camera; do
 done
 ```
 
-The v3.0.0 backport clears a stale sampler on texture unit 0 before drawing a view. Its GLES3 tests verify the output pixels on single and batched draws. [Upstream IHS fix](https://github.com/toyota-connected/ivi-homescreen/commit/52ac349bc318efb2fa23b4ffa57ec4d763e7f404)
+IHS v3.1.0 includes the Wayland EGL fix that clears a stale sampler on texture unit 0 before drawing a view. Its GLES3 tests verify the output pixels on single and batched draws. [Upstream IHS fix](https://github.com/toyota-connected/ivi-homescreen/commit/52ac349bc318efb2fa23b4ffa57ec4d763e7f404)
 
 The installed `platform_view.h` has SHA-256
 `774d34ef4604aabab08d4b4d7d008fef9930a8134d00297f519b15ebec7de6a8`

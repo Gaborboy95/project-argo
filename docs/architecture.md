@@ -253,7 +253,7 @@ IHS registers an `ICompositorSurface` and replies with the native platform-view
 ID. It does not register a Flutter external texture for this path. That ID, a GL
 texture name, DMA-BUF fd and Flutter external-texture ID are not interchangeable.
 Projection composition requires PlatformViewLayer rather than TextureLayer.
-The shell's display metadata and each view's window metrics share `kPrimaryDisplayId` (1 in IHS 3.0.0)
+The shell's display metadata and each view's window metrics share `kPrimaryDisplayId` (1 in IHS 3.1.0)
 under its current one-display-per-engine model. Startup and Wayland scale updates
 must preserve this association: Flutter's `FlutterView.display` resolves the
 metrics ID through the advertised display map. See the matched

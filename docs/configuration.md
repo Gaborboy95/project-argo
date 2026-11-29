@@ -78,7 +78,7 @@ handshake signatures are checked separately; see [wireless security](wireless.md
 | Connectivity/launcher variable | Default and application timing |
 |---|---|
 | `ARGO_WIRELESS_BUNDLE` | Optional absolute staged release directory selected by `tool/connectivity/run-release.sh`; its local fallback is defined in the script. Set explicitly in both terminals for deployment. |
-| `IHS_PREFIX` | Matched IHS executable, library and headers. The development build uses `$HOME/dev/ivi-build-3/sampler/usr/local`; older releases can record their own prefix. |
+| `IHS_PREFIX` | Matched IHS executable, library and headers. The development build uses `$HOME/dev/ivi-build-3.1.0/usr/local`; older releases can record their own prefix. |
 
 The release launcher fixes control/media socket paths beneath
 `$XDG_RUNTIME_DIR/argo-wireless-ipc6/`, defaults host audio to PipeWire (explicit
@@ -90,7 +90,7 @@ It does not read identity into the application or perform pairing/provisioning.
 The renderer launcher consumes `FLUTTER_WORKSPACE` (default
 `$HOME/dev/infotainment-3.50.1`) and `IHS_PREFIX`. For an existing bundle,
 its recorded IHS prefix supplies the default. Local builds default to
-`$HOME/dev/ivi-build-3/sampler/usr/local`. It preserves only explicit DRM-node and geometry
+`$HOME/dev/ivi-build-3.1.0/usr/local`. It preserves only explicit DRM-node and geometry
 options among inherited Argo/Veloce variables, then sets its isolated configuration.
 `LD_LIBRARY_PATH`, `PATH`, `XDG_RUNTIME_DIR`, `PKG_CONFIG_PATH`, and the workspace
 engine environment also affect loading/builds; they are not Argo feature flags.

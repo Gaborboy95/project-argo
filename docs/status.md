@@ -65,7 +65,7 @@ metadata has reached the Lua host snapshot. These results do not establish every
 phone/OS combination or all optional metadata fields.
 
 The previous patched Wayland-EGL IHS build has bounded renderer stability
-coverage. IHS 3.0.0 uses upstream buffer-retirement handling. See the
+coverage. IHS 3.1.0 includes the sampler fix and upstream buffer-retirement handling. See the
 [build reference](../tool/projection/README.md#building-ihs-for-development).
 A short renderer run is not long-term phone/media endurance validation.
 

@@ -13,8 +13,8 @@ The commands use this layout; adjust paths before running them:
 $HOME/dev/project-argo/               Argo checkout
 $HOME/dev/veloce/                     sibling Lua packages from pubspec.yaml
 $HOME/dev/infotainment-3.50.1/        emb workspace, Flutter SDK/Engine, bundles
-$HOME/dev/ivi-homescreen-3/            IHS v3.0.0 source with matched Engine header
-$HOME/dev/ivi-build-3/sampler/usr/local/   matched IHS executable, headers and library
+$HOME/dev/ivi-homescreen-3.1.0/            IHS v3.1.0 source with matched Engine header
+$HOME/dev/ivi-build-3.1.0/usr/local/   matched IHS executable, headers and library
 ```
 
 Set the shared paths in a development terminal:
@@ -22,7 +22,7 @@ Set the shared paths in a development terminal:
 ```bash
 export ARGO="$HOME/dev/project-argo"
 export FLUTTER_WORKSPACE="$HOME/dev/infotainment-3.50.1"
-export IHS_PREFIX="$HOME/dev/ivi-build-3/sampler/usr/local"
+export IHS_PREFIX="$HOME/dev/ivi-build-3.1.0/usr/local"
 source "$FLUTTER_WORKSPACE/setup_env.sh"
 cd "$ARGO"
 ```
@@ -392,7 +392,7 @@ camera mode/assets.
 IPC10 adds map zoom to the media controls and Android Auto navigation snapshot.
 Stage the matching Flutter AOT application, projection daemon, CarPlay daemon
 and native adapters together. For this build the app uses Flutter 3.50.1 and
-the adapters use IHS 3.0.0 with the Wayland EGL sampler fix. Each release manifest records its external IHS
+the adapters use IHS 3.1.0, which includes the Wayland EGL sampler fix. Each release manifest records its external IHS
 prefix and hashes. The deployment utility can select retained IPC6, IPC7,
 IPC8 and IPC9 bundles for rollback. IPC7 and later require native view contract ARVW v1.
 Run the idempotent installer above before selecting an IPC10 bundle with an
