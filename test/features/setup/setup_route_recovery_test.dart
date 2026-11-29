@@ -14,7 +14,7 @@ import 'package:argo/features/settings/settings_page.dart';
 import 'package:argo/features/setup/setup_assistant.dart';
 import 'package:argo/features/setup/touch_check.dart';
 import 'package:argo/integrations/audio/pipewire_audio_backend.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

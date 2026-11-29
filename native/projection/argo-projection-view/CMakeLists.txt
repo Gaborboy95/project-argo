@@ -46,6 +46,12 @@ set_target_properties(argo_projection_view PROPERTIES
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(shm_buffers_test test/shm_buffers_test.cpp)
+  target_include_directories(shm_buffers_test PRIVATE "${IHS_INCLUDE_DIR}")
+  target_compile_features(shm_buffers_test PRIVATE cxx_std_20)
+  target_compile_options(shm_buffers_test PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+  target_link_options(shm_buffers_test PRIVATE -Wl,--wrap=ioctl)
+  add_test(NAME projection_shm_buffers COMMAND shm_buffers_test)
   add_executable(view_area_test test/view_area_test.cpp)
   target_compile_features(view_area_test PRIVATE cxx_std_20)
   target_compile_options(view_area_test PRIVATE -Wall -Wextra -Werror)

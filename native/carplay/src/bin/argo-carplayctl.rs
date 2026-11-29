@@ -12,9 +12,30 @@ async fn main() -> ExitCode {
         println!("argo-carplayctl 0.1.0 control=1 (diagnostics only)");
         return ExitCode::SUCCESS;
     }
+    #[cfg(feature = "linux-usbmuxd")]
+    if let [group, action, directory] = arguments.as_slice()
+        && group == "mfi"
+        && action == "check-files"
+    {
+        return match argo_carplay::file_identity::FileIdentity::open(std::path::Path::new(
+            directory,
+        )) {
+            Ok(identity) => {
+                println!(
+                    "Certificate and private key match (MFi generation {}).",
+                    identity.protocol_major()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("CarPlay identity: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if arguments != ["link", "status"] && arguments != ["mfi", "probe"] {
         eprintln!(
-            "Usage: argo-carplayctl link status | mfi probe\nRead-only diagnostics; no signing, radio changes or firmware writes."
+            "Usage: argo-carplayctl link status | mfi probe\n       argo-carplayctl mfi check-files /absolute/identity-directory (receiver build)"
         );
         return ExitCode::FAILURE;
     }

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../shared/argo_components.dart';
 
@@ -16,6 +16,7 @@ class CarPlayLinkSettingsCard extends StatelessWidget {
     builder: (context, snapshot) {
       final health = snapshot.requireData;
       final theme = Theme.of(context);
+      final fileIdentity = health.mfiBackend == CarPlayMfiBackend.files;
       Widget row(String label, String value) =>
           ListTile(dense: true, title: Text(label), subtitle: Text(value));
       return Card(
@@ -24,11 +25,17 @@ class CarPlayLinkSettingsCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('CarPlay · LIVI Link', style: theme.textTheme.titleLarge),
+              Text(
+                fileIdentity
+                    ? 'CarPlay · Software identity'
+                    : 'CarPlay · LIVI Link',
+                style: theme.textTheme.titleLarge,
+              ),
               const SizedBox(height: 12),
-              const Text(
-                'LIVI Link provides authentication for native CarPlay. '
-                'Accessory health is separate from the iPhone connection.',
+              Text(
+                fileIdentity
+                    ? 'Wired CarPlay uses the configured certificate and private key. Wireless CarPlay uses the LIVI Link radios.'
+                    : 'LIVI Link provides authentication for native CarPlay.',
               ),
               const SizedBox(height: 12),
               row(
@@ -39,13 +46,18 @@ class CarPlayLinkSettingsCard extends StatelessWidget {
                 'LIVI Link discovery',
                 health.linkResolved ? 'Resolved' : 'Unavailable',
               ),
-              row('MFi coprocessor', switch (health.mfi) {
-                CarPlayMfiHealth.ready =>
-                  'Certificate and protocol query ready',
-                CarPlayMfiHealth.certificateOnly =>
-                  'Certificate available; protocol query failed',
-                CarPlayMfiHealth.unavailable => 'Unavailable',
-              }),
+              row(
+                fileIdentity ? 'MFi identity files' : 'MFi coprocessor',
+                switch (health.mfi) {
+                  CarPlayMfiHealth.ready =>
+                    fileIdentity
+                        ? 'Certificate and private key match'
+                        : 'Certificate and protocol query ready',
+                  CarPlayMfiHealth.certificateOnly =>
+                    'Certificate available; protocol query failed',
+                  CarPlayMfiHealth.unavailable => 'Unavailable',
+                },
+              ),
               if (health.protocolMajor != null)
                 row(
                   'Authentication protocol generation',

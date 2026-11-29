@@ -194,18 +194,12 @@ impl HostControl {
                 reader.f32().ok_or("missing y")?,
             ),
             24 => {
-                // ProjectionInputButton indexes are stable; v8 adds discrete
-                // Play/Pause after the existing button values.
-                // These commands are delivered through AA's input channel,
-                // independently of Bluetooth AVRCP availability.
-                let code = match reader.u8() {
-                    Some(7) => 85,   // playPause
-                    Some(8) => 87,   // next
-                    Some(9) => 88,   // previous
-                    Some(13) => 126, // play
-                    Some(14) => 127, // pause
-                    _ => return Err("unsupported Android Auto playback button".into()),
-                };
+                let button = reader.u8().ok_or("missing Android Auto button")?;
+                let (_, code) = crate::aa_channels::INPUT_KEYS
+                    .iter()
+                    .copied()
+                    .find(|&(index, _)| index == button)
+                    .ok_or("unsupported Android Auto button")?;
                 let pressed = match reader.u8() {
                     Some(0) => false,
                     Some(1) => true,
@@ -273,7 +267,19 @@ mod tests {
     fn playback_button_ipc_is_validated_and_keeps_its_session_and_edge() {
         let host = HostControl::default();
         let mut received = host.commands.subscribe();
-        for (button, expected) in [(7, 85), (8, 87), (9, 88), (13, 126), (14, 127)] {
+        for (button, expected) in [
+            (7, 85),
+            (8, 87),
+            (9, 88),
+            (13, 126),
+            (14, 127),
+            (15, 65538),
+            (16, 65537),
+            (18, 89),
+            (19, 90),
+            (20, 168),
+            (21, 169),
+        ] {
             for pressed in [0, 1] {
                 let mut payload = PayloadWriter::default();
                 payload.string("aa-session:current").unwrap();

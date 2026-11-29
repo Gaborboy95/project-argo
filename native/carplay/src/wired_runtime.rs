@@ -68,6 +68,7 @@ pub fn parse_options(args: &[String]) -> Result<Options> {
         height_mm: args[3].parse()?,
         fps: 30,
         right_hand_drive: false,
+        appearance: Default::default(),
         view_insets: [0; 4],
         safe_insets: [0; 4],
     };

@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Only daemon-owned cache references are readable; no phone URLs or arbitrary paths.
 class MediaArtwork extends StatelessWidget {

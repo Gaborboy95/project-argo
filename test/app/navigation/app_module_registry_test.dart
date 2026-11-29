@@ -2,7 +2,7 @@ import 'package:argo/app/navigation/app_module.dart';
 import 'package:argo/app/navigation/app_module_registry.dart';
 import 'package:argo/app/navigation/app_modules.dart';
 import 'package:argo/core/services/service_registry.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

@@ -604,7 +604,13 @@ async fn run_engine(
             command=commands.recv()=>{
                 let command=match command {Ok(c)=>c,Err(broadcast::error::RecvError::Lagged(_))=>return Err("projection control queue overflow".into()),Err(_)=>return Ok(())};
                 let reply=match command {
-                    Command::Disconnect(target) if target==id=>{send(transport,&mut tls,Reply::new(0,15,Proto::default().number(1,1).finish())).await?;return Ok(());},
+                    Command::Disconnect(target) if target==id=>{
+                        if let Some(stop) = channels.stop_navigation() {
+                            send(transport, &mut tls, stop).await?;
+                        }
+                        send(transport,&mut tls,Reply::new(0,15,Proto::default().number(1,1).finish())).await?;
+                        return Ok(());
+                    },
                     Command::MediaKey {session, code, deadline, result} => {
                         if session != id || tokio::time::Instant::now() >= deadline || result.receiver_count() == 0 {
                             result.send_replace(Some(Err("Stale Android Auto playback request".into())));

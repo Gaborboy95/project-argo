@@ -11,7 +11,7 @@ import '../../core/connectivity/device_connection_service.dart';
 import '../../core/settings/settings_service.dart';
 import '../../core/media/media_session_service.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/power/head_unit_power_service.dart';
 import '../../core/audio/audio_service.dart';
@@ -26,6 +26,7 @@ import '../../features/parking/parking_page.dart';
 import '../../features/settings/settings_page.dart';
 import '../../features/vehicle/vehicle_page.dart';
 import 'app_module.dart';
+import 'dashboard_navigation.dart';
 import 'app_module_registry.dart';
 
 void registerBuiltInAppModules(AppModuleRegistry registry) {
@@ -75,13 +76,14 @@ void registerBuiltInAppModules(AppModuleRegistry registry) {
         icon: Icons.music_note_outlined,
         builder: (context, services) => MediaPage(
           onDevices: services.contains<DeviceConnectionService>()
-              ? () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (context) => registry.modules
-                        .firstWhere((module) => module.id == 'settings')
-                        .builder(context, services),
-                  ),
-                )
+              ? DashboardNavigation.of(context)?.openDevices ??
+                    () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (context) => registry.modules
+                            .firstWhere((module) => module.id == 'settings')
+                            .builder(context, services),
+                      ),
+                    )
               : null,
           connectivity: services.contains<ConnectivityService>()
               ? services.get<ConnectivityService>()
@@ -98,7 +100,8 @@ void registerBuiltInAppModules(AppModuleRegistry registry) {
         id: 'settings',
         label: 'Settings',
         icon: Icons.settings_outlined,
-        builder: (_, services) => SettingsPage(
+        builder: (context, services) => SettingsPage(
+          devicesRequest: DashboardNavigation.of(context)?.devicesRequest ?? 0,
           deviceConnections: services.contains<DeviceConnectionService>()
               ? services.get<DeviceConnectionService>()
               : null,

@@ -120,6 +120,39 @@ abstract final class AppSettingKeys {
     },
   );
 
+  static const maxDockFavorites = 3;
+  static final dockFavorites = _moduleList('app.navigation.favorites', const [
+    'camera',
+    'calls',
+  ], maxDockFavorites);
+  static final recentModules = _moduleList(
+    'app.navigation.recents',
+    const [],
+    6,
+  );
+
+  static SettingKey<List<String>> _moduleList(
+    String id,
+    List<String> defaults,
+    int limit,
+  ) => SettingKey<List<String>>(
+    id: id,
+    defaultValue: defaults,
+    serialize: (ids) => ids,
+    deserialize: (value) {
+      if (value is! List || value.length > limit) throw FormatException(id);
+      final ids = <String>{};
+      for (final item in value) {
+        if (item is! String ||
+            !RegExp(r'^[a-z][a-z0-9._-]{0,127}$').hasMatch(item) ||
+            !ids.add(item)) {
+          throw FormatException(id);
+        }
+      }
+      return List.unmodifiable(ids);
+    },
+  );
+
   static final lastModule = SettingKey<String>(
     id: 'app.navigation.lastModule',
     defaultValue: 'home',
@@ -241,6 +274,8 @@ abstract final class AppSettingKeys {
     ..register(appearanceControlSize)
     ..register(appearanceSeedColor)
     ..register(lastModule)
+    ..register(dockFavorites)
+    ..register(recentModules)
     ..register(audioMasterVolume)
     ..register(audioMuted)
     ..register(audioBalance)

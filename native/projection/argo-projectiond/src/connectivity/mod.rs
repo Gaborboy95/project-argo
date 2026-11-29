@@ -472,7 +472,7 @@ mod tests {
             .collect::<String>();
         assert_eq!(
             encoded,
-            include_str!("../../../../../test/fixtures/projection/ipc_v8_connectivity.hex").trim()
+            include_str!("../../../../../test/fixtures/projection/ipc_v10_connectivity.hex").trim()
         );
         assert!(
             control

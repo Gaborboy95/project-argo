@@ -15,6 +15,7 @@ pub struct Health {
     pub session_validated: bool,
     pub discovery: &'static str,
     pub address: Option<String>,
+    pub mfi_backend: &'static str,
     pub mfi: &'static str,
     pub protocol_major: Option<u8>,
     pub certificate_bytes: Option<usize>,
@@ -35,6 +36,7 @@ impl Default for Health {
             session_validated: false,
             discovery: "unavailable",
             address: None,
+            mfi_backend: "link",
             mfi: "unavailable",
             protocol_major: None,
             certificate_bytes: None,
@@ -49,20 +51,21 @@ impl Default for Health {
 
 pub async fn probe(client: &LinkClient) -> Health {
     let mut health = Health {
-        checked_at_unix_ms: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64,
+        checked_at_unix_ms: now_ms(),
         ..Health::default()
     };
-    match client.resolve().await {
-        Ok(address) => {
-            health.discovery = "resolved";
-            health.address = Some(address.to_string());
-        }
-        Err(error) => {
-            health.error = Some(error.to_string());
-            return health;
+    if client.uses_file_identity() {
+        health.mfi_backend = "files";
+    } else {
+        match client.resolve().await {
+            Ok(address) => {
+                health.discovery = "resolved";
+                health.address = Some(address.to_string());
+            }
+            Err(error) => {
+                health.error = Some(error.to_string());
+                return health;
+            }
         }
     }
     match client.certificate().await {
@@ -84,6 +87,11 @@ pub async fn probe(client: &LinkClient) -> Health {
     }
     health.mfi_checked_at_unix_ms = now_ms();
     health.error = health.mfi_error.clone();
+    // The file identity works offline. Radio discovery runs independently
+    // in the network monitor, including in file-backed receiver mode.
+    if client.uses_file_identity() {
+        return health;
+    }
     match client.wifi_status().await {
         Ok(status) => {
             health.wifi = "ready";
@@ -117,7 +125,7 @@ pub struct NetworkHealth {
 impl NetworkHealth {
     pub fn apply(self, health: &mut Health) {
         let address = self.address.map(|a| a.to_string());
-        if address.is_none() || address != health.address {
+        if health.mfi_backend == "link" && (address.is_none() || address != health.address) {
             health.mfi = "unavailable";
             health.protocol_major = None;
             health.certificate_bytes = None;
@@ -137,7 +145,11 @@ impl NetworkHealth {
             "unavailable"
         };
         health.wifi_status = self.wifi;
-        health.error = self.error.or_else(|| health.mfi_error.clone());
+        health.error = if health.mfi_backend == "files" {
+            health.mfi_error.clone()
+        } else {
+            self.error.or_else(|| health.mfi_error.clone())
+        };
     }
 }
 
@@ -165,6 +177,36 @@ pub async fn probe_network(client: &LinkClient) -> NetworkHealth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_identity_readiness_survives_link_disconnection() {
+        let mut health = Health {
+            mfi_backend: "files",
+            mfi: "ready",
+            protocol_major: Some(3),
+            certificate_bytes: Some(600),
+            mfi_checked_at_unix_ms: 12,
+            ..Health::default()
+        };
+        NetworkHealth {
+            checked: 30,
+            address: None,
+            wifi: None,
+            error: Some("unplugged".into()),
+        }
+        .apply(&mut health);
+        assert_eq!(health.discovery, "unavailable");
+        assert_eq!(health.wifi, "unavailable");
+        assert_eq!(health.mfi, "ready");
+        assert_eq!(health.certificate_bytes, Some(600));
+        assert_eq!(health.protocol_major, Some(3));
+        assert_eq!(health.mfi_checked_at_unix_ms, 12);
+        assert_eq!(health.error, None);
+        assert_eq!(
+            serde_json::to_value(health).unwrap()["mfi_backend"],
+            "files"
+        );
+    }
 
     #[tokio::test]
     async fn network_monitor_refreshes_radios_without_opening_the_mfi_service() {

@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:argo/core/camera/camera_service.dart';
 import 'package:argo/core/camera/parking_model_service.dart';
 import 'package:argo/features/settings/models/model_manager_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class Control implements SurroundCameraControl {

@@ -28,6 +28,7 @@ void main() {
         'wifi_status': {'access_point_enabled': 'yes'},
       },
       {'mfi': 'emulated'},
+      {'mfi_backend': 'unknown'},
     ]) {
       expect(
         () => decodeCarPlayLinkHealth(jsonEncode({..._healthy, ...change})),
@@ -36,6 +37,27 @@ void main() {
     }
     expect(() => decodeCarPlayLinkHealth(' ' * 4096), throwsFormatException);
     expect(() => decodeCarPlayLinkHealth('[]'), throwsFormatException);
+  });
+
+  test('file identity can be ready while Link radios are offline', () {
+    final status = {
+      ..._healthy,
+      'discovery': 'unavailable',
+      'address': null,
+      'wifi': 'unavailable',
+      'wifi_status': null,
+      'certificate_bytes': 5000,
+    };
+    expect(
+      () => decodeCarPlayLinkHealth(jsonEncode(status)),
+      throwsFormatException,
+    );
+    final health = decodeCarPlayLinkHealth(
+      jsonEncode({...status, 'mfi_backend': 'files'}),
+    );
+    expect(health.mfiBackend, CarPlayMfiBackend.files);
+    expect(health.mfi, CarPlayMfiHealth.ready);
+    expect(health.linkResolved, isFalse);
   });
 
   test(

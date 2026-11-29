@@ -1,0 +1,251 @@
+diff --git a/shell/backend/wayland_egl/gl_caps.cc b/shell/backend/wayland_egl/gl_caps.cc
+index e097c4a6..5f938dcd 100644
+--- a/shell/backend/wayland_egl/gl_caps.cc
++++ b/shell/backend/wayland_egl/gl_caps.cc
+@@ -115,8 +115,14 @@ void GlCaps::Probe() {
+   }
+   has_multisampled_renderbuffer = (renderbuffer_storage_multisample != nullptr);
+ 
++  bind_sampler = nullptr;
++  if (is_es3) {
++    bind_sampler = reinterpret_cast<BindSamplerFn>(Resolve("glBindSampler"));
++  }
++
+   ihs::log::debug(
+-      "GlCaps: ES{}.{} rgb8={} packed_ds={} blit={} msaa_rb={} fb0_samples={}",
++      "GlCaps: ES{}.{} rgb8={} packed_ds={} blit={} msaa_rb={} fb0_samples={} bind_sampler={}",
+       context_major, context_minor, has_rgb8_rgba8, has_packed_depth_stencil,
+-      has_blit_framebuffer, has_multisampled_renderbuffer, default_fb_samples);
++      has_blit_framebuffer, has_multisampled_renderbuffer, default_fb_samples,
++      bind_sampler != nullptr);
+ }
+diff --git a/shell/backend/wayland_egl/gl_caps.h b/shell/backend/wayland_egl/gl_caps.h
+index e23eb61b..22ee62c5 100644
+--- a/shell/backend/wayland_egl/gl_caps.h
++++ b/shell/backend/wayland_egl/gl_caps.h
+@@ -66,8 +66,11 @@ struct GlCaps {
+                          GLsizei width,
+                          GLsizei height);
+ 
++  using BindSamplerFn = void(GL_APIENTRY*)(GLuint unit, GLuint sampler);
++
+   BlitFramebufferFn blit_framebuffer{nullptr};
+   RenderbufferStorageMultisampleFn renderbuffer_storage_multisample{nullptr};
++  BindSamplerFn bind_sampler{nullptr};
+ 
+   /**
+    * @brief Probe the current GL context. Safe to call more than once.
+diff --git a/shell/backend/wayland_egl/gl_compositor.cc b/shell/backend/wayland_egl/gl_compositor.cc
+index 9460300f..d49140c0 100644
+--- a/shell/backend/wayland_egl/gl_compositor.cc
++++ b/shell/backend/wayland_egl/gl_compositor.cc
+@@ -235,6 +235,25 @@ void GlCompositor::BuildExternalProgram() {
+   uni_opaque_external_ = glGetUniformLocation(program_external_, "u_opaque");
+ }
+ 
++namespace {
++
++// A sampler object bound to a unit overrides the sampling state of the texture
++// on it. Flutter's renderer shares this context and can leave one on unit 0,
++// and one with a mipmap minification filter makes a texture without mipmaps
++// (any imported dma-buf) incomplete, which samples as opaque black. Sampler
++// objects are ES3, so there is nothing to do on an ES2 context.
++// Not restored: with Skia in compositor mode the embedder calls
++// resetContext(kAll_GrBackendState) before rendering each frame
++// (SubmitFlutterView in embedder_external_view_embedder.cc), which also drops
++// Skia's cached sampler bindings.
++void UnbindSampler0(const GlCaps* caps) {
++  if (caps != nullptr && caps->bind_sampler != nullptr) {
++    caps->bind_sampler(0, 0);
++  }
++}
++
++}  // namespace
++
+ void GlCompositor::EmitPersistentQuadState() {
+   // Once-per-frame setup. Establishes a known baseline (blend disabled,
+   // bound_tex_ cleared) so per-call deltas can be tracked accurately.
+@@ -247,6 +266,7 @@ void GlCompositor::EmitPersistentQuadState() {
+ 
+   glUseProgram(program_);
+   glActiveTexture(GL_TEXTURE0);
++  UnbindSampler0(caps_);
+   if (uni_tex_ >= 0) {
+     glUniform1i(uni_tex_, 0);
+   }
+@@ -335,6 +355,7 @@ void GlCompositor::CompositeViaQuadExternal(GLuint tex,
+ 
+   glUseProgram(program_external_);
+   glActiveTexture(GL_TEXTURE0);
++  UnbindSampler0(caps_);
+   if (uni_tex_external_ >= 0) {
+     glUniform1i(uni_tex_external_, 0);
+   }
+@@ -472,6 +493,7 @@ void GlCompositor::CompositeViaQuad(GLuint src_color_tex,
+ 
+   glUseProgram(program_);
+   glActiveTexture(GL_TEXTURE0);
++  UnbindSampler0(caps_);
+   glBindTexture(GL_TEXTURE_2D, src_color_tex);
+   if (uni_tex_ >= 0) {
+     glUniform1i(uni_tex_, 0);
+diff --git a/test/unit_test/layer_draw_gl-test/test_case_layer_draw_gl.cc b/test/unit_test/layer_draw_gl-test/test_case_layer_draw_gl.cc
+index 6a52e8d5..842b43d6 100644
+--- a/test/unit_test/layer_draw_gl-test/test_case_layer_draw_gl.cc
++++ b/test/unit_test/layer_draw_gl-test/test_case_layer_draw_gl.cc
+@@ -27,6 +27,7 @@
+ 
+ #include "gtest/gtest.h"
+ 
++#include "backend/wayland_egl/gl_caps.h"
+ #include "backend/wayland_egl/gl_compositor.h"
+ #include "view/compositor_surface_interface.h"
+ #include "view/layer_geometry.h"
+@@ -71,6 +72,9 @@ std::pair<int, int> ProducerPlaces(BufferTransform t, int x, int y) {
+ 
+ class LayerDrawGl : public ::testing::Test {
+  protected:
++  virtual EGLint ClientVersion() const { return 2; }
++  virtual const GlCaps* ProbeCaps() { return nullptr; }
++
+   void SetUp() override {
+     const char* client = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+     if (client == nullptr ||
+@@ -90,23 +94,25 @@ class LayerDrawGl : public ::testing::Test {
+       GTEST_SKIP() << "surfaceless EGL display did not initialize";
+     }
+     eglBindAPI(EGL_OPENGL_ES_API);
+-    const EGLint config_attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+-                                     EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+-                                     EGL_NONE};
++    const EGLint config_attribs[] = {
++        EGL_RENDERABLE_TYPE,
++        ClientVersion() >= 3 ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_ES2_BIT,
++        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
+     EGLConfig config = nullptr;
+     EGLint n = 0;
+     if (eglChooseConfig(display_, config_attribs, &config, 1, &n) != EGL_TRUE ||
+         n == 0) {
+-      GTEST_SKIP() << "no GLES2 config";
++      GTEST_SKIP() << "no GLES" << ClientVersion() << " config";
+     }
+-    const EGLint ctx_attribs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
++    const EGLint ctx_attribs[] = {EGL_CONTEXT_CLIENT_VERSION, ClientVersion(),
++                                  EGL_NONE};
+     context_ = eglCreateContext(display_, config, EGL_NO_CONTEXT, ctx_attribs);
+     if (context_ == EGL_NO_CONTEXT ||
+         eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, context_) !=
+             EGL_TRUE) {
+-      GTEST_SKIP() << "no surfaceless GLES2 context";
++      GTEST_SKIP() << "no surfaceless GLES" << ClientVersion() << " context";
+     }
+-    compositor_ = std::make_unique<GlCompositor>(nullptr);  // quad path only
++    compositor_ = std::make_unique<GlCompositor>(ProbeCaps());
+   }
+ 
+   void TearDown() override {
+@@ -138,7 +144,12 @@ class LayerDrawGl : public ::testing::Test {
+   }
+ 
+   // Draw `tex` into a fresh kW x kH target and return it top row first.
+-  std::vector<uint8_t> Draw(GLuint tex, const UvAffine& uv, bool opaque) {
++  // `in_frame` wraps the draw in BeginFrame/EndFrame, the batched path a
++  // backend takes when it composites a frame of layers.
++  std::vector<uint8_t> Draw(GLuint tex,
++                            const UvAffine& uv,
++                            bool opaque,
++                            bool in_frame = false) {
+     GLuint target = 0;
+     glGenTextures(1, &target);
+     glBindTexture(GL_TEXTURE_2D, target);
+@@ -153,8 +164,14 @@ class LayerDrawGl : public ::testing::Test {
+               static_cast<GLenum>(GL_FRAMEBUFFER_COMPLETE));
+     glClearColor(0, 0, 0, 0);
+     glClear(GL_COLOR_BUFFER_BIT);
++    if (in_frame) {
++      compositor_->BeginFrame();
++    }
+     compositor_->CompositeLayerToFbo(fbo, tex, /*external=*/false, uv, 0, 0, kW,
+                                      kH, /*blend=*/false, opaque);
++    if (in_frame) {
++      compositor_->EndFrame();
++    }
+     std::vector<uint8_t> bottom_up(static_cast<size_t>(kW) * kH * 4);
+     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+     glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, bottom_up.data());
+@@ -177,6 +194,63 @@ class LayerDrawGl : public ::testing::Test {
+   std::unique_ptr<GlCompositor> compositor_;
+ };
+ 
++class LayerDrawGlEs3 : public LayerDrawGl {
++ protected:
++  EGLint ClientVersion() const override { return 3; }
++  const GlCaps* ProbeCaps() override {
++    caps_.Probe();
++    return &caps_;
++  }
++
++  // Leave a sampler with a mipmap minification filter on unit 0, as Flutter's
++  // renderer can, then draw a texture that has only level 0.
++  void DrawWithMipmapSamplerOnUnit0(bool in_frame) {
++    using GenSamplersFn = void(GL_APIENTRY*)(GLsizei, GLuint*);
++    using SamplerParameteriFn = void(GL_APIENTRY*)(GLuint, GLenum, GLint);
++    using DeleteSamplersFn = void(GL_APIENTRY*)(GLsizei, const GLuint*);
++    const auto gen_samplers =
++        reinterpret_cast<GenSamplersFn>(eglGetProcAddress("glGenSamplers"));
++    const auto sampler_parameteri = reinterpret_cast<SamplerParameteriFn>(
++        eglGetProcAddress("glSamplerParameteri"));
++    const auto delete_samplers = reinterpret_cast<DeleteSamplersFn>(
++        eglGetProcAddress("glDeleteSamplers"));
++    ASSERT_NE(gen_samplers, nullptr);
++    ASSERT_NE(sampler_parameteri, nullptr);
++    ASSERT_NE(delete_samplers, nullptr);
++    ASSERT_NE(caps_.bind_sampler, nullptr) << "glBindSampler did not resolve";
++
++    std::vector<uint8_t> image(Px(0, kH, kW));
++    for (int i = 0; i < kW * kH; ++i) {
++      const auto c = ColorOf(i);
++      std::memcpy(&image[Px(i, 0, 0)], c.data(), 4);
++    }
++    const GLuint tex = MakeTexture(kW, kH, image);  // one level, no mipmaps
++
++    GLuint sampler = 0;
++    gen_samplers(1, &sampler);
++    sampler_parameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
++    glActiveTexture(GL_TEXTURE0);
++    caps_.bind_sampler(0, sampler);
++
++    const auto out = Draw(tex, UvForLayer({}, kW, kH, BufferTransform::kNormal),
++                          /*opaque=*/false, in_frame);
++
++    caps_.bind_sampler(0, 0);
++    delete_samplers(1, &sampler);
++    glDeleteTextures(1, &tex);
++    for (int i = 0; i < kW * kH; ++i) {
++      const auto want = ColorOf(i);
++      const uint8_t* got = &out[Px(i, 0, 0)];
++      EXPECT_TRUE(std::memcmp(got, want.data(), 4) == 0)
++          << "pixel " << i << ": got " << int(got[0]) << "," << int(got[1])
++          << "," << int(got[2]) << " want " << int(want[0]) << ","
++          << int(want[1]) << "," << int(want[2]);
++    }
++  }
++
++  GlCaps caps_;
++};
++
+ }  // namespace
+ 
+ // For each of the eight transforms: lay the image out as a producer would,
+@@ -455,3 +529,11 @@ TEST_F(LayerDrawGl, ALayerZeroAlreadyTakenIsDrawnNotTakenAgain) {
+   glDeleteTextures(1, &taken_tex);
+   glDeleteTextures(1, &newer_tex);
+ }
++
++TEST_F(LayerDrawGlEs3, SamplerLeftOnUnit0DoesNotBlackOutTheLayer) {
++  DrawWithMipmapSamplerOnUnit0(/*in_frame=*/false);
++}
++
++TEST_F(LayerDrawGlEs3, SamplerLeftOnUnit0DoesNotBlackOutTheLayerInAFrame) {
++  DrawWithMipmapSamplerOnUnit0(/*in_frame=*/true);
++}

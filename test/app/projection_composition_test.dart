@@ -13,7 +13,7 @@ import 'package:argo/core/projection/projection_render_test.dart';
 import 'package:argo/features/projection/projection_page.dart';
 import 'package:argo/features/projection/projection_view.dart';
 import 'package:argo/integrations/projection/ihs_projection_view_registry.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:argo/core/services/service_registry.dart';
 import 'package:argo/core/settings/app_setting_keys.dart';

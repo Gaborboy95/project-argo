@@ -1,7 +1,7 @@
 import '../../../core/camera/measured_mat_layout.dart';
 import '../../shared/argo_components.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'calibration_fields.dart';
 

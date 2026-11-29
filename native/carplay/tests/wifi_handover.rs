@@ -237,6 +237,7 @@ async fn recorded_airplay_authenticates_fresh_ip_iap_keeps_metadata_and_never_re
             .send(csm::Message::empty(csm::START_IDENTIFICATION))
             .await;
         let identity = phone.receive().await;
+        assert!(identity.one(30).is_ok());
         assert_eq!(identity.id, csm::IDENTIFICATION);
         assert!(identity.one(17).is_ok());
         assert!(identity.one(24).is_ok());
@@ -261,6 +262,10 @@ async fn recorded_airplay_authenticates_fresh_ip_iap_keeps_metadata_and_never_re
         phone.send(csm::Message::empty(csm::AUTH_SUCCEEDED)).await;
         assert_eq!(phone.receive().await.id, now_playing::START);
         assert_eq!(phone.receive().await.id, now_playing::POWER_START);
+        assert_eq!(
+            phone.receive().await.id,
+            argo_carplay::protocol::route_guidance::START
+        );
         phone
             .send(title("Wi-Fi song after Bluetooth handover"))
             .await;
@@ -270,9 +275,24 @@ async fn recorded_airplay_authenticates_fresh_ip_iap_keeps_metadata_and_never_re
                 parameters: vec![csm::Parameter::new(6, 73u16.to_be_bytes())],
             })
             .await;
+        phone
+            .send(csm::Message {
+                id: argo_carplay::protocol::route_guidance::UPDATE,
+                parameters: vec![
+                    csm::Parameter::new(1, [1]),
+                    csm::Parameter::string(3, "Wi-Fi road").unwrap(),
+                ],
+            })
+            .await;
         observed
             .wait_for(|metadata| {
-                metadata.battery_percent == Some(73)
+                metadata
+                    .route
+                    .visible
+                    .as_ref()
+                    .and_then(|g| g.road.as_deref())
+                    == Some("Wi-Fi road")
+                    && metadata.battery_percent == Some(73)
                     && metadata
                         .media
                         .as_ref()

@@ -84,6 +84,8 @@ final class ProjectionMediaSource {
       'playPause' => ProjectionInputButton.playPause,
       'play' => ProjectionInputButton.play,
       'pause' => ProjectionInputButton.pause,
+      'rewind' => ProjectionInputButton.rewind,
+      'fastForward' => ProjectionInputButton.fastForward,
       _ => throw UnsupportedError('Unsupported phone media command'),
     };
     await _projection.sendButton(session.id, button, pressed: true);

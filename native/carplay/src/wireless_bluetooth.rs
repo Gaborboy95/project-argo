@@ -12,7 +12,7 @@ use tokio::{
 };
 use zbus::{
     Connection,
-    zvariant::{ObjectPath, OwnedValue, Value},
+    wire::{ObjectPath, OwnedVariant, Variant},
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -121,7 +121,7 @@ async fn dial_selected(connection: &Connection, adapter: &str, target: Option<[u
                     &("org.bluez.Device1", "Paired"),
                 )
                 .await?;
-            let value: OwnedValue = reply.body().deserialize()?;
+            let value: OwnedVariant = reply.body().deserialize()?;
             Ok(bool::try_from(value)?)
         },
         || async {
@@ -152,8 +152,8 @@ impl Profile {
     fn new_connection(
         &self,
         device: ObjectPath<'_>,
-        fd: zbus::zvariant::OwnedFd,
-        _properties: HashMap<String, OwnedValue>,
+        fd: zbus::wire::OwnedFd,
+        _properties: HashMap<String, OwnedVariant>,
     ) -> zbus::fdo::Result<()> {
         let peer = peer_on_adapter(device.as_str(), &self.adapter)?;
         let fd: OwnedFd = fd.into();
@@ -206,6 +206,8 @@ pub struct Controller {
     connection: Option<Connection>,
     bridge: Option<JoinHandle<io::Result<()>>>,
     bridge_stop: watch::Sender<bool>,
+    restore_pairable: bool,
+    host_discovery: bool,
     stop: watch::Receiver<bool>,
 }
 
@@ -259,6 +261,8 @@ impl Controller {
             connection: None,
             bridge: Some(bridge),
             bridge_stop,
+            restore_pairable: false,
+            host_discovery: false,
             stop: stop.clone(),
         };
         let setup = async {
@@ -268,7 +272,13 @@ impl Controller {
             )
             .await??;
             controller.adapter = format!("hci{}", index.ok_or("LIVI Link controller not created")?);
-            controller.setup(alias, incoming).await
+            controller
+                .setup(
+                    timeout(Duration::from_secs(5), Connection::system()).await??,
+                    Some(alias),
+                    incoming,
+                )
+                .await
         };
         let result = tokio::select! {
             result = timeout(Duration::from_secs(60), setup) => result.map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { error.into() }).and_then(|result| result),
@@ -282,8 +292,129 @@ impl Controller {
         Ok(controller)
     }
 
-    async fn setup(&mut self, alias: &str, incoming: mpsc::Sender<Phone>) -> Result<()> {
-        let connection = timeout(Duration::from_secs(5), Connection::system()).await??;
+    /// Use the powered physical adapter selected by the host. The private BlueZ
+    /// connection owns the CarPlay profiles and any temporary discovery session.
+    pub async fn acquire_host(
+        requested: &str,
+        pairing: bool,
+        stop: watch::Receiver<bool>,
+    ) -> Result<Self> {
+        let mut physical = Vec::new();
+        for entry in std::fs::read_dir("/sys/class/bluetooth")? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !entry.path().join("device").exists()
+                || entry
+                    .path()
+                    .canonicalize()?
+                    .starts_with("/sys/devices/virtual")
+                || (!requested.is_empty() && name != requested)
+            {
+                continue;
+            }
+            physical.push(name);
+        }
+        let [adapter] = physical.as_slice() else {
+            return Err("Select one physical Bluetooth adapter in Argo Settings".into());
+        };
+        let bus = timeout(Duration::from_secs(5), Connection::system()).await??;
+        Self::acquire_host_adapter(bus, adapter, pairing, stop).await
+    }
+
+    pub(crate) async fn acquire_host_adapter(
+        bus: Connection,
+        adapter: &str,
+        pairing: bool,
+        mut stop: watch::Receiver<bool>,
+    ) -> Result<Self> {
+        let (incoming, incoming_rx) = mpsc::channel(8);
+        let (bridge_stop, mut stopping) = watch::channel(false);
+        let mut controller = Self {
+            adapter: adapter.to_owned(),
+            address: [0; 6],
+            incoming: incoming_rx,
+            connection: None,
+            bridge: None,
+            bridge_stop,
+            restore_pairable: false,
+            host_discovery: false,
+            stop: stop.clone(),
+        };
+        let setup = async {
+            controller.setup(bus, None, incoming).await?;
+            let connection = controller
+                .connection
+                .as_ref()
+                .ok_or("Host Bluetooth closed")?
+                .clone();
+            let path = format!("/org/bluez/{adapter}");
+            let radio = zbus::Proxy::new(
+                &connection,
+                "org.bluez",
+                path.as_str(),
+                "org.bluez.Adapter1",
+            )
+            .await?;
+            if !radio.get_property::<bool>("Powered").await? {
+                return Err("Power on the selected host Bluetooth adapter".into());
+            }
+            if pairing {
+                if !radio.get_property::<bool>("Pairable").await? {
+                    controller.restore_pairable = true;
+                    radio.set_property("Pairable", true).await?;
+                }
+                radio
+                    .call::<_, _, ()>(
+                        "SetDiscoveryFilter",
+                        &(HashMap::from([
+                            ("Discoverable", Variant::from(true)),
+                            ("Transport", Variant::from("bredr")),
+                        ]),),
+                    )
+                    .await?;
+                radio.call::<_, _, ()>("StartDiscovery", &()).await?;
+                controller.host_discovery = true;
+            }
+            let adapter = adapter.to_owned();
+            controller.bridge = Some(tokio::spawn(async move {
+                let monitor = async {
+                    let path = format!("/org/bluez/{adapter}");
+                    let radio: zbus::Proxy<'_> = zbus::proxy::Builder::new(&connection)
+                        .destination("org.bluez")
+                        .path(path.as_str())
+                        .interface("org.bluez.Adapter1")
+                        .cache_properties(zbus::proxy::CacheProperties::No)
+                        .build()
+                        .await?;
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        if !radio.get_property::<bool>("Powered").await? {
+                            break;
+                        }
+                    }
+                    Ok::<_, zbus::Error>(())
+                };
+                tokio::select! { _ = stopped(&mut stopping) => Ok(()), _ = connection.closed() => Ok(()), result = monitor => result.map_err(io::Error::other) }
+            }));
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        };
+        let result = tokio::select! {
+            _ = stopped(&mut stop) => Err("Host Bluetooth setup cancelled".into()),
+            result = timeout(Duration::from_secs(25),setup) => result.map_err(|_| -> Box<dyn std::error::Error + Send + Sync> {"Host Bluetooth setup timed out".into()}).and_then(|r|r)
+        };
+        if let Err(error) = result {
+            controller.close().await?;
+            return Err(error);
+        }
+        Ok(controller)
+    }
+
+    async fn setup(
+        &mut self,
+        connection: Connection,
+        alias: Option<&str>,
+        incoming: mpsc::Sender<Phone>,
+    ) -> Result<()> {
         self.connection = Some(connection.clone());
         let adapter = format!("/org/bluez/{}", self.adapter);
         let started = tokio::time::Instant::now();
@@ -301,7 +432,7 @@ impl Controller {
             .await
             {
                 Ok(Ok(reply)) => {
-                    let value: OwnedValue = reply.body().deserialize()?;
+                    let value: OwnedVariant = reply.body().deserialize()?;
                     let address = String::try_from(value)?;
                     self.address = parse_mac(&address)?;
                     break;
@@ -309,7 +440,7 @@ impl Controller {
                 _ if started.elapsed() < Duration::from_secs(20) => {
                     tokio::time::sleep(Duration::from_millis(200)).await
                 }
-                _ => return Err("BlueZ did not publish the LIVI Link controller".into()),
+                _ => return Err("BlueZ did not publish the selected controller".into()),
             }
         }
         for (path, uuid, channel) in PROFILES {
@@ -323,17 +454,20 @@ impl Controller {
                     },
                 )
                 .await?;
-            let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+            let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
             options.insert(
                 "Role",
-                Value::from(if channel.is_some() {
+                Variant::from(if channel.is_some() {
                     "server"
                 } else {
                     "client"
                 }),
             );
-            options.insert("RequireAuthentication", Value::from(channel.is_none()));
-            options.insert("RequireAuthorization", Value::from(false));
+            options.insert(
+                "RequireAuthentication",
+                Variant::from(alias.is_none() || channel.is_none()),
+            );
+            options.insert("RequireAuthorization", Variant::from(false));
             let sdp;
             if let Some(channel) = channel {
                 sdp = record(
@@ -345,14 +479,14 @@ impl Controller {
                         "CarPlay"
                     },
                 );
-                options.insert("ServiceRecord", Value::from(sdp.as_str()));
+                options.insert("ServiceRecord", Variant::from(sdp.as_str()));
                 if channel == 3 {
-                    options.insert("Channel", Value::from(channel));
+                    options.insert("Channel", Variant::from(channel));
                 }
             } else {
                 // The shared host device coordinator selects the one peer to
                 // reconnect. Registering a profile must not dial every bond.
-                options.insert("AutoConnect", Value::from(false));
+                options.insert("AutoConnect", Variant::from(false));
             }
             timeout(
                 Duration::from_secs(5),
@@ -368,12 +502,15 @@ impl Controller {
         }
         // Pairing belongs to Argo's shared connectivity agent. This transport
         // registers only adapter-scoped profiles and never auto-confirms bonds.
+        let Some(alias) = alias else {
+            return Ok(());
+        };
         for (name, value) in [
-            ("Alias", Value::from(alias)),
-            ("Powered", Value::from(true)),
-            ("DiscoverableTimeout", Value::from(0u32)),
-            ("Discoverable", Value::from(true)),
-            ("Pairable", Value::from(true)),
+            ("Alias", Variant::from(alias)),
+            ("Powered", Variant::from(true)),
+            ("DiscoverableTimeout", Variant::from(0u32)),
+            ("Discoverable", Variant::from(true)),
+            ("Pairable", Variant::from(true)),
         ] {
             set_property(
                 &self.adapter,
@@ -401,7 +538,7 @@ impl Controller {
                             &("org.bluez.Adapter1", name),
                         )
                         .await?;
-                    let actual: OwnedValue = reply.body().deserialize()?;
+                    let actual: OwnedVariant = reply.body().deserialize()?;
                     Ok(*actual == value)
                 },
             )
@@ -412,7 +549,7 @@ impl Controller {
 
     pub async fn accept(&mut self, target: Option<[u8; 6]>) -> Result<Phone> {
         let Some(bridge) = self.bridge.as_mut() else {
-            return Err("LIVI Link controller closed".into());
+            return Err("Wireless Bluetooth controller closed".into());
         };
         let Some(connection) = self.connection.as_ref() else {
             return Err("BlueZ controller closed".into());
@@ -424,7 +561,7 @@ impl Controller {
             result = bridge => {
                 self.bridge.take();
                 result??;
-                Err("LIVI Link controller disconnected".into())
+                Err("Wireless Bluetooth controller disconnected".into())
             }
             phone = async {
                 let incoming = selected_phone(&mut self.incoming, target);
@@ -441,7 +578,7 @@ impl Controller {
     /// The shared receiver uses this to cancel AirPlay on Link/BlueZ loss.
     pub async fn wait_lost(&mut self) -> String {
         let Some(bridge) = self.bridge.as_mut() else {
-            return "LIVI Link controller closed".into();
+            return "Wireless Bluetooth controller closed".into();
         };
         let Some(connection) = self.connection.as_ref() else {
             return "BlueZ connection closed".into();
@@ -453,7 +590,7 @@ impl Controller {
             result = bridge => {
                 self.bridge.take();
                 match result {
-                    Ok(Ok(())) => "LIVI Link controller disconnected".into(),
+                    Ok(Ok(())) => "Wireless Bluetooth controller disconnected".into(),
                     Ok(Err(error)) => format!("LIVI Link controller transport: {}", error.kind()),
                     Err(_) => "LIVI Link controller task ended".into(),
                 }
@@ -461,12 +598,59 @@ impl Controller {
         }
     }
 
+    /// Once BlueZ has accepted an authenticated RFCOMM peer, end the host's
+    /// first-pairing window while leaving its profiles available for reconnect.
+    pub async fn finish_pairing(&mut self) -> Result<()> {
+        if !self.host_discovery && !self.restore_pairable {
+            return Ok(());
+        }
+        let connection = self.connection.as_ref().ok_or("Host Bluetooth closed")?;
+        let path = format!("/org/bluez/{}", self.adapter);
+        let radio =
+            zbus::Proxy::new(connection, "org.bluez", path.as_str(), "org.bluez.Adapter1").await?;
+        if self.restore_pairable {
+            timeout(
+                Duration::from_secs(2),
+                radio.set_property("Pairable", false),
+            )
+            .await??;
+            self.restore_pairable = false;
+        }
+        if self.host_discovery {
+            timeout(
+                Duration::from_secs(2),
+                radio.call::<_, _, ()>("StopDiscovery", &()),
+            )
+            .await??;
+            self.host_discovery = false;
+        }
+        Ok(())
+    }
+
     pub async fn close(mut self) -> Result<()> {
         // Stop the owned HCI task even while unregistering BlueZ registrations.
         // Every outcome below still awaits descriptor release before returning.
         self.bridge_stop.send_replace(true);
         let connection = self.connection.take();
+        let mut restore_error = false;
         if let Some(connection) = connection.as_ref() {
+            if self.restore_pairable {
+                let path = format!("/org/bluez/{}", self.adapter);
+                restore_error = !matches!(
+                    timeout(
+                        Duration::from_secs(2),
+                        connection.call_method(
+                            Some("org.bluez"),
+                            path.as_str(),
+                            Some("org.freedesktop.DBus.Properties"),
+                            "Set",
+                            &("org.bluez.Adapter1", "Pairable", Variant::from(false))
+                        )
+                    )
+                    .await,
+                    Ok(Ok(_))
+                );
+            }
             for (path, _, _) in PROFILES {
                 if let Ok(path) = ObjectPath::try_from(path) {
                     let _ = timeout(
@@ -494,7 +678,14 @@ impl Controller {
             },
             &mut self.bridge,
         )
-        .await
+        .await?;
+        if restore_error {
+            return Err(ControllerCleanupUnconfirmed(
+                "could not restore host pairing state".into(),
+            )
+            .into());
+        }
+        Ok(())
     }
 }
 
@@ -642,7 +833,6 @@ mod tests {
 
     fn in_progress() -> zbus::Error {
         let reply = zbus::Message::method_call("/test", "Set")
-            .unwrap()
             .build(&())
             .unwrap();
         zbus::Error::MethodError(
@@ -964,6 +1154,8 @@ mod tests {
             connection: None,
             bridge: Some(bridge),
             bridge_stop,
+            restore_pairable: false,
+            host_discovery: false,
             stop,
         };
         controller.close().await.unwrap();

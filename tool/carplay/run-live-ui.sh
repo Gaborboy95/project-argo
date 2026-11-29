@@ -4,7 +4,8 @@ set -euo pipefail
 [[ $# == 1 && "$1" == /* && -d "$1/lib" ]] || { echo 'Usage: run-live-ui.sh /absolute/bundle' >&2; exit 2; }
 [[ $EUID != 0 ]] || { echo 'Run as the desktop user.' >&2; exit 2; }
 carplay_bundle=$1
-carplay_ihs=${IHS_PREFIX:-"$HOME/dev/ivi-build/out/usr/local"}
+source "$(dirname -- "${BASH_SOURCE[0]}")/../deployment/ihs-prefix.sh"
+carplay_ihs=$(argo_ihs_prefix "$carplay_bundle" "$HOME/dev/ivi-build/out/usr/local")
 carplay_state=$(mktemp -d /tmp/argo-carplay-ui.XXXXXX)
 trap 'rm -rf -- "$carplay_state"' EXIT
 mkdir "$carplay_state/plugins" "$carplay_state/integrations" "$carplay_state/storage"

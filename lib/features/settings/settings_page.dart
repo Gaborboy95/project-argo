@@ -11,7 +11,7 @@ import '../../core/lifecycle/application_exit_service.dart';
 import '../calls/calls_page.dart';
 import 'application_settings_card.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/audio/audio_service.dart';
 import '../../core/connectivity/connectivity_service.dart';
@@ -26,6 +26,7 @@ import 'projection_settings_card.dart';
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     required this.audio,
+    this.devicesRequest = 0,
     this.projectionSettings,
     this.settings,
     this.connectivity,
@@ -39,6 +40,7 @@ class SettingsPage extends StatefulWidget {
     this.cameraPresentation,
     super.key,
   });
+  final int devicesRequest;
   final Widget? modelsPage;
   final CameraService? camera;
   final CameraPresentationService? cameraPresentation;
@@ -57,6 +59,14 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   String? selectedSection;
+  @override
+  void didUpdateWidget(SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.devicesRequest != oldWidget.devicesRequest) {
+      selectedSection = 'Devices';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final sections = <(String, IconData, Widget)>[
@@ -202,12 +212,12 @@ class _SettingsPageState extends State<SettingsPage> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide =
-            constraints.maxWidth >= 760 && constraints.maxHeight >= 360;
+            constraints.maxWidth >= 600 && constraints.maxHeight >= 300;
         final padding = constraints.maxWidth < 600 ? 12.0 : 24.0;
         Widget destination(int i) => Semantics(
           selected: index == i,
           child: Padding(
-            padding: EdgeInsets.only(bottom: wide ? 8 : 0, right: wide ? 0 : 8),
+            padding: EdgeInsets.only(bottom: wide ? 2 : 0, right: wide ? 0 : 8),
             child: Material(
               color: index == i
                   ? colors.secondaryContainer
@@ -218,8 +228,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 onTap: () => setState(() => selectedSection = sections[i].$1),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 17,
+                    horizontal: 12,
+                    vertical: 13,
                   ),
                   child: Row(
                     mainAxisSize: wide ? MainAxisSize.max : MainAxisSize.min,
@@ -256,7 +266,7 @@ class _SettingsPageState extends State<SettingsPage> {
         );
         final navigation = wide
             ? SizedBox(
-                width: 210,
+                width: (constraints.maxWidth * .25).clamp(156.0, 220.0),
                 child: ListView(
                   key: const PageStorageKey('settings-navigation-scroll'),
                   children: [
@@ -349,7 +359,7 @@ class _SettingsPageState extends State<SettingsPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.only(left: 6, bottom: 18),
+                padding: const EdgeInsets.only(left: 6, bottom: 10),
                 child: Text(
                   'Settings',
                   style: theme.textTheme.headlineMedium?.copyWith(
@@ -364,7 +374,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           navigation,
-                          const SizedBox(width: 24),
+                          const VerticalDivider(width: 16),
                           Expanded(child: content),
                         ],
                       )

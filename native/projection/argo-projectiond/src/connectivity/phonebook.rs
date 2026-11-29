@@ -6,7 +6,7 @@ use std::{
 use tokio::{sync::watch, task::JoinHandle};
 use zbus::{
     Connection, Proxy,
-    zvariant::{OwnedObjectPath, OwnedValue, Value},
+    wire::{OwnedObjectPath, OwnedVariant, Variant},
 };
 const PAGE: u16 = 40;
 const MAX_BYTES: usize = 256 * 1024;
@@ -215,8 +215,8 @@ async fn fetch(
             &(
                 remote,
                 HashMap::from([
-                    ("Source", Value::from(local)),
-                    ("Target", Value::from("pbap")),
+                    ("Source", Variant::from(local)),
+                    ("Target", Variant::from("pbap")),
                 ]),
             ),
         )
@@ -250,12 +250,12 @@ async fn fetch(
     let download = Download(root);
     let target = download.0.join("phonebook.vcf");
     let filters = HashMap::from([
-        ("Format", Value::from("vcard30")),
-        ("Fields", Value::from(vec!["FN", "N", "TEL"])),
-        ("MaxCount", Value::from(PAGE)),
-        ("Offset", Value::from(offset)),
+        ("Format", Variant::from("vcard30")),
+        ("Fields", Variant::from(vec!["FN", "N", "TEL"])),
+        ("MaxCount", Variant::from(PAGE)),
+        ("Offset", Variant::from(offset)),
     ]);
-    let (transfer, _): (OwnedObjectPath, HashMap<String, OwnedValue>) = pb
+    let (transfer, _): (OwnedObjectPath, HashMap<String, OwnedVariant>) = pb
         .call(
             "PullAll",
             &(target.to_str().ok_or("Invalid runtime path")?, filters),
@@ -464,7 +464,7 @@ mod dbus_tests {
         fn create_session(
             &self,
             destination: &str,
-            args: HashMap<String, OwnedValue>,
+            args: HashMap<String, OwnedVariant>,
         ) -> OwnedObjectPath {
             assert_eq!(destination, "00:11:22:33:44:55");
             assert_eq!(
@@ -490,8 +490,8 @@ mod dbus_tests {
         fn pull_all(
             &self,
             target: &str,
-            filters: HashMap<String, OwnedValue>,
-        ) -> (OwnedObjectPath, HashMap<String, OwnedValue>) {
+            filters: HashMap<String, OwnedVariant>,
+        ) -> (OwnedObjectPath, HashMap<String, OwnedVariant>) {
             assert_eq!(<&str>::try_from(&filters["Format"]).unwrap(), "vcard30");
             assert_eq!(u16::try_from(&filters["MaxCount"]).unwrap(), PAGE);
             assert_eq!(u16::try_from(&filters["Offset"]).unwrap(), 0);
@@ -541,15 +541,10 @@ mod dbus_tests {
             .unwrap();
         let state = Arc::new(State::default());
         let server = zbus::connection::Builder::address(address.trim())
-            .unwrap()
             .name("org.bluez.obex")
-            .unwrap()
             .serve_at("/org/bluez/obex", Client(state.clone()))
-            .unwrap()
             .serve_at(SESSION, Phonebook(state.clone()))
-            .unwrap()
             .serve_at(TRANSFER, Transfer(state.clone()))
-            .unwrap()
             .build()
             .await
             .unwrap();
@@ -557,7 +552,6 @@ mod dbus_tests {
             state.complete.store(complete, Ordering::SeqCst);
             state.paths.lock().unwrap().clear();
             let bus = zbus::connection::Builder::address(address.trim())
-                .unwrap()
                 .build()
                 .await
                 .unwrap();

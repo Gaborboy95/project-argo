@@ -20,6 +20,8 @@ pub enum SessionTransport {
     #[default]
     Usb,
     Wireless,
+    #[serde(rename = "host_wireless")]
+    HostWireless,
 }
 
 impl SessionTransport {
@@ -45,6 +47,10 @@ enum Request {
         phase: Phase,
         x: f64,
         y: f64,
+    },
+    MapZoom {
+        session: u64,
+        zoom_in: bool,
     },
     Gain {
         session: u64,
@@ -172,6 +178,7 @@ impl Control {
             Request::Activate { session }
             | Request::Visibility { session, .. }
             | Request::Touch { session, .. }
+            | Request::MapZoom { session, .. }
             | Request::Gain { session, .. }
             | Request::Disconnect { session }
             | Request::MicrophoneSource { session, .. }
@@ -195,7 +202,7 @@ impl Control {
                     json!({"id":"main","width":d.width,"height":d.height,"fps":d.fps_num/d.fps_den,"codec":if d.codec==crate::media::Codec::H264{"h264"}else{"hevc"},"first_frame":*video.first_frame.borrow(),"presentation_revision":presentation.revision,"native_parameters":d.view_parameters(video.crop).ok().map(|b|b.to_vec())})
                 });
                 return Ok(
-                    json!({"contract":1,"available":true,"microphone_policy":true,"microphone_source":information.microphone_mode != MicrophoneMode::Silence,"microphone_mode":information.microphone_mode,"microphone_available":information.microphone_available,"microphone_muted":information.microphone_muted,"session":self.session,"device":self.device_id,"transport":self.transport,"name":if information.name.is_empty(){"iPhone"}else{&information.name},"recorded":information.recorded,"stage":format!("{:?}",*self.wired.borrow()),"selected":presentation.active,"visible":presentation.visible,"video":video,"audio":information.audio,"host_return_revision":information.host_return_revision,"phone_duck":information.phone_duck,"media":information.media,"phone":{"battery_percent":information.battery_percent,"external_power":information.external_power},"media_commands":if information.recorded && information.media_commands {vec!["previous","play","pause","playPause","next"]} else {vec![]}}),
+                    json!({"contract":1,"available":true,"microphone_policy":true,"microphone_source":information.microphone_mode != MicrophoneMode::Silence,"microphone_mode":information.microphone_mode,"microphone_available":information.microphone_available,"microphone_muted":information.microphone_muted,"session":self.session,"device":self.device_id,"transport":self.transport,"name":if information.name.is_empty(){"iPhone"}else{&information.name},"recorded":information.recorded,"stage":format!("{:?}",*self.wired.borrow()),"selected":presentation.active,"visible":presentation.visible,"video":video,"audio":information.audio,"host_return_revision":information.host_return_revision,"phone_duck":information.phone_duck,"media":information.media,"navigation":information.navigation,"phone":{"battery_percent":information.battery_percent,"external_power":information.external_power},"map_zoom":information.recorded && information.media_commands && video.is_some(),"media_commands":if information.recorded && information.media_commands {vec!["previous","play","pause","playPause","next","navigationGuidance"]} else {vec![]}}),
                 );
             }
             Request::Activate { .. } => {
@@ -291,6 +298,36 @@ impl Control {
                         presentation.pointers.remove(&pointer);
                     }
                 }
+            }
+            Request::MapZoom { zoom_in, .. } => {
+                let info = self.information.borrow();
+                let video = self.video.borrow();
+                let video = video.as_ref().filter(|v| *v.first_frame.borrow());
+                if !presentation.active
+                    || !presentation.visible
+                    || !info.recorded
+                    || !info.media_commands
+                {
+                    return Err(io::Error::other(
+                        "map zoom requires the active CarPlay screen",
+                    ));
+                }
+                if !presentation.pointers.is_empty() {
+                    return Err(io::Error::other("touch already in progress"));
+                }
+                let video = video.ok_or_else(|| io::Error::other("video not ready"))?;
+                let crop = video.crop;
+                let width = video.description.width - crop.left - crop.right;
+                let height = video.description.height - crop.top - crop.bottom;
+                if width.min(height) < 16 {
+                    return Err(io::Error::other("map area too small"));
+                }
+                self.command(Command::MapZoom {
+                    zoom_in,
+                    center_x: crop.left + width / 2,
+                    center_y: crop.top + height / 2,
+                    radius: width.min(height) / 4,
+                })?;
             }
             Request::Gain {
                 connection, gain, ..
@@ -916,6 +953,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn zoom_requires_a_visible_session_without_an_active_finger() {
+        let (mut control, mut commands) = fixture(6);
+        let (info, rx) = watch::channel(SessionInfo::default());
+        control.information = rx;
+        info.send_modify(|s| {
+            s.recorded = true;
+            s.media_commands = true;
+        });
+        let zoom = || Request::MapZoom {
+            session: 7,
+            zoom_in: true,
+        };
+        assert!(control.request(zoom()).await.is_err());
+        control
+            .request(Request::Activate { session: 7 })
+            .await
+            .unwrap();
+        assert!(matches!(commands.recv().await, Some(Command::Keyframe)));
+        control.request(touch(Phase::Down)).await.unwrap();
+        assert!(control.request(zoom()).await.is_err());
+        control.request(touch(Phase::Up)).await.unwrap();
+        for _ in 0..2 {
+            assert!(matches!(commands.recv().await, Some(Command::Touch { .. })));
+        }
+        control.request(zoom()).await.unwrap();
+        assert!(matches!(
+            commands.recv().await,
+            Some(Command::MapZoom {
+                zoom_in: true,
+                center_x: 400,
+                center_y: 240,
+                radius: 120
+            })
+        ));
+        info.send_modify(|s| s.media_commands = false);
+        assert!(control.request(zoom()).await.is_err());
+    }
+
+    #[tokio::test]
     async fn media_controls_require_real_event_capability_and_session_but_not_video_visibility() {
         let (mut control, mut commands) = fixture(4);
         let status = control.request(Request::Status).await.unwrap();
@@ -951,7 +1027,14 @@ mod tests {
         let status = control.request(Request::Status).await.unwrap();
         assert_eq!(
             status["media_commands"],
-            json!(["previous", "play", "pause", "playPause", "next"])
+            json!([
+                "previous",
+                "play",
+                "pause",
+                "playPause",
+                "next",
+                "navigationGuidance"
+            ])
         );
         assert_eq!(status["phone"]["battery_percent"], 61);
         assert!(status["phone"].get("charging").is_none());
@@ -973,6 +1056,15 @@ mod tests {
                 .unwrap();
             assert!(matches!(commands.recv().await, Some(Command::Media(_))));
         }
+        let guidance = serde_json::from_value(
+            json!({"action":"media","session":7,"command":"navigationGuidance"}),
+        )
+        .unwrap();
+        control.request(guidance).await.unwrap();
+        assert!(matches!(
+            commands.recv().await,
+            Some(Command::Media(MediaButton::NavigationGuidance))
+        ));
         information.send_modify(|s| s.media_commands = false);
         assert!(
             control

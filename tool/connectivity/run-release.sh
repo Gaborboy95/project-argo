@@ -7,7 +7,13 @@ if [[ -z $argo_bundle && -L "$HOME/.config/project-argo/current-release" ]]; the
   argo_bundle=$(readlink -f "$HOME/.config/project-argo/current-release")
 fi
 argo_bundle=${argo_bundle:-"$HOME/dev/infotainment/bundle/argo-hevc-ipc6-20260910"}
-argo_ihs=${IHS_PREFIX:-"$HOME/dev/ivi-build/out/usr/local"}
+argo_script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if [[ -f "$argo_script_dir/ihs-prefix.sh" ]]; then
+  source "$argo_script_dir/ihs-prefix.sh"
+else
+  source "$argo_script_dir/../deployment/ihs-prefix.sh"
+fi
+argo_ihs=$(argo_ihs_prefix "$argo_bundle" "$HOME/dev/ivi-build/out/usr/local")
 : "${XDG_RUNTIME_DIR:?Launch from the logged-in desktop environment}"
 export ARGO_PROJECTION_SOCKET="$XDG_RUNTIME_DIR/argo-wireless-ipc6/projection.sock"
 export ARGO_PROJECTION_MEDIA_SOCKET="$XDG_RUNTIME_DIR/argo-wireless-ipc6/video.sock"

@@ -8,7 +8,7 @@ import 'package:argo/core/projection/projection_service.dart';
 import 'package:argo/core/projection/projection_types.dart';
 import 'package:argo/features/media/media_page.dart';
 import 'package:argo/features/media/widgets/now_playing_panel.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _device = ProjectionDevice(
@@ -70,6 +70,90 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets(
+    'guidance follows the selected live phone after leaving its map',
+    (tester) async {
+      final backend = InMemoryProjectionBackend();
+      await tester.pumpWidget(_page(_DirectProjectionService(backend)));
+      const directions = ProjectionNavigation(
+        instruction: 'Turn left',
+        road: 'Oak Road',
+        distanceMeters: 1250,
+        destination: 'City Hall',
+        eta: '14:30',
+      );
+      Future<void> report(
+        ProjectionNavigation? navigation, {
+        String? selected = 'android',
+        ProjectionSessionState state = ProjectionSessionState.suspended,
+        ProjectionProtocol protocol = ProjectionProtocol.androidAuto,
+        bool available = true,
+      }) async {
+        backend.emit(
+          ProjectionSnapshot(
+            backendAvailable: available,
+            activeSessionId: selected,
+            sessions: [
+              ProjectionSession(
+                id: 'android',
+                device: ProjectionDevice(
+                  id: _device.id,
+                  displayName: _device.displayName,
+                  protocol: protocol,
+                  transport: _device.transport,
+                ),
+                state: state,
+                metadata: ProjectionSessionMetadata(
+                  revision: 1,
+                  updatedAtMs: 1,
+                  navigation: navigation,
+                ),
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+      }
+
+      await report(directions);
+      expect(find.text('1.3 km · Turn left'), findsOneWidget);
+      expect(find.text('Oak Road'), findsOneWidget);
+      expect(find.text('To City Hall · ETA 14:30'), findsOneWidget);
+      await report(directions, protocol: ProjectionProtocol.carPlay);
+      expect(find.text('CarPlay navigation'), findsOneWidget);
+      expect(find.text('1.3 km · Turn left'), findsOneWidget);
+      expect(find.text('Android Auto navigation'), findsNothing);
+      await report(
+        const ProjectionNavigation(rerouting: true, road: 'Oak Road'),
+      );
+      expect(find.text('Rerouting…'), findsOneWidget);
+      expect(find.text('Oak Road'), findsNothing);
+      expect(find.textContaining('Turn left'), findsNothing);
+      await report(
+        const ProjectionNavigation(distanceMeters: 0, road: 'Main St'),
+      );
+      expect(find.text('0 m'), findsOneWidget);
+      expect(find.text('Main St'), findsOneWidget);
+      expect(find.textContaining('ETA'), findsNothing);
+      for (final state in [
+        ProjectionSessionState.connecting,
+        ProjectionSessionState.disconnected,
+        ProjectionSessionState.failed,
+      ]) {
+        await report(directions, state: state);
+        expect(find.text('Android Auto navigation'), findsNothing);
+      }
+      await report(directions, selected: 'replacement');
+      expect(find.text('Android Auto navigation'), findsNothing);
+      await report(directions, available: false);
+      expect(find.text('Android Auto navigation'), findsNothing);
+      await report(null);
+      expect(find.text('Android Auto navigation'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await backend.close();
+    },
+  );
+
   testWidgets('empty and connecting states direct device actions to Devices', (
     tester,
   ) async {
@@ -173,6 +257,36 @@ void main() {
         ),
         findsOneWidget,
       );
+      await tester.pumpWidget(const SizedBox());
+      await media.events.close();
+      await backend.close();
+    },
+  );
+
+  testWidgets(
+    'full player offers the Android Auto seek buttons the phone supports',
+    (tester) async {
+      final backend = InMemoryProjectionBackend();
+      final media = _Media([
+        _source(commands: const ['rewind']),
+      ]);
+      await tester.pumpWidget(
+        _page(_DirectProjectionService(backend), media: media),
+      );
+      expect(find.byTooltip('Fast forward'), findsNothing);
+      await _tap(tester, find.byTooltip('Rewind'));
+      media.publish([
+        _source(commands: const ['fastForward']),
+      ]);
+      await tester.pump();
+      expect(find.byTooltip('Rewind'), findsNothing);
+      await _tap(tester, find.byTooltip('Fast forward'));
+      expect(media.commands, [('aa', 'rewind'), ('aa', 'fastForward')]);
+      media.publish([
+        _source(kind: MediaSourceKind.bluetooth, commands: const ['rewind']),
+      ]);
+      await tester.pump();
+      expect(find.byTooltip('Rewind'), findsNothing);
       await tester.pumpWidget(const SizedBox());
       await media.events.close();
       await backend.close();

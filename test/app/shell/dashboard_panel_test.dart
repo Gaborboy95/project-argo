@@ -1,7 +1,7 @@
 import 'package:argo/core/climate/climate_service.dart';
 import 'package:argo/app/shell/dashboard_panel.dart';
 import 'package:argo/app/shell/dashboard_temperature.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

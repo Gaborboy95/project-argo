@@ -1,7 +1,7 @@
 import 'projection_recovery_panel.dart';
 import '../shared/status_panel.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/projection/projection_models.dart';
 import '../../core/projection/projection_service.dart';

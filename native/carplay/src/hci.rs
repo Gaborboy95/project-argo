@@ -92,7 +92,8 @@ pub async fn bridge(
     {
         return Err(io::Error::last_os_error());
     }
-    let device = AsyncFd::new(device)?;
+    // SAFETY: AsyncFd takes ownership of the File and keeps its descriptor open.
+    let device = unsafe { AsyncFd::register(device) }?;
     transport.set_nodelay(true)?;
     // A vanished USB-network dongle must release its virtual adapter promptly,
     // even when the TCP stream has no new HCI traffic to write.

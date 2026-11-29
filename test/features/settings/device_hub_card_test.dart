@@ -6,7 +6,7 @@ import 'package:argo/core/connectivity/device_hub_models.dart';
 import 'package:argo/core/projection/projection_models.dart';
 import 'package:argo/core/projection/projection_types.dart';
 import 'package:argo/features/settings/device_hub_card.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _id = 'bluetooth:AA:00:00:00:00:01';

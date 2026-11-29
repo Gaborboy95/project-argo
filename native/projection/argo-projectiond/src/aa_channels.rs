@@ -1,6 +1,23 @@
 //! Minimal AA channel messages. Wire field numbers are interoperability facts;
 //! no generated/vendor protocol implementation or credentials are included.
+use crate::metadata::navigation;
 use std::collections::{BTreeMap, BTreeSet};
+
+// (Argo IPC button index, Android Auto keycode), in capability-mask bit order.
+pub(crate) const INPUT_KEYS: [(u8, u64); 11] = [
+    (9, 88),
+    (13, 126),
+    (14, 127),
+    (8, 87),
+    (7, 85),
+    (15, 65538), // Open navigation
+    (16, 65537), // Open media
+    (18, 89),    // Rewind
+    (19, 90),    // Fast forward
+    (20, 168),   // Zoom in
+    (21, 169),   // Zoom out
+];
+const INPUT_CAPABILITIES: u16 = (1 << INPUT_KEYS.len()) - 1;
 
 #[derive(Default, Clone)]
 pub struct Proto(Vec<u8>);
@@ -302,17 +319,21 @@ fn discovery_codecs(display: &DisplayConfig, hevc: bool) -> Vec<u8> {
             .number(1, u64::from(crate::metadata::CHANNEL))
             .nested(9, Proto::default()),
     );
+    // Text-only navigation cluster. The phone retains maps, images and routing.
+    response = response.nested(
+        1,
+        Proto::default()
+            .number(1, navigation::CHANNEL.into())
+            .nested(8, Proto::default().number(1, 500).number(2, 2)),
+    );
     response
         .nested(
             1,
             Proto::default().number(1, 8).nested(
                 4,
-                Proto::default()
-                    .number(1, 85)
-                    .number(1, 87)
-                    .number(1, 88)
-                    .number(1, 126)
-                    .number(1, 127)
+                INPUT_KEYS
+                    .iter()
+                    .fold(Proto::default(), |input, &(_, key)| input.number(1, key))
                     .nested(2, touch),
             ),
         )
@@ -413,8 +434,19 @@ impl Channels {
                 ),
             ]);
         }
+        if id == 9 && matches!(channel, navigation::CHANNEL | 8) {
+            if !self.open.remove(&channel) {
+                return Ok(vec![]);
+            }
+            return Ok(vec![Effect::Metadata(if channel == navigation::CHANNEL {
+                crate::metadata::Update::Navigation(navigation::Event::Stop)
+            } else {
+                crate::metadata::Update::MediaCommands(0)
+            })]);
+        }
         if (channel == 0 && matches!(id, 5 | 23))
             || (channel == crate::metadata::CHANNEL && matches!(id, 0x8001 | 0x8003))
+            || (channel == navigation::CHANNEL && matches!(id, 0x8003..=0x8007))
         {
             let permitted = channel == 0 || self.open.contains(&channel);
             let update = if permitted {
@@ -440,7 +472,7 @@ impl Channels {
                     crate::daemon_log!(
                         Info,
                         "aa-channels",
-                        "AA service discovery: existing media/input services plus read-only media status"
+                        "AA service discovery: existing media/input services plus read-only media and navigation status"
                     );
                 }
                 self.discovered = true;
@@ -451,13 +483,21 @@ impl Channels {
             }
             return Ok(effects);
         }
-        if channel == crate::metadata::CHANNEL && id != 7 {
+        if matches!(channel, crate::metadata::CHANNEL | navigation::CHANNEL) && id != 7 {
             return Ok(vec![]);
         }
-        let fields = numbers(body)?;
+        let fields = match numbers(body) {
+            Ok(fields) => fields,
+            Err(_) if channel == navigation::CHANNEL => return Ok(vec![]),
+            Err(error) => return Err(error),
+        };
         let number = |field| fields.get(&field).copied();
         if id == 7 {
-            let target = number(2).ok_or("channel open missing service")?;
+            // A multiplexed service may be opened on its own channel with an
+            // empty body. On the control channel the service ID is mandatory.
+            let target = number(2)
+                .or_else(|| (channel != 0).then_some(u64::from(channel)))
+                .ok_or("channel open missing service")?;
             crate::daemon_log!(
                 Debug,
                 "aa-channels",
@@ -465,7 +505,9 @@ impl Channels {
                 target,
                 channel
             );
-            let supported = self.discovered && matches!(target, 1 | 3..=6 | 8 | 9 | 10);
+            let supported = self.discovered
+                && matches!(target, 1 | 3..=6 | 8..=11)
+                && (channel == 0 || target == u64::from(channel));
             crate::daemon_log!(
                 Debug,
                 "aa-channels",
@@ -473,9 +515,7 @@ impl Channels {
                 target,
                 supported
             );
-            if supported {
-                self.open.insert(target as u8);
-            }
+            let newly_opened = supported && self.open.insert(target as u8);
             let mut effects = vec![reply(
                 channel,
                 8,
@@ -483,8 +523,15 @@ impl Channels {
                     .number(1, if supported { 0 } else { 1 })
                     .finish(),
             )];
+            if newly_opened && target == u64::from(navigation::CHANNEL) {
+                // InstrumentClusterStart subscribes the head unit to the
+                // phone's notifications. It carries no route status or payload.
+                effects.push(reply(navigation::CHANNEL, 0x8001, vec![]));
+            }
             if supported && target == 8 {
-                effects.push(Effect::Metadata(crate::metadata::Update::MediaCommands(31)));
+                effects.push(Effect::Metadata(crate::metadata::Update::MediaCommands(
+                    INPUT_CAPABILITIES,
+                )));
             }
             return Ok(effects);
         }
@@ -507,7 +554,14 @@ impl Channels {
                 }
                 11 => vec![reply(0, 12, body.to_vec())],
                 13 => vec![reply(0, 14, Proto::default().number(1, 1).finish())],
-                15 => vec![reply(0, 16, Vec::new()), Effect::End],
+                15 => {
+                    let mut effects = Vec::new();
+                    if let Some(stop) = self.stop_navigation() {
+                        effects.push(Effect::Reply(stop));
+                    }
+                    effects.extend([reply(0, 16, Vec::new()), Effect::End]);
+                    effects
+                }
                 18 => {
                     let focus_type = number(1).unwrap_or(0);
 
@@ -572,7 +626,7 @@ impl Channels {
                     if id == 0x19 { 0x1a } else { 0x8003 },
                     Proto::default().number(1, 0).finish(),
                 ),
-                Effect::Metadata(crate::metadata::Update::MediaCommands(31)),
+                Effect::Metadata(crate::metadata::Update::MediaCommands(INPUT_CAPABILITIES)),
             ]);
         }
         if channel == 9 {
@@ -742,12 +796,21 @@ impl Channels {
         ])
     }
 
+    pub fn stop_navigation(&mut self) -> Option<Reply> {
+        self.open
+            .remove(&navigation::CHANNEL)
+            .then(|| Reply::new(navigation::CHANNEL, 0x8002, vec![]))
+    }
+
     pub fn button(&self, code: u64, pressed: bool, timestamp: u64) -> Result<Reply, String> {
         if !self.open.contains(&8) {
             return Err("Android Auto input channel is not ready".into());
         }
-        if !matches!(code, 85 | 87 | 88 | 126 | 127) {
-            return Err("Unsupported Android Auto media key".into());
+        if pressed && matches!(code, 168 | 169) && !self.video_requested {
+            return Err("Map zoom requires the Android Auto screen".into());
+        }
+        if !INPUT_KEYS.iter().any(|&(_, key)| key == code) {
+            return Err("Unsupported Android Auto input key".into());
         }
         Ok(Reply::new(
             8,
@@ -952,7 +1015,7 @@ mod media_key_tests {
         channels.open.insert(8);
         channels.set_video_requested(false);
         assert!(channels.media_key(999, 100).is_err());
-        for code in [85, 87, 88, 126, 127] {
+        for code in [85, 87, 88, 89, 90, 126, 127] {
             let replies = channels.media_key(code, 100).unwrap();
             for (index, reply) in replies.iter().enumerate() {
                 assert_eq!((reply.channel, reply.id), (8, 0x8001));
@@ -984,6 +1047,74 @@ mod media_key_tests {
     }
 
     #[test]
+    fn map_zoom_uses_both_edges_and_allows_release_after_focus_loss() {
+        let mut channels = Channels::new(DisplayConfig::default());
+        channels.open.insert(8);
+        for code in [168u64, 169] {
+            channels.set_video_requested(true);
+            for pressed in [true, false] {
+                if !pressed {
+                    channels.set_video_requested(false);
+                }
+                let reply = channels.button(code, pressed, 1).unwrap();
+                assert_eq!(
+                    reply.body,
+                    [
+                        8,
+                        1,
+                        34,
+                        11,
+                        10,
+                        9,
+                        8,
+                        (code as u8) | 0x80,
+                        1,
+                        16,
+                        u8::from(pressed),
+                        24,
+                        0,
+                        32,
+                        0
+                    ]
+                );
+            }
+            assert!(channels.button(code, true, 1).is_err());
+        }
+    }
+
+    #[test]
+    fn navigation_and_media_shortcuts_emit_android_vendor_keycodes_on_both_edges() {
+        let mut channels = Channels::new(DisplayConfig::default());
+        channels.open.insert(8);
+        for (code, first_varint_byte) in [(65538, 0x82), (65537, 0x81)] {
+            for pressed in [true, false] {
+                let reply = channels.button(code, pressed, 1).unwrap();
+                assert_eq!(
+                    reply.body,
+                    [
+                        8,
+                        1,
+                        34,
+                        12,
+                        10,
+                        10,
+                        8,
+                        first_varint_byte,
+                        0x80,
+                        4,
+                        16,
+                        u8::from(pressed),
+                        24,
+                        0,
+                        32,
+                        0
+                    ]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn media_capabilities_follow_successful_input_negotiation_even_without_a_track() {
         let mut channels = Channels::new(DisplayConfig::default());
         let open = Proto::default().number(2, 8).finish();
@@ -1003,7 +1134,7 @@ mod media_key_tests {
                 metadata.apply(update);
             }
         }
-        assert_eq!(metadata.data.media_commands, 31);
+        assert_eq!(metadata.data.media_commands, 2047);
         assert!(!metadata.data.media_received);
         let revision = metadata.revision;
         for effect in channels.handle(8, 0x8002, &[]).unwrap() {
@@ -1014,6 +1145,6 @@ mod media_key_tests {
         assert_eq!(metadata.revision, revision);
         channels.set_video_requested(false);
         assert!(channels.button(85, true, 100).is_ok());
-        assert_eq!(metadata.data.media_commands, 31);
+        assert_eq!(metadata.data.media_commands, 2047);
     }
 }

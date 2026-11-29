@@ -4,17 +4,17 @@ use crate::failure::Failure;
 use std::{collections::HashMap, io::Read, net::Ipv4Addr, time::Duration};
 use zbus::{
     Connection, Proxy,
-    zvariant::{OwnedObjectPath, OwnedValue, Value},
+    wire::{OwnedObjectPath, OwnedVariant, Variant},
 };
-type Settings = HashMap<String, HashMap<String, OwnedValue>>;
+type Settings = HashMap<String, HashMap<String, OwnedVariant>>;
 const NM: &str = "org.freedesktop.NetworkManager";
 const ROOT: &str = "/org/freedesktop/NetworkManager";
-fn value(v: impl Into<Value<'static>>) -> OwnedValue {
+fn value(v: impl Into<Variant<'static>>) -> OwnedVariant {
     v.into().try_to_owned().unwrap()
 }
 fn section(
-    items: impl IntoIterator<Item = (&'static str, OwnedValue)>,
-) -> HashMap<String, OwnedValue> {
+    items: impl IntoIterator<Item = (&'static str, OwnedVariant)>,
+) -> HashMap<String, OwnedVariant> {
     items.into_iter().map(|(k, v)| (k.into(), v)).collect()
 }
 // Construct once for both the credential template and the volatile activation.
@@ -511,7 +511,7 @@ impl Network {
                 )]),
             );
             if let Some(path) = &ap.template_path {
-                let _: HashMap<String, OwnedValue> = self
+                let _: HashMap<String, OwnedVariant> = self
                     .proxy(
                         path.as_str(),
                         "org.freedesktop.NetworkManager.Settings.Connection",
@@ -519,12 +519,12 @@ impl Network {
                     .await?
                     .call(
                         "Update2",
-                        &(template, 1u32, HashMap::<String, OwnedValue>::new()),
+                        &(template, 1u32, HashMap::<String, OwnedVariant>::new()),
                     )
                     .await
                     .map_err(|e| nm_failure("Could not rotate owned projection credentials", e))?;
             } else {
-                let (path, _): (OwnedObjectPath, HashMap<String, OwnedValue>) = self
+                let (path, _): (OwnedObjectPath, HashMap<String, OwnedVariant>) = self
                     .proxy(
                         "/org/freedesktop/NetworkManager/Settings",
                         "org.freedesktop.NetworkManager.Settings",
@@ -532,7 +532,7 @@ impl Network {
                     .await?
                     .call(
                         "AddConnection2",
-                        &(template, 1u32, HashMap::<String, OwnedValue>::new()),
+                        &(template, 1u32, HashMap::<String, OwnedVariant>::new()),
                     )
                     .await
                     .map_err(|e| {
@@ -550,7 +550,7 @@ impl Network {
         let result: (
             OwnedObjectPath,
             OwnedObjectPath,
-            HashMap<String, OwnedValue>,
+            HashMap<String, OwnedVariant>,
         ) = self
             .proxy(ROOT, NM)
             .await
@@ -621,7 +621,7 @@ impl Network {
             .proxy(ip.as_str(), "org.freedesktop.NetworkManager.IP4Config")
             .await
             .map_err(Failure::network)?;
-        let addresses: Vec<HashMap<String, OwnedValue>> = p
+        let addresses: Vec<HashMap<String, OwnedVariant>> = p
             .get_property("AddressData")
             .await
             .map_err(Failure::network)?;
@@ -902,7 +902,6 @@ pub(crate) mod tests {
             .unwrap(),
             Some("secret-psk-and-peer".into()),
             zbus::message::Message::method_call("/test", "Test")
-                .unwrap()
                 .build(&())
                 .unwrap(),
         );

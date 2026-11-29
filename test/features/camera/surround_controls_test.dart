@@ -1,7 +1,7 @@
 import 'package:argo/core/camera/camera_service.dart';
 import 'package:argo/features/camera/recordings_page.dart';
 import 'package:argo/features/camera/calibration_wizard.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'camera_navigation_test.dart' show CameraFixture;

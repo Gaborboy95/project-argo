@@ -5,7 +5,7 @@ import '../shared/argo_components.dart';
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/connectivity/connectivity_service.dart';
 import 'phonebook_card.dart';

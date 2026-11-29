@@ -1,7 +1,7 @@
 # Project Argo
 
 Argo is a vehicle-agnostic Flutter infotainment application with Android Auto
-projection, Bluetooth music and calling, native Now Playing, persistent settings and Lua vehicle integrations.
+and CarPlay projection, Bluetooth music and calling, native Now Playing, persistent settings and Lua vehicle integrations.
 External vehicle bundles supply identity, capability metadata, decoding and policy;
 the built-in `generic` profile runs without a vehicle bundle.
 
@@ -20,10 +20,13 @@ and native IHS surface, with stable device assignment and stale-frame blanking.
 ## Capabilities
 
 - Wired and wireless Android Auto using one video/audio/input/metadata engine.
+- Wired CarPlay can use a local accessory certificate and matching private key over USB, or the LIVI Link authentication chip. [File-backed setup](docs/carplay.md#file-backed-carplay-authentication)
 - Shared Bluetooth pairing and device selection; controlled projection AP with
   saved 2.4/5 GHz band selection, automatic capability detection and current regulatory checks.
 - Bluetooth A2DP reception through PipeWire, BlueZ metadata/playback controls and
   entertainment-source selection.
+- Native route guidance on the Media page for Android Auto and CarPlay. The phone supplies the next maneuver, road, distance, destination and ETA as available.
+- Home → Apps offers navigation and media shortcuts for Android Auto and a CarPlay guidance button. Both protocols offer map zoom from Home → Apps. Open the map on the projected screen first. Full Now Playing adds rewind and fast-forward for sources that report them.
 - Home projection and Media/Now Playing with session-preserving AA Exit and resume.
 - Album artwork from AA and optional BlueZ BIP thumbnails, with a shared Media cache.
 - Opt-in H.265 video negotiation and native decoding, with H.264 retained as default.

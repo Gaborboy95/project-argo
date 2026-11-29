@@ -4,7 +4,7 @@ import 'package:argo/core/settings/app_setting_keys.dart';
 import 'package:argo/core/settings/settings_service.dart';
 import 'package:argo/core/settings/settings_store.dart';
 import 'package:argo/features/settings/projection_settings_card.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

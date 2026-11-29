@@ -17,7 +17,7 @@ import 'package:argo/core/services/service_registry.dart';
 import 'package:argo/core/settings/app_setting_keys.dart';
 import 'package:argo/core/settings/settings_service.dart';
 import 'package:argo/core/settings/settings_store.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -292,7 +292,12 @@ void main() {
 
     await tester.pumpWidget(harness.widget);
 
-    expect(tester.widget<IndexedStack>(find.byType(IndexedStack)).index, 1);
+    expect(
+      tester
+          .widget<IndexedStack>(find.byType(IndexedStack, skipOffstage: false))
+          .index,
+      1,
+    );
     expect(find.text('climate page'), findsOneWidget);
     await harness.settings.close();
   });
@@ -306,7 +311,14 @@ void main() {
 
       await tester.pumpWidget(harness.widget);
 
-      expect(tester.widget<IndexedStack>(find.byType(IndexedStack)).index, 0);
+      expect(
+        tester
+            .widget<IndexedStack>(
+              find.byType(IndexedStack, skipOffstage: false),
+            )
+            .index,
+        0,
+      );
       expect(find.text('home page'), findsOneWidget);
       await harness.settings.close();
     });
@@ -349,6 +361,81 @@ void main() {
     await harness.settings.close();
   });
 
+  testWidgets(
+    'long press adds and reorders dock favorites, remove and restore survive restart',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1200, 800);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final harness = await _createHarness();
+      await tester.pumpWidget(harness.widget);
+      await tester.pumpAndSettle();
+      await tester.drag(find.byTooltip('Apps'), const Offset(0, -90));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Close apps'), findsOneWidget);
+      final drag = await tester.startGesture(
+        tester.getCenter(find.byKey(const ValueKey('tray-climate'))),
+      );
+      await tester.pump(const Duration(milliseconds: 650));
+      final end = find.byKey(const ValueKey('dock-drop-end'));
+      await drag.moveTo(tester.getCenter(end));
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+      await harness.settings.flush();
+      expect(harness.settings.get(AppSettingKeys.dockFavorites), [
+        'camera',
+        'climate',
+      ]);
+      final dockItem = find.byKey(const ValueKey('favorite-climate'));
+      final reorder = await tester.startGesture(tester.getCenter(dockItem));
+      await tester.pump(const Duration(milliseconds: 650));
+      await reorder.moveTo(
+        tester.getCenter(find.byKey(const ValueKey('dock-drop-camera'))),
+      );
+      await tester.pump();
+      await reorder.up();
+      await tester.pumpAndSettle();
+      await harness.settings.flush();
+      expect(harness.settings.get(AppSettingKeys.dockFavorites), [
+        'climate',
+        'camera',
+      ]);
+      await tester.tap(find.byTooltip('Remove camera from dock'));
+      await tester.pumpAndSettle();
+      await harness.settings.flush();
+      expect(harness.settings.get(AppSettingKeys.dockFavorites), ['climate']);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(harness.widget);
+      await tester.pumpAndSettle();
+      expect(dockItem, findsOneWidget);
+      await tester.tap(dockItem);
+      await tester.pumpAndSettle();
+      expect(find.text('climate page'), findsOneWidget);
+      final handle = find.byKey(const ValueKey('app-handle-climate'));
+      await tester.drag(handle, const Offset(0, 145));
+      await tester.pumpAndSettle();
+      expect(find.text('home page'), findsOneWidget);
+      await harness.settings.flush();
+      expect(harness.settings.get(AppSettingKeys.recentModules), ['climate']);
+      expect(find.byKey(const ValueKey('recent-climate')), findsNothing);
+      await tester.tap(find.byTooltip('Apps'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit dock'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Remove climate from dock'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Close apps'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('recent-climate')));
+      await tester.pumpAndSettle();
+      expect(find.text('climate page'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await harness.settings.close();
+    },
+  );
+
   testWidgets('persists a module only when navigation changes', (tester) async {
     final harness = await _createHarness();
     await tester.pumpWidget(harness.widget);
@@ -361,13 +448,13 @@ void main() {
     await harness.settings.flush();
 
     expect(harness.settings.get(AppSettingKeys.lastModule), 'climate');
-    expect(harness.store.writeCount, 1);
+    expect(harness.store.writeCount, 2);
     await tester.tap(find.byTooltip('Apps'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('climate'));
     await tester.pump();
     await harness.settings.flush();
-    expect(harness.store.writeCount, 1);
+    expect(harness.store.writeCount, 2);
     await harness.settings.close();
   });
 }
@@ -401,7 +488,8 @@ Future<_Harness> _createHarness({
     ..register<ClimateService>(climate);
   final modules = AppModuleRegistry()
     ..register(_module('home'))
-    ..register(_module('climate'));
+    ..register(_module('climate'))
+    ..register(_module('camera'));
   final environment = ArgoEnvironment(
     services: services,
     moduleRegistry: modules,

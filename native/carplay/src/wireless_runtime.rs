@@ -1,6 +1,7 @@
 //! Wireless CarPlay through the Link HCI controller and host BlueZ RFCOMM.
 //! The removed dongle-owned iAP handoff is deliberately not used here.
 use crate::{
+    host_wireless::{AccessPoint, HostAdapters},
     link::LinkClient,
     mdns_advertisement::Advertisement,
     protocol::{csm, wired},
@@ -187,6 +188,56 @@ pub async fn run_with_selection<F, R>(
     link: LinkClient,
     network: WirelessNetwork,
     selection: PhoneSelection,
+    stop: watch::Receiver<bool>,
+    should_reconnect: R,
+    progress: watch::Sender<Progress>,
+) -> Result<bool>
+where
+    F: Fn() -> io::Result<Options> + Send + Sync + 'static,
+    R: Fn() -> bool + Send + Sync,
+{
+    run_on_radios(
+        options,
+        pairing,
+        link,
+        network,
+        selection,
+        None,
+        stop,
+        should_reconnect,
+        progress,
+    )
+    .await
+}
+
+enum NetworkLease {
+    Link(RadioLease),
+    Host(AccessPoint),
+}
+
+impl NetworkLease {
+    async fn lost(&self) -> String {
+        match self {
+            Self::Link(_) => std::future::pending().await,
+            Self::Host(ap) => ap.wait_lost().await,
+        }
+    }
+    async fn close(self) -> Result<()> {
+        match self {
+            Self::Link(link) => link.close().await,
+            Self::Host(ap) => ap.close().await,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_on_radios<F, R>(
+    options: F,
+    pairing: PathBuf,
+    link: LinkClient,
+    network: WirelessNetwork,
+    selection: PhoneSelection,
+    host: Option<HostAdapters>,
     mut stop: watch::Receiver<bool>,
     should_reconnect: R,
     progress: watch::Sender<Progress>,
@@ -200,26 +251,57 @@ where
     }
     progress.send_replace(Progress::PreparingNetwork);
     let owner = Owner::claim().await?;
-    eprintln!("CarPlay wireless: preparing the selected Link access point");
-    let (radios, live) = match RadioLease::prepare(link.clone(), &network, stop.clone()).await {
-        Ok(prepared) => prepared,
-        Err(error) if *stop.borrow() && error.downcast_ref::<CleanupUnconfirmed>().is_none() => {
-            return Ok(false);
+    let (radios, channel, security) = if let Some(adapters) = &host {
+        if !link.uses_file_identity() {
+            return Err(
+                "Host wireless CarPlay requires a configured accessory certificate and key".into(),
+            );
         }
-        Err(error) => return Err(error),
+        adapters.validate()?;
+        let ap = tokio::select! {
+            _ = stopped(&mut stop) => return Ok(false),
+            result = tokio::time::timeout(Duration::from_secs(30),AccessPoint::start(&network,&adapters.wifi)) =>
+                result.map_err(|_|"Host hotspot startup timed out")??,
+        };
+        let channel = ap.channel;
+        (NetworkLease::Host(ap), channel, csm::WirelessSecurity::Wpa2)
+    } else {
+        let (lease, live) = RadioLease::prepare(link.clone(), &network, stop.clone()).await?;
+        // RadioLease::prepare verified that live.channel matches the configured channel (1..=196).
+        (
+            NetworkLease::Link(lease),
+            live.channel.unwrap() as u8,
+            live.security,
+        )
     };
     let mut controller: Option<Controller> = None;
     let mut advertisement: Option<Advertisement> = None;
     let result = async {
         progress.send_replace(Progress::PreparingController);
-        controller = Some(Controller::acquire(&link, "Argo CarPlay", stop.clone()).await?);
+        controller = Some(match &host {
+            Some(adapters) => {
+                Controller::acquire_host(
+                    &adapters.bluetooth,
+                    (selection.current)().is_none(),
+                    stop.clone(),
+                )
+                .await?
+            }
+            None => Controller::acquire(&link, "Argo CarPlay", stop.clone()).await?,
+        });
         let controller_address = controller.as_ref().unwrap().address;
-        let (address, interface) = tokio::select! {
-            result = local_endpoint(&link) => result?,
-            _ = stopped(&mut stop) => return Ok(false),
+        let (address, interface) = match &radios {
+            NetworkLease::Host(ap) => (SocketAddr::V6(ap.address), ap.address.scope_id()),
+            NetworkLease::Link(_) => {
+                let (address, interface) = tokio::select! {
+                    result = local_endpoint(&link) => result?,
+                    _ = stopped(&mut stop) => return Ok(false),
+                };
+                (SocketAddr::from((address, 0)), interface)
+            }
         };
         let endpoint = owner
-            .listen(SocketAddr::from((address, 0)), pairing)
+            .listen(address, pairing)
             .await?
             .with_bluetooth_address(controller_address)?;
         let accessory = endpoint.accessory_identifier()?;
@@ -227,7 +309,7 @@ where
             Advertisement::publish(
                 "Argo",
                 interface,
-                endpoint.address()?.port(),
+                endpoint.address()?,
                 &accessory,
                 endpoint.identity_identifier(),
                 &endpoint.public_key()?,
@@ -242,11 +324,9 @@ where
             link: link.clone(),
             network,
             selection,
-            channel: live
-                .channel
-                .ok_or("Live CarPlay channel is unavailable")?
-                .try_into()?,
-            security: live.security,
+            channel,
+            security,
+            radios: &radios,
             stop: stop.clone(),
             progress: progress.clone(),
         };
@@ -339,6 +419,7 @@ struct WirelessSessions<'a, F> {
     endpoint: Endpoint,
     controller: &'a mut Controller,
     advertisement: &'a Advertisement,
+    radios: &'a NetworkLease,
     options: Arc<F>,
     link: LinkClient,
     network: WirelessNetwork,
@@ -358,12 +439,14 @@ where
         let phone = tokio::select! {
             biased;
             _ = stopped(&mut self.stop) => return Ok(PhoneSessionEnd::Disconnected),
+            lost = self.radios.lost() => return Err(TransportEnded(lost).into()),
             lost = self.advertisement.wait_lost() => return Err(TransportEnded(lost).into()),
             value = self.controller.accept((self.selection.current)()) => value?,
         };
         if *self.stop.borrow() {
             return Ok(PhoneSessionEnd::Disconnected);
         }
+        self.controller.finish_pairing().await?;
         (self.selection.accepted)(phone.peer);
         let discarded = tokio::select! {
             biased;
@@ -417,7 +500,10 @@ where
                 move || options(),
                 self.link.clone(),
                 device_id,
-                SessionTransport::Wireless,
+                match self.radios {
+                    NetworkLease::Host(_) => SessionTransport::HostWireless,
+                    NetworkLease::Link(_) => SessionTransport::Wireless,
+                },
                 self.stop.clone(),
                 move |cancel, state, metadata, handover| async move {
                     crate::protocol::wireless::run_with_handover(
@@ -441,6 +527,7 @@ where
                 },
                 async {
                     tokio::select! {
+                        lost = self.radios.lost() => lost,
                         lost = controller.wait_lost() => lost,
                         lost = advertisement.wait_lost() => lost,
                     }
@@ -460,6 +547,7 @@ where
         tokio::select! {
             _ = tokio::time::sleep(delay) => Ok(()),
             lost = self.controller.wait_lost() => Err(TransportEnded(lost).into()),
+            lost = self.radios.lost() => Err(TransportEnded(lost).into()),
             lost = self.advertisement.wait_lost() => Err(TransportEnded(lost).into()),
         }
     }

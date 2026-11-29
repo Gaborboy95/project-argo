@@ -194,6 +194,64 @@ class DeploymentTest(unittest.TestCase):
             a.carplay_arguments(config, {})
         self.assertEqual(a.carplay_arguments(dict(enabled=False), {}), [])
 
+    def test_file_mfi_requires_receiver_support_and_an_absolute_directory(self):
+        config = dict(enabled=True, width=800, height=480, width_mm=160, height_mm=96,
+                      mfi_identity_dir='/home/test/private carplay', usb_lease=True)
+        manifest = dict(carplay_wired=1, projection_media_contract=1)
+        with self.assertRaisesRegex(ValueError, 'does not support a file MFi identity'):
+            a.carplay_arguments(config, manifest)
+        self.assertEqual(a.carplay_arguments(dict(config, enabled=False), manifest), [])
+        manifest['carplay_file_mfi'] = 1
+        self.assertEqual(a.carplay_arguments(config, manifest)[-3:],
+                         ['--mfi-dir', '/home/test/private carplay', '--usb-lease'])
+        for invalid in ('keys', '', '/keys\0unused', None, 2):
+            with self.subTest(directory=invalid), self.assertRaisesRegex(ValueError, 'absolute directory'):
+                a.carplay_arguments(dict(config, mfi_identity_dir=invalid), manifest)
+
+    def test_managed_file_mfi_directory_is_passed_only_to_carplay(self):
+        bundle = self.carplay_bundle()
+        manifest = a.read(bundle / 'argo-release.json')
+        manifest.update(carplay_wired=1, projection_media_contract=1, carplay_file_mfi=1)
+        a.save(bundle / 'argo-release.json', manifest)
+        self.d.select(bundle)
+        directory = str(self.d.home / 'private identity')
+        a.save(self.d.config / 'carplay.json', dict(enabled=True, width=800, height=480,
+               width_mm=160, height_mm=96, mfi_identity_dir=directory))
+        a.save(self.d.config / 'daemon.json', {})
+        with patch.dict(a.os.environ, {'WAYLAND_DISPLAY': 'test', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=test',
+                                       'XDG_RUNTIME_DIR': str(self.d.home)}), patch.object(a.os, 'execve') as execute:
+            for role in ('app', 'daemon', 'carplay'):
+                self.d.launch(role, managed=False)
+                _, command, environment = execute.call_args.args
+                if role == 'carplay':
+                    self.assertEqual(command[-2:], ['--mfi-dir', directory])
+                else:
+                    self.assertNotIn(directory, command)
+                self.assertNotIn(directory, environment.values())
+
+    def test_file_mfi_release_contract_requires_wired_receiver(self):
+        bundle = self.carplay_bundle()
+        manifest = a.read(bundle / 'argo-release.json')
+        for extra in (dict(carplay_file_mfi=1), dict(carplay_wired=1, projection_media_contract=1, carplay_file_mfi=True)):
+            with self.subTest(extra=extra):
+                a.save(bundle / 'argo-release.json', dict(manifest, **extra))
+                with self.assertRaisesRegex(ValueError, 'file MFi CarPlay release contract'):
+                    self.d.validate(bundle)
+
+    def test_identity_material_and_symlinks_are_excluded_before_staging(self):
+        for name in ('certificate.p7b', 'identity.pk8', 'other.P8', 'identity.pfx'):
+            with self.subTest(name=name):
+                path = self.source / 'data' / name
+                path.write_bytes(b'fixture')
+                with self.assertRaisesRegex(ValueError, 'Identity files'):
+                    self.d.stage(self.source, 'reject-identity')
+                path.unlink()
+        link = self.source / 'data' / 'external'
+        link.symlink_to(self.d.home / 'ihs', target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'symbolic link'):
+            self.d.stage(self.source, 'reject-link')
+        self.assertFalse((self.d.releases / 'reject-link').exists())
+
     def test_carplay_launch_is_unprivileged_isolated_and_gates_health_ui(self):
         bundle = self.carplay_bundle()
         self.d.select(bundle)
@@ -238,9 +296,9 @@ class DeploymentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'API range'):
             self.d.validate(self.source)
 
-    def test_ipc7_and_ipc8_require_view_contract_and_retain_older_rollback(self):
+    def test_supported_ipc_versions_require_view_contract_and_retain_older_rollback(self):
         retained = {}
-        for version in (7, 8):
+        for version in (7, 8, 9, 10):
             with self.subTest(ipc=version):
                 manifest = a.read(self.source / 'argo-release.json')
                 manifest['ipc'] = version
@@ -264,11 +322,11 @@ class DeploymentTest(unittest.TestCase):
     def test_unknown_or_non_integer_ipc_release_is_rejected(self):
         manifest = a.read(self.source / 'argo-release.json')
         manifest['native_view_contract'] = 1
-        for version in (None, 5, 9, '8', 8.0, True):
+        for version in (None, 5, 11, '8', 8.0, True):
             with self.subTest(ipc=version):
                 manifest['ipc'] = version
                 a.save(self.source / 'argo-release.json', manifest)
-                with self.assertRaisesRegex(ValueError, 'IPC6/IPC7/IPC8'):
+                with self.assertRaisesRegex(ValueError, 'IPC6/IPC7/IPC8/IPC9/IPC10'):
                     self.d.validate(self.source)
 
     def test_guard_boot_recovery_in_managed_daemon_startup(self):
@@ -421,6 +479,24 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(manifest['ihs_prefix'], str(prefix.resolve()))
         self.assertEqual(manifest['ihs_sha256'], {relative: a.digest(prefix / relative) for relative in a.IHS_FILES})
         self.d.validate(self.source)
+
+    def test_bundle_recorder_sets_file_mfi_only_for_an_advertised_wired_receiver(self):
+        prefix = self.d.settings()['ihs_prefix']
+        record = Path(__file__).with_name('record-build.py')
+        command = [sys.executable, str(record), 'bundle', str(self.source), '--ihs-prefix', prefix]
+        self.carplay_bundle()
+        control = self.source / 'bin/argo-carplayctl'
+        control.write_text("#!/bin/sh\necho 'argo-carplayctl control=1 file-mfi=true'\n")
+        daemon = self.source / 'bin/argo-carplayd'
+        for capability, wired, expected in [('file-mfi=true', True, 1), ('file-mfi=true', False, None),
+                                             ('file-mfi=false', True, None), ('not-file-mfi=true', True, None),
+                                             ('', True, None)]:
+            with self.subTest(capability=capability, wired=wired):
+                daemon.write_text(f"#!/bin/sh\necho 'argo-carplayd control=1 wired=true {capability}'\n")
+                args = command + (['--carplay-wired', '--projection-media-contract', '1'] if wired else [])
+                subprocess.run(args, check=True, capture_output=True, text=True)
+                manifest = self.d.validate(self.source)
+                self.assertEqual(manifest.get('carplay_file_mfi'), expected)
 
     def test_app_environment_excludes_identity_and_ambient_options(self):
         a.save(self.d.config / 'daemon.json', {'ARGO_ANDROID_AUTO_KEY_FILE': '/private/key'})

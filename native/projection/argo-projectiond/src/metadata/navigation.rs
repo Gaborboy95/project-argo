@@ -1,0 +1,504 @@
+//! AA navigation status service, implemented from the public navigation.proto
+//! field descriptions. Route geometry, images and location data stay on the phone.
+use super::{Fields, Value, fields, number_field, optional_string, text_field};
+use crate::ipc::{DecodeError, PayloadWriter};
+
+pub const CHANNEL: u8 = 11;
+
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct Guidance {
+    pub instruction: Option<String>,
+    pub road: Option<String>,
+    pub destination: Option<String>,
+    pub eta: Option<String>,
+    pub distance_meters: Option<u32>,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub enum Navigation {
+    #[default]
+    Inactive,
+    Active(Guidance),
+    Rerouting,
+}
+
+pub enum Event {
+    Stop,
+    Active,
+    Rerouting,
+    State {
+        instruction: Option<String>,
+        road: Option<String>,
+        destination: Option<String>,
+    },
+    Position {
+        distance: Option<u32>,
+        eta: Option<String>,
+    },
+    Turn {
+        instruction: Option<String>,
+        road: Option<String>,
+    },
+    Distance(u32),
+}
+
+impl Navigation {
+    pub(super) fn apply(&mut self, event: Event) {
+        match (self, event) {
+            (state, Event::Stop) => *state = Self::Inactive,
+            (state, Event::Rerouting) => *state = Self::Rerouting,
+            (Self::Active(_), Event::Active) => {}
+            (state, Event::Active) => *state = Self::Active(Guidance::default()),
+            (
+                Self::Active(data),
+                Event::State {
+                    instruction,
+                    road,
+                    destination,
+                },
+            ) => {
+                if data.destination != destination {
+                    data.eta = None;
+                    data.distance_meters = None;
+                }
+                data.destination = destination;
+                data.replace_turn(instruction, road);
+            }
+            (Self::Active(data), Event::Turn { instruction, road }) => {
+                data.replace_turn(instruction, road);
+            }
+            (Self::Active(data), Event::Distance(m)) => data.distance_meters = Some(m),
+            (Self::Active(data), Event::Position { distance, eta }) => {
+                data.distance_meters = distance;
+                data.eta = eta;
+            }
+            // Ignore late guidance after a stop or while recalculating. An
+            // active status opens a fresh route for the current session.
+            (Self::Inactive | Self::Rerouting, _) => {}
+        }
+    }
+
+    pub(super) fn write(&self, w: &mut PayloadWriter) -> Result<(), DecodeError> {
+        match self {
+            Self::Inactive => w.u8(0),
+            Self::Rerouting => w.u8(2),
+            Self::Active(data) => {
+                w.u8(1);
+                for value in [&data.instruction, &data.road, &data.destination, &data.eta] {
+                    optional_string(w, value)?;
+                }
+                w.u8(u8::from(data.distance_meters.is_some()));
+                if let Some(distance) = data.distance_meters {
+                    w.u32(distance);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Guidance {
+    fn replace_turn(&mut self, instruction: Option<String>, road: Option<String>) {
+        if self.instruction != instruction || self.road != road {
+            self.distance_meters = None;
+        }
+        self.instruction = instruction;
+        self.road = road;
+    }
+}
+
+fn nested<'a>(f: &Fields<'a>, key: u32, first_repeated: &[u32]) -> Result<Fields<'a>, String> {
+    match f.get(&key) {
+        None => Ok(Fields::new()),
+        Some(Value::Bytes(data)) => fields(data, first_repeated),
+        _ => Err("invalid navigation message field".into()),
+    }
+}
+
+fn meters(f: &Fields<'_>) -> Result<Option<u32>, String> {
+    number_field(f, 1)?
+        .map(|n| {
+            i32::try_from(n)
+                .map(|n| n as u32)
+                .map_err(|_| "invalid navigation distance".into())
+        })
+        .transpose()
+}
+
+fn maneuver(kind: u64) -> Option<&'static str> {
+    Some(match kind {
+        1 => "Depart",
+        2 => "Continue",
+        3 => "Keep left",
+        4 => "Keep right",
+        5 => "Turn slightly left",
+        6 => "Turn slightly right",
+        7 => "Turn left",
+        8 => "Turn right",
+        9 => "Turn sharply left",
+        10 => "Turn sharply right",
+        11 | 12 => "Make a U-turn",
+        13 | 15 | 17 | 19 => "Take the ramp on the left",
+        14 | 16 | 18 | 20 => "Take the ramp on the right",
+        21 | 23 => "Take the exit on the left",
+        22 | 24 => "Take the exit on the right",
+        25 => "Keep left at the fork",
+        26 => "Keep right at the fork",
+        27 => "Merge left",
+        28 => "Merge right",
+        29 => "Merge",
+        32..=35 => "Take the roundabout",
+        36 => "Continue straight",
+        37 | 47 | 48 => "Take the ferry",
+        38 | 49 | 50 => "Take the train",
+        39 | 40 => "Arrive at destination",
+        41 => "Destination on the left",
+        42 => "Destination on the right",
+        43 | 45 => "Enter the roundabout",
+        44 | 46 => "Exit the roundabout",
+        _ => return None,
+    })
+}
+
+fn legacy_instruction(kind: u64, side: Option<u64>) -> Option<String> {
+    let action = match kind {
+        1 => "Depart",
+        2 => "Continue",
+        3 => "Turn slightly",
+        4 => "Turn",
+        5 => "Turn sharply",
+        6 => "Make a U-turn",
+        7 => "Take the ramp",
+        8 => "Take the exit",
+        9 => "Keep",
+        10 => "Merge",
+        11 => "Enter the roundabout",
+        12 => "Exit the roundabout",
+        13 => "Take the roundabout",
+        14 => "Continue straight",
+        16 => "Take the ferry",
+        17 => "Take the train",
+        19 => "Arrive at destination",
+        _ => return None,
+    };
+    let direction = match (kind, side) {
+        (3..=5 | 9 | 10, Some(1)) => " left",
+        (3..=5 | 9 | 10, Some(2)) => " right",
+        (7 | 8, Some(1)) => " on the left",
+        (7 | 8, Some(2)) => " on the right",
+        _ => "",
+    };
+    Some(format!("{action}{direction}"))
+}
+
+pub(super) fn parse(id: u16, body: &[u8]) -> Result<Event, String> {
+    // Fixed nesting paths; skip opaque images, lane vectors and forecast data.
+    if body.len() > 128 * 1024 {
+        return Err("navigation size limit".into());
+    }
+    let f = fields(
+        body,
+        match id {
+            0x8006 => &[1, 2],
+            0x8007 => &[2],
+            _ => &[],
+        },
+    )?;
+    Ok(match id {
+        0x8003 => match number_field(&f, 1)? {
+            Some(1) => Event::Active,
+            Some(3) => Event::Rerouting,
+            Some(_) => Event::Stop, // Unknown status means unavailable.
+            None => return Err("missing navigation status".into()),
+        },
+        0x8004 => {
+            let kind = number_field(&f, 3)?;
+            let side = number_field(&f, 2)?;
+            Event::Turn {
+                instruction: kind.and_then(|k| legacy_instruction(k, side)),
+                road: text_field(&f, 1)?,
+            }
+        }
+        0x8005 => Event::Distance(meters(&f)?.ok_or("missing turn distance")?),
+        0x8006 => {
+            let step = nested(&f, 1, &[])?;
+            let cue = text_field(&nested(&step, 4, &[1])?, 1)?;
+            let kind = number_field(&nested(&step, 1, &[])?, 1)?;
+            Event::State {
+                instruction: cue.or_else(|| kind.and_then(maneuver).map(str::to_owned)),
+                road: text_field(&nested(&step, 2, &[])?, 1)?,
+                destination: text_field(&nested(&f, 2, &[])?, 1)?,
+            }
+        }
+        0x8007 => {
+            let step = nested(&f, 1, &[])?;
+            Event::Position {
+                distance: meters(&nested(&step, 1, &[])?)?,
+                eta: text_field(&nested(&f, 2, &[])?, 2)?,
+            }
+        }
+        _ => return Err("unsupported navigation message".into()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aa_channels::{Channels, DisplayConfig, Effect, Proto, discovery};
+    use crate::daemon_state::ProjectionRuntimeSnapshot;
+
+    fn process(ch: &mut Channels, s: &mut ProjectionRuntimeSnapshot, id: u16, msg: Proto) {
+        let session = s.session.as_ref().unwrap().id.clone();
+        for effect in ch.handle(CHANNEL, id, &msg.finish()).unwrap() {
+            if let Effect::Metadata(update) = effect {
+                s.update_metadata(&session, update);
+            }
+        }
+    }
+
+    fn route(cue: &[u8], road: &[u8], destination: &[u8]) -> Proto {
+        Proto::default()
+            .nested(
+                1,
+                Proto::default()
+                    .nested(4, Proto::default().bytes(1, cue).bytes(1, b"Other cue"))
+                    .nested(2, Proto::default().bytes(1, road)),
+            )
+            .nested(
+                1,
+                Proto::default().nested(2, Proto::default().bytes(1, b"Later road")),
+            )
+            .nested(2, Proto::default().bytes(1, destination))
+            .nested(2, Proto::default().bytes(1, b"Later destination"))
+    }
+
+    fn position(meters: u64) -> Proto {
+        Proto::default()
+            .nested(
+                1,
+                Proto::default().nested(1, Proto::default().number(1, meters)),
+            )
+            .nested(2, Proto::default().bytes(2, b"12:30"))
+            .nested(2, Proto::default().bytes(2, b"15:00"))
+    }
+
+    #[test]
+    fn advertises_text_service_and_reports_next_step_and_first_destination() {
+        let descriptor = Proto::default()
+            .number(1, CHANNEL.into())
+            .nested(8, Proto::default().number(1, 500).number(2, 2))
+            .finish();
+        assert!(
+            discovery(&Default::default())
+                .windows(descriptor.len())
+                .any(|s| s == descriptor)
+        );
+        let mut channels = Channels::new(DisplayConfig::default());
+        let mut s = ProjectionRuntimeSnapshot::connecting("device".into(), "Phone".into());
+        process(&mut channels, &mut s, 0x8001, Proto::default());
+        assert_eq!(s.metadata.data.navigation, Navigation::Inactive);
+        channels.handle(0, 5, &[]).unwrap();
+        process(
+            &mut channels,
+            &mut s,
+            7,
+            Proto::default().number(2, CHANNEL.into()),
+        );
+        process(&mut channels, &mut s, 0x8003, Proto::default().number(1, 1));
+        process(
+            &mut channels,
+            &mut s,
+            0x8006,
+            route(b"Bear left", b"Lane", b"Home"),
+        );
+        process(&mut channels, &mut s, 0x8007, position(0));
+        let expected = Guidance {
+            instruction: Some("Bear left".into()),
+            road: Some("Lane".into()),
+            destination: Some("Home".into()),
+            eta: Some("12:30".into()),
+            distance_meters: Some(0),
+        };
+        assert_eq!(
+            s.metadata.data.navigation,
+            Navigation::Active(expected.clone())
+        );
+        let mut tail = PayloadWriter::default();
+        tail.u8(1);
+        for text in ["Bear left", "Lane", "Home", "12:30"] {
+            tail.u8(1);
+            tail.string(text).unwrap();
+        }
+        tail.u8(1);
+        tail.u32(0);
+        assert!(
+            s.metadata
+                .message("s", "d")
+                .unwrap()
+                .payload
+                .ends_with(&tail.finish())
+        );
+        let rev = s.metadata.revision;
+        process(
+            &mut channels,
+            &mut s,
+            0x8006,
+            route(b"Bear left", b"Lane", b"Home"),
+        );
+        process(
+            &mut channels,
+            &mut s,
+            0x8006,
+            route(&[0xff], b"Lane", b"Home"),
+        );
+        process(&mut channels, &mut s, 0x8007, position(u64::MAX));
+        assert!(
+            channels
+                .handle(CHANNEL, 0x8006, &[0x0a, 0xfe])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            channels
+                .handle(CHANNEL, 0x8009, &[0xff])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(s.metadata.revision, rev);
+        assert_eq!(
+            s.metadata.data.navigation,
+            Navigation::Active(expected.clone())
+        );
+
+        process(
+            &mut channels,
+            &mut s,
+            0x8006,
+            route(b"Continue", b"New road", b"Home"),
+        );
+        let Navigation::Active(g) = &s.metadata.data.navigation else {
+            panic!()
+        };
+        assert_eq!(g.distance_meters, None);
+        assert_eq!(g.eta.as_deref(), Some("12:30"));
+        process(
+            &mut channels,
+            &mut s,
+            0x8006,
+            route(b"Continue", b"New road", b"Work"),
+        );
+        let Navigation::Active(g) = &s.metadata.data.navigation else {
+            panic!()
+        };
+        assert_eq!(g.eta, None);
+        process(&mut channels, &mut s, 0x8003, Proto::default().number(1, 3));
+        process(&mut channels, &mut s, 0x8007, position(100));
+        assert_eq!(s.metadata.data.navigation, Navigation::Rerouting);
+        process(&mut channels, &mut s, 0x8003, Proto::default().number(1, 1));
+        assert_eq!(
+            s.metadata.data.navigation,
+            Navigation::Active(Guidance::default())
+        );
+        process(
+            &mut channels,
+            &mut s,
+            0x8004,
+            Proto::default().bytes(1, b"New").number(2, 2).number(3, 4),
+        );
+        process(
+            &mut channels,
+            &mut s,
+            0x8005,
+            Proto::default().number(1, 10).number(2, 2),
+        );
+        let Navigation::Active(g) = &s.metadata.data.navigation else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                g.instruction.as_deref(),
+                g.road.as_deref(),
+                g.distance_meters
+            ),
+            (Some("Turn right"), Some("New"), Some(10))
+        );
+        assert!(!s.metadata.data.media_received);
+        assert_eq!(
+            s.clone().failed("session ended").metadata.data.navigation,
+            Navigation::Inactive
+        );
+        process(&mut channels, &mut s, 0x8003, Proto::default().number(1, 2));
+        process(
+            &mut channels,
+            &mut s,
+            0x8005,
+            Proto::default().number(1, 20).number(2, 3),
+        );
+        assert_eq!(s.metadata.data.navigation, Navigation::Inactive);
+    }
+
+    #[test]
+    fn subscribes_after_open_and_only_phone_status_activates_guidance() {
+        let mut channels = Channels::new(DisplayConfig::default());
+        channels.handle(0, 5, &[]).unwrap();
+        let input = channels.handle(8, 7, &[]).unwrap();
+        assert!(
+            matches!(&input[..], [Effect::Reply(r), Effect::Metadata(_)] if r.channel == 8 && r.id == 8 && r.control)
+        );
+        let open = channels.handle(CHANNEL, 7, &[]).unwrap();
+        assert!(
+            matches!(&open[..], [Effect::Reply(ack), Effect::Reply(start)]
+            if ack.channel == CHANNEL && ack.id == 8 && ack.control && ack.body == [8,0]
+            && start.channel == CHANNEL && start.id == 0x8001 && !start.control && start.body.is_empty())
+        );
+        assert_eq!(channels.handle(CHANNEL, 7, &[]).unwrap().len(), 1);
+        assert!(channels.handle(CHANNEL, 0x8001, &[]).unwrap().is_empty());
+        let mut s = ProjectionRuntimeSnapshot::connecting("device".into(), "Phone".into());
+        process(&mut channels, &mut s, 0x8003, Proto::default().number(1, 1));
+        // Older phones can send a turn type and side without a road name.
+        process(
+            &mut channels,
+            &mut s,
+            0x8004,
+            Proto::default().number(2, 1).number(3, 11),
+        );
+        let Navigation::Active(data) = &s.metadata.data.navigation else {
+            panic!()
+        };
+        assert_eq!(data.instruction.as_deref(), Some("Enter the roundabout"));
+        assert!(data.road.is_none());
+        process(&mut channels, &mut s, 9, Proto::default());
+        assert_eq!(s.metadata.data.navigation, Navigation::Inactive);
+        let control_open = channels
+            .handle(0, 7, &Proto::default().number(2, CHANNEL.into()).finish())
+            .unwrap();
+        assert!(
+            matches!(&control_open[..], [Effect::Reply(ack), Effect::Reply(start)]
+            if ack.channel == 0 && start.channel == CHANNEL && start.id == 0x8001)
+        );
+        let stop = channels.stop_navigation().unwrap();
+        assert_eq!(
+            (stop.channel, stop.id, stop.control, stop.body.len()),
+            (CHANNEL, 0x8002, false, 0)
+        );
+        assert!(channels.stop_navigation().is_none());
+    }
+
+    #[test]
+    fn bounds_text_messages_and_uses_maneuver_when_cue_absent() {
+        assert!(parse(0x8006, &[0; 128 * 1024 + 1]).is_err());
+        assert!(parse(0x8006, &route(&[b'a'; 1025], b"", b"").finish()).is_err());
+        let step = Proto::default().nested(1, Proto::default().number(1, 7));
+        let Event::State { instruction, .. } =
+            parse(0x8006, &Proto::default().nested(1, step).finish()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(instruction.as_deref(), Some("Turn left"));
+        assert!(matches!(
+            parse(0x8003, &Proto::default().number(1, 250).finish()),
+            Ok(Event::Stop)
+        ));
+        assert!(parse(0x8003, &[]).is_err());
+    }
+}

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../core/camera/calibration_manager.dart';
 import '../../../core/diagnostics/service_failure.dart';

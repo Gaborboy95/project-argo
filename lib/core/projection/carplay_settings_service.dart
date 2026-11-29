@@ -244,6 +244,16 @@ class CarPlaySettingsService {
   Future<void> connect() => _change({'action': 'connect'});
   Future<void> connectDevice(String address) =>
       _change({'action': 'connect', 'target': address});
+  Future<void> connectHost({
+    String? address,
+    required String adapter,
+    required String interface,
+  }) => _change({
+    'action': 'connect',
+    'target': ?address,
+    if (adapter.isNotEmpty) 'bluetooth': adapter,
+    if (interface.isNotEmpty) 'wifi': interface,
+  });
   Future<void> disconnect() => _change({'action': 'disconnect'});
   Future<void> _change(Map<String, Object?> command) async {
     if (saving || _closed) return;

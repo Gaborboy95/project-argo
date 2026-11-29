@@ -572,12 +572,27 @@ class DeviceConnectionService {
       if (cp == null || cp.current['settings']?['enabled'] != true) {
         throw StateError('Enable CarPlay in its settings first.');
       }
-      final address = cp.current['settings']?['transport'] == 'wireless'
+      final method = cp.current['settings']?['transport'];
+      if (method == 'host_wireless' &&
+          cp.current['file_identity_ready'] == false) {
+        throw StateError(
+          'Configure the CarPlay accessory certificate and private key first.',
+        );
+      }
+      final address = method == 'wireless' || method == 'host_wireless'
           ? device.bluetoothAddress
           : null;
       _check(intent);
       await _cpCommand(
-        address == null ? cp.connect : () => cp.connectDevice(address),
+        method == 'host_wireless'
+            ? () => cp.connectHost(
+                address: address,
+                adapter: connectivity.adapter,
+                interface: connectivity.interface,
+              )
+            : address == null
+            ? cp.connect
+            : () => cp.connectDevice(address),
       );
       await _wait(
         () =>
@@ -804,7 +819,21 @@ class DeviceConnectionService {
           throw StateError('Enable CarPlay in its settings first.');
         }
         _check(intent);
-        await _cpCommand(cp.connect);
+        if (cp.current['settings']?['transport'] == 'host_wireless' &&
+            cp.current['file_identity_ready'] == false) {
+          pairingProtocol = null;
+          throw StateError(
+            'Configure the CarPlay accessory certificate and private key first.',
+          );
+        }
+        await _cpCommand(
+          cp.current['settings']?['transport'] == 'host_wireless'
+              ? () => cp.connectHost(
+                  adapter: connectivity.adapter,
+                  interface: connectivity.interface,
+                )
+              : cp.connect,
+        );
       } else {
         if (!connectivity.available || connectivity.adapter.isEmpty) {
           throw StateError('No Bluetooth controller is available.');

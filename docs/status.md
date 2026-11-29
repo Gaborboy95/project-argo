@@ -8,7 +8,8 @@
 | Voice/calls | PipeWire HFP call control and owned duplex routes; shared selected microphone, mute and AA PCM capture. Explicit PBAP contacts/recent-call import. Physical ADC and PBAP phone acceptance pending. |
 | Appearance | Material 3 light/dark/system modes, seed color and persisted host control size; shared native-page background. |
 | Projection | Wired AOAP/USB and wireless Bluetooth bootstrap/TCP into the same Android Auto engine. H.264 default; opt-in HEVC and protocol 1.7 negotiation await phone acceptance. |
-| CarPlay development | Real wired MFi/AirPlay, IHS video and touch confirmed; opt-in supervised daemon and persistent pairing implemented. Automatic USB lease and one visible replug cycle confirmed; Spotify audio and pause/resume confirmed with a configured Corsair input and Dzsibilee output; Siri, clear two-way calls and music restoration confirmed; echo processing and shared microphone mute/unmute confirmed; dedicated CarPlay settings, shared microphone selection and managed stop/start are implemented and deployed; wireless remains unfinished. [Scope and physical checks](carplay.md). |
+| CarPlay development | Real wired MFi/AirPlay, IHS video and touch confirmed; opt-in supervised daemon and persistent pairing implemented. Automatic USB lease and one visible replug cycle confirmed; Spotify audio and pause/resume confirmed with a configured Corsair input and Dzsibilee output; Siri, clear two-way calls and music restoration confirmed; echo processing and shared microphone mute/unmute confirmed; dedicated CarPlay settings, shared microphone selection and managed stop/start are implemented and deployed; wireless audio and long-running coexistence need hardware testing. [Scope and physical checks](carplay.md). |
+| Navigation | Android Auto text guidance and wired/wireless CarPlay iAP2 guidance on the Media page. Synthetic protocol and UI coverage includes route changes, rerouting and disconnection. Physical acceptance of the new guidance and shortcut controls is pending. |
 | Media | Native video/PCM, touch, AA and Bluetooth metadata, bounded AA artwork and optional BlueZ BIP covers, Bluetooth and AA playback controls, provider-owned source selection and read-only Lua state. |
 | Dashboard | Negotiated View Area/Safe Area, projection behind floating media above the dock; measured 4:3 layout, stationary dock/media slot, centered app grid, shared Media/Climate/Apps panels and generic vehicle-backed climate with labelled simulation. |
 | Camera | External API 1.0 client, sealed-frame native presentation, guided real calibration jobs, software surround/orbit, separate-track recording/replay controls, source-aware perception status, and normalized reverse/PDC/optional-indicator arbitration. Maintained basic rear capture is the standard default; surround is optional. Physical IHS picture, UI calibration accuracy and vehicle-trigger acceptance remain pending. |
@@ -24,7 +25,7 @@ The current implementation checkpoint covers these failure paths:
 
 - Native CarPlay activation admits its command batch before committing state;
   disconnect and failed terminal touch release use queue-independent cancellation.
-  Unsupported rotary/non-Siri button input returns an error.
+  Unsupported rotary and button input returns an error.
 - Projection/video state publishes independently of audio. Audio reconciliation
   coalesces state, limits native gain work, reports retryable degradation, and
   releases obsolete owners independently. Failed focus acquisition rolls back its
@@ -63,9 +64,9 @@ Wired operation on the Mu uses the native GstSystemClock audio selection. Wired
 metadata has reached the Lua host snapshot. These results do not establish every
 phone/OS combination or all optional metadata fields.
 
-The local Wayland-EGL IHS descriptor correction has bounded renderer stability
-coverage. Its exact source requirement is in the
-[build reference](../tool/projection/README.md#ihs-base-and-local-patch).
+The previous patched Wayland-EGL IHS build has bounded renderer stability
+coverage. IHS 3.0.0 uses upstream buffer-retirement handling. See the
+[build reference](../tool/projection/README.md#building-ihs-for-development).
 A short renderer run is not long-term phone/media endurance validation.
 
 The dashboard has widget coverage at multiple 4:3 sizes (including 2000×1500),

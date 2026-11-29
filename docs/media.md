@@ -5,6 +5,21 @@ an entertainment source independently of Home/video visibility. AA Exit returns 
 Media without selecting Bluetooth; Home resumes the existing AA native view and
 session even while Bluetooth is the selected entertainment source.
 
+## Phone navigation and media controls
+
+The Media page displays directions from the active Android Auto or CarPlay
+session alongside Now Playing. Fields appear as the phone supplies them,
+including the next maneuver, road, distance to the maneuver, destination and
+arrival time. Recalculation replaces the previous cue. Ending the route or
+disconnecting the phone removes the directions. Selecting Bluetooth for music
+keeps guidance from the active projection session visible.
+
+On Home, open **Apps** to send a supported phone shortcut. Android Auto offers
+navigation and media. CarPlay offers its guidance button. The shortcut acts
+on the visible phone projection and is suspended when the camera takes the
+screen. In full Now Playing, rewind and fast-forward appear when the selected
+source advertises them. The phone determines how far each press seeks.
+
 ## Setup and use
 
 Linux Bluetooth reception uses the existing BlueZ bonds and the desktop
@@ -86,7 +101,7 @@ CarPlay file-transfer artwork is not an A2DP artwork mechanism.
 Artwork accepts bounded PNG/JPEG headers (at most 1 MiB encoded and 2048 pixels per
 side); the UI handles decode failures with a music placeholder. The daemon owns
 private runtime cache files, retiring them with their last metadata owner. A crash
-may leave files until the runtime directory is cleared at logout. IPC v8 carries
+may leave files until the runtime directory is cleared at logout. IPC v10 carries
 only an opaque local cache reference, never embedded image bytes or phone URLs.
 The UI rejects references outside the private cache pattern. Lua receives only
 `hasArtwork`, not filesystem paths, images or retrieval permissions.
@@ -119,7 +134,7 @@ newly opened media streams too; navigation/speech/system channels keep their nor
 focus and gain behavior. AA playback controls use the projection provider's
 own transport, not the Bluetooth player's executor. Multiplex resolves its public
 session identity back to the current native session. Input-channel binding
-publishes supported Previous/Play/Pause/Next/Play-pause controls independently of
+publishes playback controls, seek buttons and phone app shortcuts independently of
 track metadata. The media-only buttons work with hidden or suspended video;
 touch, navigation and rotary input still require their visible input owner.
 The main player prefers Android's actual Play-pause toggle (85), as in current
@@ -127,9 +142,9 @@ LIVI, while explicit Play (126) and Pause (127) remain available to callers.
 Success is delivery of the request, not proof a phone application obeyed; the UI
 changes playback state only when the phone reports it.
 
-IPC v8 adds playlist, shuffle, repeat, repeat-one, raw signed provider rating and
-a media-command capability mask to the existing AA metadata. The client and
-daemon must be upgraded together; v7 is rejected at the framing boundary. Rating
+IPC v10 retains playlist, shuffle, repeat, repeat-one and raw signed provider rating.
+It expands the command mask to 16 bits and appends the navigation snapshot.
+Install the matching client and daemon together. Rating
 is retained without guessing a star or thumbs scale. Track/application changes
 clear unrelated cached facts. Position is the last value reported by the phone;
 metadata receive time also changes for artwork and battery, so it is not used as
@@ -306,7 +321,7 @@ Forget, loss of the call connection and Quit clear the memory cache and stop own
 OBEX work. A private runtime directory holds the downloaded page only while it is
 processed; normal completion and cancellation remove it. Downloads are limited
 to 256 KiB per page and serialized entries to 16 KiB inside the existing bounded
-IPC8 control snapshot. Contacts are not published to Lua or diagnostic logs.
+IPC10 control snapshot. Contacts are not published to Lua or diagnostic logs.
 Daemon crashes can leave a private temporary directory under `$XDG_RUNTIME_DIR`;
 it contains personal data and can be removed after the daemon has stopped.
 Unconfirmed OBEX cleanup blocks further imports until daemon restart.
@@ -372,7 +387,7 @@ revision `1.4.2`; LIVI microphone channel/protobuf definitions at revision
 H.264 is the default offer. Set `ARGO_ANDROID_AUTO_HEVC=1` in the daemon terminal
 before launch to additionally offer HEVC/H.265. H.264 remains configuration index 0
 and HEVC index 1; Argo validates the phone's codec and configuration selection and
-reports it in the existing IPC8 video descriptor. The selected codec is fixed for the AA session, including stream stops and
+reports it in the existing IPC10 video descriptor. The selected codec is fixed for the AA session, including stream stops and
 presentation suspension. A different codec requires a new connection. This does not implement automatic reconnection in a different
 codec after rejection; disable the offer and start a new explicit connection to
 return to the H.264-only path.

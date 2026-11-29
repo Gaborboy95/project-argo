@@ -45,6 +45,8 @@ pub enum MediaButton {
     Next,
     #[serde(rename = "previous")]
     Previous,
+    #[serde(rename = "navigationGuidance")]
+    NavigationGuidance,
 }
 impl MediaButton {
     fn report(self) -> u8 {
@@ -54,8 +56,25 @@ impl MediaButton {
             Self::PlayPause => 3,
             Self::Next => 4,
             Self::Previous => 5,
+            Self::NavigationGuidance => 6,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    Phone,
+    Day,
+    Night,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisplayAppearance {
+    pub ui: Appearance,
+    pub map: Appearance,
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +85,7 @@ pub struct Display {
     pub height_mm: u16,
     pub fps: u16,
     pub right_hand_drive: bool,
+    pub appearance: DisplayAppearance,
     /// Encoded-pixel margins. Safe insets are relative to the remaining view.
     pub view_insets: [u16; 4],
     pub safe_insets: [u16; 4],
@@ -172,6 +192,12 @@ pub enum Command {
         x: u16,
         y: u16,
     },
+    MapZoom {
+        zoom_in: bool,
+        center_x: u16,
+        center_y: u16,
+        radius: u16,
+    },
     MicrophoneMute(bool),
     MicrophoneSource(String),
     ReleaseTouches,
@@ -186,8 +212,8 @@ pub enum Command {
 /// Consumer-control array usages, as advertised by LIVI 34ae05e14d. The
 /// report is an index into this table, not an Android keycode or touch event.
 fn media_descriptor() -> Vec<u8> {
-    let mut result = vec![0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x15, 0, 0x25, 5];
-    for usage in [0u16, 0xb0, 0xb1, 0xcd, 0xb5, 0xb6] {
+    let mut result = vec![0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x15, 0, 0x25, 6];
+    for usage in [0u16, 0xb0, 0xb1, 0xcd, 0xb5, 0xb6, 0x029e] {
         result.push(0x0a);
         result.extend_from_slice(&usage.to_le_bytes());
     }
@@ -346,6 +372,44 @@ fn view_area(display: &Display) -> Value {
     ])
 }
 
+fn display_info(display: &Display) -> Value {
+    let mut description = dict([
+        ("uuid", string(MAIN_DISPLAY)),
+        ("type", number(110)),
+        ("widthPixels", number(display.width as u64)),
+        ("heightPixels", number(display.height as u64)),
+        ("widthPhysical", number(display.width_mm as u64)),
+        ("heightPhysical", number(display.height_mm as u64)),
+        ("maxFPS", number(display.fps as u64)),
+        ("features", number(8)),
+        ("primaryInputDevice", number(1)),
+        ("initialViewArea", number(0)),
+        ("viewAreas", Value::Array(vec![view_area(display)])),
+    ]);
+    let fields = description.as_dictionary_mut().unwrap();
+    for (preference, mode, setting) in [
+        (
+            display.appearance.ui,
+            "uiAppearanceMode",
+            "uiAppearanceSetting",
+        ),
+        (
+            display.appearance.map,
+            "mapAppearanceMode",
+            "mapAppearanceSetting",
+        ),
+    ] {
+        let value = match preference {
+            Appearance::Phone => continue,
+            Appearance::Day => 0,
+            Appearance::Night => 1,
+        };
+        fields.insert(mode.into(), number(value));
+        fields.insert(setting.into(), number(2)); // CarPlay "Always"
+    }
+    description
+}
+
 fn info(
     display: &Display,
     device_identifier: &str,
@@ -399,22 +463,7 @@ fn info(
                 ),
             ]),
         ),
-        (
-            "displays",
-            Value::Array(vec![dict([
-                ("uuid", string(MAIN_DISPLAY)),
-                ("type", number(110)),
-                ("widthPixels", number(display.width as u64)),
-                ("heightPixels", number(display.height as u64)),
-                ("widthPhysical", number(display.width_mm as u64)),
-                ("heightPhysical", number(display.height_mm as u64)),
-                ("maxFPS", number(display.fps as u64)),
-                ("features", number(8)),
-                ("primaryInputDevice", number(1)),
-                ("initialViewArea", number(0)),
-                ("viewAreas", Value::Array(vec![view_area(display)])),
-            ])]),
-        ),
+        ("displays", Value::Array(vec![display_info(display)])),
         (
             "hidDevices",
             Value::Array(vec![
@@ -641,6 +690,7 @@ pub struct SessionInfo {
     pub phone_duck: Option<PhoneDuck>,
     pub media_commands: bool,
     pub media: Option<super::now_playing::MediaInfo>,
+    pub navigation: Option<super::route_guidance::Guidance>,
     pub battery_percent: Option<u8>,
     pub external_power: Option<bool>,
 }
@@ -1361,6 +1411,55 @@ fn siri_button(pressed: bool) -> Value {
     ])
 }
 
+fn touch_report(contacts: &[u8]) -> Value {
+    dict([
+        ("type", string("hidSendReport")),
+        ("uuid", string(TOUCH)),
+        ("hidReport", Value::Data(contacts.to_vec())),
+    ])
+}
+
+async fn send_event(output: &mut Outgoing, sequence: &mut u32, payload: Value) -> Result<()> {
+    let body = binary(&payload)?;
+    *sequence = sequence.checked_add(1).ok_or(Error::Bounds)?;
+    let header = format!(
+        "POST /command RTSP/1.0\r\nCSeq: {sequence}\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    output.send(&[header.as_bytes(), &body].concat()).await
+}
+
+// Send both fingers in each HID report. The event writer serializes the whole
+// gesture with physical touch and releases both contacts before the next command.
+async fn pinch(
+    output: &mut Outgoing,
+    sequence: &mut u32,
+    zoom_in: bool,
+    x: u16,
+    y: u16,
+    radius: u16,
+) -> Result<()> {
+    if radius == 0 || radius > x || x.checked_add(radius).is_none() {
+        return Err(Error::Bounds);
+    }
+    let mut contacts = [[0u8; 6]; 2];
+    contacts[1][0] = 1;
+    for frame in 0..=4 {
+        let progress = if zoom_in { frame } else { 4 - frame };
+        let distance = (u32::from(radius) * (4 + progress) / 8) as u16;
+        for (contact, position) in contacts.iter_mut().zip([x - distance, x + distance]) {
+            contact[1] = 1;
+            contact[2..4].copy_from_slice(&position.to_le_bytes());
+            contact[4..6].copy_from_slice(&y.to_le_bytes());
+        }
+        send_event(output, sequence, touch_report(contacts.as_flattened())).await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    contacts[0][1] = 0;
+    contacts[1][1] = 0;
+    send_event(output, sequence, touch_report(contacts.as_flattened())).await
+}
+
 async fn event_channel(
     listener: TcpListener,
     peer: SocketAddr,
@@ -1411,9 +1510,15 @@ async fn event_channel(
                             if slot > 1 { return Err(Error::Bounds); }
                             let i = slot as usize * 6; contacts[i+1] = u8::from(down);
                             contacts[i+2..i+4].copy_from_slice(&x.to_le_bytes()); contacts[i+4..i+6].copy_from_slice(&y.to_le_bytes());
-                            dict([("type", string("hidSendReport")), ("uuid", string(TOUCH)), ("hidReport", Value::Data(contacts.to_vec()))])
+                            touch_report(&contacts)
                         }
-                        Command::ReleaseTouches => { contacts[1] = 0; contacts[7] = 0; dict([("type", string("hidSendReport")), ("uuid", string(TOUCH)), ("hidReport", Value::Data(contacts.to_vec()))]) }
+                        Command::MapZoom { zoom_in, center_x, center_y, radius } => {
+                            if contacts[1] == 0 && contacts[7] == 0 {
+                                pinch(&mut wire.output, &mut sequence, zoom_in, center_x, center_y, radius).await?;
+                            }
+                            continue;
+                        }
+                        Command::ReleaseTouches => { contacts[1] = 0; contacts[7] = 0; touch_report(&contacts) }
                         Command::ReleaseAudio => dict([("type",string("changeModes")),("params",dict([("resources",Value::Array(vec![dict([("resourceID",number(2)),("transferType",number(2))])]))]))]),
                         Command::Keyframe => dict([("type", string("forceKeyFrame")), ("params", dict([("uuid", string(MAIN_DISPLAY))]))]),
                         Command::Night(value) => dict([("type", string("setNightMode")), ("params", dict([("nightMode", Value::Boolean(value))]))]),
@@ -1423,9 +1528,7 @@ async fn event_channel(
                     };
                     let payloads = if click { vec![payload, siri_button(false)] } else if media_release {vec![payload,media_report(0)]} else { vec![payload] };
                     for payload in payloads {
-                    let body = binary(&payload)?; sequence = sequence.checked_add(1).ok_or(Error::Bounds)?;
-                    let header = format!("POST /command RTSP/1.0\r\nCSeq: {sequence}\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: {}\r\n\r\n", body.len());
-                    wire.output.send(&[header.as_bytes(), &body].concat()).await?;
+                        send_event(&mut wire.output, &mut sequence, payload).await?;
                     }
                 }
                 request = &mut next => { let request = request?; if !request.method.starts_with("RTSP/") && !request.method.starts_with("HTTP/") { wire.output.respond(&request, &[], "application/x-apple-binary-plist").await?; } else if request.target != "200" { eprintln!("CarPlay event response status: {:?}",request.target.parse::<u16>().ok()); return Err(Error::Rejected); } break; }
@@ -1601,6 +1704,38 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn main_screen_advertises_only_the_explicit_appearance_choices() {
+        let mut config = display();
+        for (ui, map, ui_value, map_value) in [
+            (Appearance::Phone, Appearance::Phone, None, None),
+            (Appearance::Night, Appearance::Day, Some(1), Some(0)),
+            (Appearance::Phone, Appearance::Night, None, Some(1)),
+            (Appearance::Day, Appearance::Phone, Some(0), None),
+        ] {
+            config.appearance = DisplayAppearance { ui, map };
+            let advertised = info(&config, "fixture", DeviceIdentity::Pairing, false, false);
+            let screen = advertised.as_dictionary().unwrap()["displays"]
+                .as_array()
+                .unwrap()[0]
+                .as_dictionary()
+                .unwrap();
+            for (mode, setting, expected) in [
+                ("uiAppearanceMode", "uiAppearanceSetting", ui_value),
+                ("mapAppearanceMode", "mapAppearanceSetting", map_value),
+            ] {
+                assert_eq!(
+                    screen.get(mode).and_then(Value::as_unsigned_integer),
+                    expected
+                );
+                assert_eq!(
+                    screen.get(setting).and_then(Value::as_unsigned_integer),
+                    expected.map(|_| 2)
+                );
+            }
+        }
+    }
+
     fn display() -> Display {
         Display {
             width: 1280,
@@ -1609,6 +1744,7 @@ mod tests {
             height_mm: 112,
             fps: 30,
             right_hand_drive: false,
+            appearance: DisplayAppearance::default(),
             view_insets: [0; 4],
             safe_insets: [0; 4],
         }
@@ -2182,6 +2318,9 @@ mod tests {
                 media["hidDescriptor"].as_data().unwrap(),
                 media_descriptor()
             );
+            let descriptor = media["hidDescriptor"].as_data().unwrap();
+            assert!(descriptor.windows(2).any(|w| w == [0x25, 6]));
+            assert!(descriptor.windows(3).any(|w| w == [0x0a, 0x9e, 0x02]));
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let secret = vec![7; 32];
@@ -2199,15 +2338,16 @@ mod tests {
             let mut receiver = ControlCipher::new(
                 pairing::derive_key(&secret, "Events-Salt", "Events-Write-Encryption-Key").unwrap(),
             );
-            for button in [
-                MediaButton::Play,
-                MediaButton::Pause,
-                MediaButton::PlayPause,
-                MediaButton::Next,
-                MediaButton::Previous,
+            for (button, report) in [
+                (MediaButton::Play, 1),
+                (MediaButton::Pause, 2),
+                (MediaButton::PlayPause, 3),
+                (MediaButton::Next, 4),
+                (MediaButton::Previous, 5),
+                (MediaButton::NavigationGuidance, 6),
             ] {
                 commands.send(Command::Media(button)).await.unwrap();
-                for expected in [button.report(), 0] {
+                for expected in [report, 0] {
                     let mut header = [0; 2];
                     phone.read_exact(&mut header).await.unwrap();
                     let mut frame = vec![0; u16::from_le_bytes(header) as usize + 18];
@@ -2219,6 +2359,46 @@ mod tests {
                     assert_eq!(payload["uuid"].as_string(), Some(MEDIA));
                     assert_eq!(payload["hidReport"].as_data(), Some([expected].as_slice()));
                 }
+            }
+            for zoom_in in [true, false] {
+                commands
+                    .send(Command::MapZoom {
+                        zoom_in,
+                        center_x: 400,
+                        center_y: 240,
+                        radius: 120,
+                    })
+                    .await
+                    .unwrap();
+                let mut distances = Vec::new();
+                for frame in 0..6 {
+                    let mut size = [0; 2];
+                    phone.read_exact(&mut size).await.unwrap();
+                    let mut packet = vec![0; u16::from_le_bytes(size) as usize + 18];
+                    packet[..2].copy_from_slice(&size);
+                    phone.read_exact(&mut packet[2..]).await.unwrap();
+                    let plain = receiver.decrypt(&packet).unwrap();
+                    let boundary = plain.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                    let event = parse(&plain[boundary..]).unwrap();
+                    assert_eq!(event["uuid"].as_string(), Some(TOUCH));
+                    let report = event["hidReport"].as_data().unwrap();
+                    assert_eq!(report.len(), 12);
+                    assert_eq!((report[0], report[6]), (0, 1));
+                    assert_eq!(
+                        (report[1], report[7]),
+                        (u8::from(frame < 5), u8::from(frame < 5))
+                    );
+                    let coordinate = |i| u16::from_le_bytes([report[i], report[i + 1]]);
+                    assert_eq!((coordinate(4), coordinate(10)), (240, 240));
+                    assert_eq!(coordinate(2) + coordinate(8), 800);
+                    distances.push(coordinate(8) - coordinate(2));
+                }
+                assert_eq!(distances[4], distances[5]);
+                assert!(distances[..5].windows(2).all(|w| if zoom_in {
+                    w[0] < w[1]
+                } else {
+                    w[0] > w[1]
+                }));
             }
             commands.send(Command::ReleaseAudio).await.unwrap();
             let mut header = [0; 2];

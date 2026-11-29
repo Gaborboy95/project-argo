@@ -14,16 +14,16 @@ the native playback pacing fix. This is not full CarPlay completion.
 
 | Component | Current scope |
 | --- | --- |
-| `argo-carplayctl` | Read-only mDNS/MFi/Wi-Fi status and IC protocol major |
+| `argo-carplayctl` | Read-only Link status, MFi protocol generation and local certificate/key validation |
 | `argo-carplayd` | Unprivileged diagnostics plus opt-in supervised USB/wireless `--receiver` (`--wired` alias) |
 | Link library | Bounded persistent MFi connection, same-connection public certificate cache for authentication, no signing retry |
-| Wired control | Trusted carkit, direct USB mux, real MFi, typed iAP2 identification and StartSession |
+| Wired control | Trusted carkit, direct USB mux, MFi authentication through LIVI Link or an external certificate/key pair, typed iAP2 identification and StartSession |
 | USB network | Userspace NCM, temporary NetworkManager TAP, narrow administrator USB configuration lease |
 | AirPlay receiver | SRP pairing, pair verification, real MFi auth-setup, encrypted control/events, authenticated H.264 main screen |
 | Native media | ARPM/1 into existing GStreamer/GBM/IHS surface; shared library also supports synthetic H.265 fixtures |
 | Flutter adapter | Private metadata/input IPC, session selection, visibility, presentation revisions, normalized two-contact touch |
 | Audio | Wireless AAC music through JBL and play/pause physically confirmed with a virtual muted input; Opus duplex has synthetic coverage. Earlier wired PCM, Siri and two-way call acceptance is recorded below. |
-| Wireless | Current LIVI Link HCI/VHCI, selected-controller BlueZ iAP2, Wi-Fi bootstrap, interface-scoped AirPlay advertisement and the shared native receiver; physical acceptance is recorded separately |
+| Wireless | Built-in Bluetooth and Wi-Fi with file-backed MFi, or LIVI Link HCI/VHCI. Both use selected-controller iAP2, Wi-Fi handover and the shared AirPlay receiver. Physical acceptance is tracked separately. |
 
 The managed application, AA daemon and CarPlay daemon have explicit startup,
 readiness and owned-cleanup contracts. CarPlay settings and shared microphone
@@ -73,9 +73,8 @@ is independent of the phone's USB network. Normal Linux wired operation does not
 use the dongle USB proxy. The upstream reference explicitly describes dongle OTG
 as macOS-only.
 
-The CarPlay runtime never flashes, provisions, restores or repartitions the Link,
-extracts keys or emulates MFi. Device firmware maintenance is a separate operation
-using the official model-matched updater and a verified backup. No LIVI application
+Firmware maintenance for the physical Link uses the official model-matched updater
+and a verified backup. Wired operation can also use the file-backed identity described below. No LIVI application
 is launched. The native
 Rust process isolates development from AA transport/audio/connectivity; Flutter
 receives metadata only. The existing native view uses GStreamer, GBM buffer
@@ -121,6 +120,49 @@ This discovery adapter does not establish wireless phone acceptance.
 every second, with a two-second check limit. Loss ends the owned wireless
 session so the runtime can rebuild discovery. Group operations, including Free,
 remain pinned to the original unique bus owner across an Avahi restart.
+
+## File-backed CarPlay authentication
+
+A wired receiver can authenticate over the host USB port using an externally supplied
+CarPlay accessory certificate and matching private key. The same identity signs
+the iAP2 and AirPlay challenges. The iPhone decides whether to accept it.
+**Wireless · Built-in adapters** uses this file identity with the computer's
+Bluetooth controller and Wi-Fi hotspot. **Wireless · LIVI Link** uses the Link radios.
+
+Place these two files in a private directory owned by the desktop user, for
+example `$HOME/.config/project-argo/carplay-mfi/`.
+
+| File | Contents |
+| --- | --- |
+| `certificate.p7b` | PKCS#7 SignedData certificate set containing the certificate for this key, in DER or PEM |
+| `identity.pk8` | Matching unencrypted PKCS#8 private key, in DER or PEM. Use P-256 for generation 3 or RSA for generation 2. |
+
+Use mode 0700 for the directory and 0600 for the private key. Both entries must
+be regular files. Keep this directory outside the checkout and any release bundle.
+With a file-capable build selected, check the pair locally before connecting a
+phone. This command reads and matches the two files. It prints the protocol
+generation and does not start a receiver or contact a phone.
+
+```bash
+identity_dir="$HOME/.config/project-argo/carplay-mfi"
+"$HOME/.config/project-argo/current-release/bin/argo-carplayctl" mfi check-files "$identity_dir"
+```
+
+In the enabled managed receiver configuration at
+`~/.config/project-argo/carplay.json`, add `mfi_identity_dir` with the **absolute**
+directory name. JSON strings do not expand `~` or `$HOME`. Keep the display,
+audio and USB settings for your own hardware. For a foreground receiver, add
+`--mfi-dir "$identity_dir"` to its existing `--wired` or `--receiver` command.
+The daemon loads the pair on startup. Restart it after replacing either file.
+A missing, unreadable or mismatched pair rejects the requested startup.
+Omitting the directory selects the hardware MFi service. In Settings → CarPlay,
+diagnostics report the selected authentication source separately from Link radio
+availability and phone connection status.
+
+The managed feature flag is `carplay_file_mfi: 1`. The interface follows
+[LIVI 10.5.0's file identity provider](https://github.com/f-io/LIVI/blob/748ec9420b719e5949b0d36a78d3f812738612e5/native/crates/iap2-mfi/src/file.rs).
+Software tests use ephemeral self-signed fixtures. Physical iPhone acceptance
+with an external identity has yet to be verified.
 
 ## Build and read-only checks
 
@@ -238,9 +280,37 @@ Bundles containing diagnostics enable the health card by default; managed common
 environment `ARGO_CARPLAY_DIAGNOSTICS=0` hides it.
 
 
+## Wireless CarPlay with the computer's adapters
+
+Select **Settings → CarPlay → Wireless · Built-in adapters**, enable CarPlay,
+then choose **Devices → Add iPhone**. Pair with the computer's Bluetooth name
+on the iPhone, confirm pairing in Argo and accept Use CarPlay on the phone.
+For a remembered iPhone, select it in Devices and choose Connect.
+
+Configure the file identity described above before starting the managed
+receiver. This mode requires BlueZ, its pairing agent, Avahi with IPv6 enabled,
+NetworkManager with hotspot permission, and `/usr/sbin/iw`. Select the physical
+Bluetooth and Wi-Fi adapters in Connectivity if the computer has several.
+The Wi-Fi interface must be idle, managed by NetworkManager and support AP
+mode. On a single-radio machine, disconnect it from the current WLAN before
+connecting CarPlay, or select a second idle Wi-Fi adapter.
+
+Argo creates a session-owned WPA2 hotspot, reads its actual channel, and
+passes its scoped link-local IPv6 endpoint and Wi-Fi credentials to the
+authenticated iPhone over iAP2. NetworkManager supplies IPv4 DHCP and its
+standard hotspot sharing for any available uplink. AirPlay discovery and
+listeners use link-local IPv6 on the hotspot interface. A firewall on that
+interface must allow IPv6 mDNS and the receiver's negotiated TCP/UDP ports. The hotspot is removed on disconnect or receiver exit. The release
+advertises `carplay_host_wireless=1`; the preference is stored separately in
+`host-wireless.json` for rollback. A physical iPhone trial with a valid
+accessory identity is required to verify interoperability on a given machine.
+
+The handover follows the upstream [LIVI v10.5.0 receiver](https://github.com/f-io/LIVI/blob/v10.5.0/native/crates/livi-helper-stack/src/bringup.rs).
+Hotspot ownership uses NetworkManager's [AddAndActivateConnection2](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.html).
+
 ## Wireless CarPlay with current LIVI Link
 
-The receiver supports **USB cable** and **Wireless · LIVI Link** in CarPlay settings.
+Select **Wireless · LIVI Link** in CarPlay settings to use the Link radios.
 Changing the method stops and cleans up the preceding session. Connect the phone
 again from Devices to use the selected method; changing this preference alone
 does not launch the receiver. The connection choice is persisted separately in
@@ -392,6 +462,44 @@ view margins, and touch adds the view origin back to the full-display HID axes.
 Resizing an active connection aspect-fits its frozen content; reconnect applies
 new geometry without an automatic phone disconnect.
 
+### Navigation on the Media page
+
+While a wired or wireless CarPlay session is connected, an iPhone running a
+compatible navigation app can send directions to the Media page. The receiver
+subscribes to iAP2 route and maneuver updates after accessory authentication.
+It requests only text guidance for its main display. The active maneuver is
+selected by the phone's index, even when descriptions arrive out of order.
+The panel can show the instruction, road after the turn (or the current road),
+distance to the next maneuver in metres, destination, and estimated arrival time.
+The destination's time zone is used when supplied, otherwise the host's local time.
+Rerouting clears the old turn. A finished route or a replacement session clears
+the panel. Route data stays in memory and the private session status socket.
+Phone/app delivery and on-road behavior require hardware acceptance.
+
+Protocol fields and message flow follow LIVI's
+[route guidance messages](https://github.com/f-io/LIVI/blob/748ec9420b719e5949b0d36a78d3f812738612e5/native/crates/iap2-csm/src/messages/route_guidance.rs)
+and [helper event handling](https://github.com/f-io/LIVI/blob/748ec9420b719e5949b0d36a78d3f812738612e5/native/crates/livi-helper-stack/src/events.rs).
+The route lifecycle code mapping also references
+[ChairPlay's iAP2 wire enumeration](https://github.com/NumberOneBot/ChairPlay/blob/f9ac4fb651ed730f4f50c2260dcad925b1a1219e/src/main/kotlin/io/github/numberonebot/chairplay/carplay/Iap2DataCodes.kt).
+
+### Display appearance and guidance button
+
+The CarPlay display settings offer separate day or night appearance choices for
+the interface and navigation map. Both default to **iPhone default**, which leaves
+the corresponding display fields to the phone. An explicit choice applies when
+the next wired or wireless session negotiates the main display. The receiver
+stores these preferences in `appearance.json` alongside its private settings.
+For example, the settings socket accepts
+`{"action":"configure","settings":{"appearance":{"map":"night"}}}`.
+The user's interface preference and current phone session are preserved.
+
+The CarPlay consumer-control device also supports **Navigation Guidance**, a
+momentary button reported as `navigationGuidance` while the phone event channel
+is ready. Its interpretation depends on the iPhone and active navigation app.
+The display fields follow the
+[LIVI CarPlay appearance change](https://github.com/f-io/LIVI/commit/dc49d5eb27222feb393bf73da113572b060edd77).
+The button follows the [LIVI consumer HID descriptor](https://github.com/f-io/LIVI/blob/83f80d558cc83fb11cbbf21f68ae89f981830d0c/native/crates/livi-cp/src/hid.rs).
+
 The private settings socket advertises `viewport_supported: true` and accepts
 `{"action":"viewport","viewport":{"width":600,"height":680,"overlay_height":64}}`.
 These logical-pixel measurements are runtime hints, debounced by the client for
@@ -418,13 +526,22 @@ plane, rejected by the main-view factory rather than composited into its frame.
 Physical reverse-camera coverage/restoration, automatic replug, long-running
 resource/performance checks and Android Auto coexistence acceptance remain pending.
 
-Wireless CarPlay is not implemented. The upstream Linux bridge uses TCP 5002 and
-`/dev/vhci`; dongle-side iAP handoff is 5004 with extra control on 5005. Argo does
-not attach VHCI or claim those endpoints are ready. Current diagnostics need only
-ordinary user sockets, no root, USB permissions, firewall changes or provisioning.
-Future USB/VHCI access must use narrow 0660/device-group or seat ACL rules, never
-world-writable devices. The installed permission helper covers wired USB configuration only; it grants
-no wireless/VHCI access.
+The receiver now supports both [host adapters](#wireless-carplay-with-the-computers-adapters)
+and [LIVI Link radios](#wireless-carplay-with-current-livi-link). Only the Link
+radio mode uses VHCI; see its installation instructions above.
+
+## Central map zoom and USB connection timing
+
+With the CarPlay map open, choose **Home → Apps → Zoom in** or **Zoom out**.
+Argo sends a centered, two-finger pinch to the visible main screen. The foreground
+phone app determines whether the gesture zooms its map. Argo waits for both
+touch slots to be free. LIVI uses a dedicated command for its cluster display.
+[Upstream zoom controls](https://github.com/f-io/LIVI/commit/e4b4430f419e4178708a831b2572230deacde278)
+
+USB inventory, reading the system pairing record, opening each port, and each
+lockdown, TLS and CarKit exchange have independent five-second deadlines.
+A timeout reports its stage and leaves the existing system pairing record intact.
+[Upstream wired connection fix](https://github.com/f-io/LIVI/commit/aaeac8ad376907f56d85f1345975f5efa1e80705)
 
 ## Physical validation
 

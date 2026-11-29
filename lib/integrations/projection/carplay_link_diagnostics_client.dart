@@ -150,6 +150,11 @@ CarPlayLinkHealth decodeCarPlayLinkHealth(String payload) {
     'unavailable' => false,
     _ => throw const FormatException('Invalid Link discovery state.'),
   };
+  final backend = switch (value['mfi_backend']) {
+    null || 'link' => CarPlayMfiBackend.link,
+    'files' => CarPlayMfiBackend.files,
+    _ => throw const FormatException('Invalid MFi backend.'),
+  };
   final mfi = switch (value['mfi']) {
     'unavailable' => CarPlayMfiHealth.unavailable,
     'certificate-only' => CarPlayMfiHealth.certificateOnly,
@@ -173,15 +178,17 @@ CarPlayLinkHealth decodeCarPlayLinkHealth(String payload) {
     throw const FormatException('Invalid MFi protocol generation.');
   }
   final certificateBytes = value['certificate_bytes'];
+  final maxCertificateBytes = backend == CarPlayMfiBackend.files ? 8192 : 4096;
   if (certificateBytes != null &&
       (certificateBytes is! int ||
           certificateBytes <= 0 ||
-          certificateBytes > 4096)) {
+          certificateBytes > maxCertificateBytes)) {
     throw const FormatException('Invalid MFi certificate size.');
   }
   if (resolved != (address != null) ||
       (mfi != CarPlayMfiHealth.unavailable &&
-          (!resolved || certificateBytes == null)) ||
+          ((backend == CarPlayMfiBackend.link && !resolved) ||
+              certificateBytes == null)) ||
       (mfi == CarPlayMfiHealth.ready && major == null)) {
     throw const FormatException('Inconsistent Link readiness.');
   }
@@ -201,6 +208,7 @@ CarPlayLinkHealth decodeCarPlayLinkHealth(String payload) {
     serviceAvailable: true,
     linkResolved: resolved,
     address: address as String?,
+    mfiBackend: backend,
     mfi: mfi,
     protocolMajor: major as int?,
     wifiControlAvailable: wifi,

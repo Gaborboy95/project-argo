@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A bounded, transient PBAP page. Choosing a number never places a call.
 class PhonebookCard extends StatefulWidget {

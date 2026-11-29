@@ -3,7 +3,7 @@ import '../shared/status_panel.dart';
 import '../shared/argo_components.dart';
 import 'audio_output_setup.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/audio/audio_service.dart';
 import '../../core/audio/audio_snapshot.dart';

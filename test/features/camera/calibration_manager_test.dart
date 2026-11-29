@@ -8,7 +8,7 @@ import 'package:argo/features/camera/calibration/calibration_home.dart';
 import 'package:argo/features/camera/calibration/lens_profile_selector.dart';
 import 'package:argo/features/camera/calibration/bench_lens_calibration_page.dart';
 import 'package:argo/features/settings/models/model_manager_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 

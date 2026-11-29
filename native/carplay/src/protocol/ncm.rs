@@ -428,7 +428,8 @@ fn open_tap(name: &str) -> Result<AsyncFd<OwnedFd>> {
     if unsafe { libc::ioctl(fd.as_raw_fd(), 0x400454ca as libc::c_ulong, &request) } < 0 {
         return Err(Error::Rejected);
     }
-    AsyncFd::new(fd).map_err(failed)
+    // SAFETY: AsyncFd owns the OwnedFd for the entire registration.
+    unsafe { AsyncFd::register(fd) }.map_err(failed)
 }
 async fn interface_address(interface: &str) -> Result<SocketAddrV6> {
     let output = timeout(

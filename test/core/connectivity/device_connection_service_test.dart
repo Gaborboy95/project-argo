@@ -253,6 +253,26 @@ void main() {
     },
   );
 
+  test('host CarPlay routes pairing and a selected phone over the chosen host adapters', () async {
+    final fixture = await _Fixture.create(selected: _cp);
+    addTearDown(fixture.close);
+    fixture.carPlay.current['settings']['transport'] = 'host_wireless';
+    fixture.carPlay.current['file_identity_ready'] = true;
+    await fixture.hub.beginPairing(ProjectionProtocol.carPlay);
+    expect(
+      fixture.calls,
+      containsAllInOrder(['host:hci0:wlan1', 'cp.connect:']),
+    );
+    await fixture.hub.cancelPairing();
+    fixture.calls.clear();
+    await fixture.hub.connect(_cp);
+    expect(
+      fixture.calls,
+      containsAllInOrder(['host:hci0:wlan1', 'cp.connect:$_cpAddress']),
+    );
+    expect(fixture.hub.error, isNull);
+  });
+
   test(
     'adding an iPhone binds the native selected peer to one remembered device',
     () async {
@@ -824,6 +844,7 @@ class _Connectivity implements ConnectivityService {
     phase: phase,
     selected: selected,
     adapter: adapter,
+    interface: 'wlan1',
     cleanupError: cleanupError,
     adapters: const [
       ConnectivityRadio('hci0', 'Host'),
@@ -1017,6 +1038,16 @@ class _CarPlay implements CarPlaySettingsService {
       'settings': {...current['settings'] as Map, ...settings},
     };
     events.add(null);
+  }
+
+  @override
+  Future<void> connectHost({
+    String? address,
+    required String adapter,
+    required String interface,
+  }) async {
+    calls.add('host:$adapter:$interface');
+    await connectDevice(address ?? '');
   }
 
   @override

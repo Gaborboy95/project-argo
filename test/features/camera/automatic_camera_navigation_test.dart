@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:argo/core/media/media_state.dart';
 import 'package:argo/core/projection/in_memory_projection_backend.dart';
 import 'package:argo/core/projection/projection_models.dart';
 import 'package:argo/core/projection/projection_service.dart';
@@ -17,7 +18,7 @@ import 'package:argo/core/settings/settings_service.dart';
 import 'package:argo/core/vehicle/vehicle_data_service.dart';
 import 'package:argo/core/vehicle/vehicle_data_point.dart';
 import 'package:argo/core/vehicle/vehicle_signal.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../core/camera/camera_test.dart' show MemoryCameraSettings;
@@ -60,6 +61,8 @@ class NormalizedVehicle implements VehicleDataService {
   Future<void> close() => _events.close();
 }
 
+// These widget tests model a continuously reporting vehicle. Keep each sample
+// valid across widget pumps; the policy tests cover real freshness deadlines.
 void main() {
   testWidgets(
     'reverse owns presentation until release and then uses newest explicit navigation',
@@ -75,7 +78,10 @@ void main() {
       final vehicle = NormalizedVehicle(), camera = CameraFixture();
       final automatic = CameraPresentationService(
         vehicle,
-        policy: CameraPresentationPolicy(hold: Duration.zero),
+        policy: CameraPresentationPolicy(
+          hold: Duration.zero,
+          maxAge: const Duration(minutes: 1),
+        ),
       );
       final services = ServiceRegistry()
         ..register(settings)
@@ -150,7 +156,10 @@ void main() {
           final vehicle = NormalizedVehicle(), camera = CameraFixture();
           final automatic = CameraPresentationService(
             vehicle,
-            policy: CameraPresentationPolicy(hold: Duration.zero),
+            policy: CameraPresentationPolicy(
+              hold: Duration.zero,
+              maxAge: const Duration(minutes: 1),
+            ),
           );
           ProjectionSnapshot snapshot(
             String id,
@@ -168,6 +177,27 @@ void main() {
                   transport: ProjectionTransport.usb,
                 ),
                 state: state,
+                metadata: const ProjectionSessionMetadata(
+                  revision: 1,
+                  updatedAtMs: 1,
+                  shortcuts: {
+                    ProjectionInputButton.openNavigation,
+                    ProjectionInputButton.navigationGuidance,
+                  },
+                ),
+                videoStreams: [
+                  if (state == ProjectionSessionState.streaming)
+                    ProjectionVideoStream(
+                      id: 'main',
+                      sessionId: id,
+                      role: ProjectionVideoRole.main,
+                      codec: ProjectionVideoCodec.h264,
+                      width: 1280,
+                      height: 720,
+                      framesPerSecond: 30,
+                      presentationRevision: 1,
+                    ),
+                ],
               ),
             ],
           );
@@ -202,8 +232,34 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
+          final shortcutLabel = protocol == ProjectionProtocol.androidAuto
+              ? 'Open navigation'
+              : 'Navigation guidance';
+          VoidCallback? priorShortcut;
+          if (change == 'unchanged') {
+            backend.emit(
+              snapshot('original', ProjectionSessionState.streaming),
+            );
+            await tester.pumpAndSettle();
+            await tester.tap(find.byTooltip('Apps'));
+            await tester.pumpAndSettle();
+            priorShortcut = tester
+                .widget<OutlinedButton>(
+                  find.ancestor(
+                    of: find.text(shortcutLabel),
+                    matching: find.bySubtype<OutlinedButton>(),
+                  ),
+                )
+                .onPressed!;
+          }
           vehicle.emit(CameraVehicleSignals.reverse, true);
           await tester.pumpAndSettle();
+          if (priorShortcut != null) {
+            expect(find.text(shortcutLabel), findsNothing);
+            priorShortcut();
+            await tester.pump();
+            expect(backend.buttons, isEmpty);
+          }
           projection.activations.clear();
           if (change == 'failed') {
             backend.emit(snapshot('original', ProjectionSessionState.failed));

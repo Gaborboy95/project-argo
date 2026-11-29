@@ -5,8 +5,9 @@
 //! not claimed here. TLS Finished verification and encryption remain mandatory.
 use crate::identity::AndroidAutoIdentity;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::{ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::{
     io::{self, Read, Write},
     sync::Arc,
@@ -112,12 +113,10 @@ impl AaTls {
             .map_err(|error| format!("AA identity: {error:?}"))?;
         let cert = std::fs::read(&identity.certificate).map_err(|e| e.to_string())?;
         let key = std::fs::read(&identity.private_key).map_err(|e| e.to_string())?;
-        let certs = rustls_pemfile::certs(&mut cert.as_slice())
+        let certs = CertificateDer::pem_slice_iter(&cert)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        let key = rustls_pemfile::private_key(&mut key.as_slice())
-            .map_err(|e| e.to_string())?
-            .ok_or("AA private key missing")?;
+        let key = PrivateKeyDer::from_pem_slice(&key).map_err(|e| e.to_string())?;
         let mut config =
             ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
                 .with_protocol_versions(&[&rustls::version::TLS12])

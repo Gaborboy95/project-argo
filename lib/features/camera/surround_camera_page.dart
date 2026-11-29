@@ -6,7 +6,7 @@ import 'parking_perception_panel.dart';
 import 'recordings_page.dart';
 import 'calibration/calibration_home.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/camera/camera_service.dart';
 import 'ihs_camera_surface.dart';

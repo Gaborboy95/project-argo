@@ -33,6 +33,13 @@ enum ProjectionInputButton {
   voiceAssistant,
   play,
   pause,
+  openNavigation,
+  openMedia,
+  navigationGuidance,
+  rewind,
+  fastForward,
+  zoomIn,
+  zoomOut,
 }
 
 enum ProjectionTouchPhase { down, move, up, cancel }

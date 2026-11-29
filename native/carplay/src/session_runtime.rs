@@ -59,7 +59,7 @@ pub enum Progress {
 impl Progress {
     pub fn label(self) -> &'static str {
         match self {
-            Self::PreparingNetwork => "Preparing LIVI Link access point",
+            Self::PreparingNetwork => "Preparing wireless access point",
             Self::PreparingController => "Preparing wireless Bluetooth controller",
             Self::WaitingPhone => "Waiting for iPhone",
             Self::Connecting => "Connecting to iPhone",
@@ -376,6 +376,7 @@ impl Session {
                 metadata_information.send_modify(
                     |info: &mut crate::protocol::receiver::SessionInfo| {
                         info.media = metadata.media.clone();
+                        info.navigation = metadata.route.visible.clone();
                         info.battery_percent = metadata.battery_percent;
                         info.external_power = metadata.external_power;
                     },
@@ -509,7 +510,7 @@ async fn accept_transport_options(
 ) -> std::io::Result<(TcpStream, Options)> {
     let budget = match transport {
         SessionTransport::Usb => Duration::from_secs(40),
-        SessionTransport::Wireless => Duration::from_secs(120),
+        SessionTransport::Wireless | SessionTransport::HostWireless => Duration::from_secs(120),
     };
     let (socket, _) = tokio::time::timeout(budget, listener.borrow().accept())
         .await
@@ -644,6 +645,7 @@ mod tests {
                 height_mm: 112,
                 fps: 30,
                 right_hand_drive: false,
+                appearance: Default::default(),
                 view_insets: [0; 4],
                 safe_insets: [0; 4],
             },

@@ -107,6 +107,60 @@ async fn send(phone: &mut DuplexStream, sequence: u8, message: csm::Message) {
     phone.write_all(&bytes).await.unwrap();
 }
 
+async fn request_certificate(phone: &mut DuplexStream, metadata: bool) -> Vec<u8> {
+    synchronize(phone, false).await;
+    send(phone, 255, csm::Message::empty(csm::START_IDENTIFICATION)).await;
+    let identity = csm::Message::decode(&read_frame(phone).await.payload).unwrap();
+    assert_eq!(identity.id, csm::IDENTIFICATION);
+    assert_eq!(identity.one(30).is_ok(), metadata);
+    for (parameter, first, last) in [(6, 0x5200_u16, 0x5203_u16), (7, 0x5201, 0x5202)] {
+        let (pairs, trailing) = identity.one(parameter).unwrap().as_chunks::<2>();
+        assert!(trailing.is_empty());
+        let ids: Vec<_> = pairs.iter().copied().map(u16::from_be_bytes).collect();
+        assert_eq!(ids.contains(&first), metadata);
+        assert_eq!(ids.contains(&last), metadata);
+        assert!(!ids.contains(&0x5204));
+    }
+    send(phone, 0, csm::Message::empty(csm::IDENTIFICATION_ACCEPTED)).await;
+    send(phone, 1, csm::Message::empty(csm::REQUEST_CERTIFICATE)).await;
+    let cert = csm::Message::decode(&read_frame(phone).await.payload).unwrap();
+    assert_eq!(cert.id, csm::CERTIFICATE);
+    cert.one(0).unwrap().to_vec()
+}
+
+async fn request_signature(phone: &mut DuplexStream, challenge: &[u8]) -> Vec<u8> {
+    send(
+        phone,
+        2,
+        csm::Message {
+            id: csm::REQUEST_SIGNATURE,
+            parameters: vec![csm::Parameter::new(0, challenge)],
+        },
+    )
+    .await;
+    let signature = csm::Message::decode(&read_frame(phone).await.payload).unwrap();
+    assert_eq!(signature.id, csm::SIGNATURE);
+    signature.one(0).unwrap().to_vec()
+}
+
+async fn expect_start_session(phone: &mut DuplexStream, sequence: u8) {
+    send(
+        phone,
+        sequence,
+        csm::Message {
+            id: csm::AVAILABILITY,
+            parameters: vec![csm::Parameter::group(0, &[csm::Parameter::new(0, vec![1])]).unwrap()],
+        },
+    )
+    .await;
+    assert_eq!(
+        csm::Message::decode(&read_frame(phone).await.payload)
+            .unwrap()
+            .id,
+        csm::START_SESSION
+    );
+}
+
 #[tokio::test]
 async fn real_link_client_drives_authentication_before_start_and_cancels_cleanly() {
     wired_handshake(false).await;
@@ -150,45 +204,19 @@ async fn wired_handshake(metadata: bool) {
             )
             .await
         });
-        synchronize(&mut phone, false).await;
-        send(
-            &mut phone,
-            255,
-            csm::Message::empty(csm::START_IDENTIFICATION),
-        )
-        .await;
         assert_eq!(
-            csm::Message::decode(&read_frame(&mut phone).await.payload)
-                .unwrap()
-                .id,
-            csm::IDENTIFICATION
+            request_certificate(&mut phone, metadata).await,
+            [0x30, 1, 0]
         );
-        send(
-            &mut phone,
-            0,
-            csm::Message::empty(csm::IDENTIFICATION_ACCEPTED),
-        )
-        .await;
-        send(&mut phone, 1, csm::Message::empty(csm::REQUEST_CERTIFICATE)).await;
-        let cert = csm::Message::decode(&read_frame(&mut phone).await.payload).unwrap();
-        assert_eq!(cert.id, csm::CERTIFICATE);
-        assert_eq!(cert.one(0).unwrap(), [0x30, 1, 0]);
-        send(
-            &mut phone,
-            2,
-            csm::Message {
-                id: csm::REQUEST_SIGNATURE,
-                parameters: vec![csm::Parameter::new(0, vec![6; 32])],
-            },
-        )
-        .await;
-        let signature = csm::Message::decode(&read_frame(&mut phone).await.payload).unwrap();
-        assert_eq!(signature.id, csm::SIGNATURE);
-        assert_eq!(signature.one(0).unwrap(), [9, 9]);
+        assert_eq!(request_signature(&mut phone, &[6; 32]).await, [9, 9]);
         send(&mut phone, 3, csm::Message::empty(csm::AUTH_SUCCEEDED)).await;
         let mut next_sequence = 4;
         if metadata {
-            let subscriptions = [read_frame(&mut phone).await, read_frame(&mut phone).await];
+            let subscriptions = [
+                read_frame(&mut phone).await,
+                read_frame(&mut phone).await,
+                read_frame(&mut phone).await,
+            ];
             assert_eq!(
                 csm::Message::decode(&subscriptions[0].payload).unwrap().id,
                 now_playing::START
@@ -196,6 +224,10 @@ async fn wired_handshake(metadata: bool) {
             assert_eq!(
                 csm::Message::decode(&subscriptions[1].payload).unwrap().id,
                 now_playing::POWER_START
+            );
+            assert_eq!(
+                csm::Message::decode(&subscriptions[2].payload).unwrap().id,
+                argo_carplay::protocol::route_guidance::START
             );
             let update = csm::Message {
                 id: now_playing::UPDATE,
@@ -285,25 +317,32 @@ async fn wired_handshake(metadata: bool) {
                 },
             )
             .await;
-            next_sequence = 9;
+            send(
+                &mut phone,
+                9,
+                csm::Message {
+                    id: argo_carplay::protocol::route_guidance::UPDATE,
+                    parameters: vec![
+                        csm::Parameter::new(1, [1]),
+                        csm::Parameter::string(4, "Wired destination").unwrap(),
+                    ],
+                },
+            )
+            .await;
+            received_metadata
+                .wait_for(|state| {
+                    state
+                        .route
+                        .visible
+                        .as_ref()
+                        .and_then(|route| route.destination.as_deref())
+                        == Some("Wired destination")
+                })
+                .await
+                .unwrap();
+            next_sequence = 10;
         }
-        send(
-            &mut phone,
-            next_sequence,
-            csm::Message {
-                id: csm::AVAILABILITY,
-                parameters: vec![
-                    csm::Parameter::group(0, &[csm::Parameter::new(0, vec![1])]).unwrap(),
-                ],
-            },
-        )
-        .await;
-        assert_eq!(
-            csm::Message::decode(&read_frame(&mut phone).await.payload)
-                .unwrap()
-                .id,
-            csm::START_SESSION
-        );
+        expect_start_session(&mut phone, next_sequence).await;
         state_rx
             .wait_for(|v| *v == wired::State::StartSessionSent)
             .await
@@ -315,7 +354,11 @@ async fn wired_handshake(metadata: bool) {
         ));
         assert_eq!(*state_rx.borrow(), wired::State::Closed);
         if metadata {
-            for expected in [now_playing::STOP, now_playing::POWER_STOP] {
+            for expected in [
+                now_playing::STOP,
+                now_playing::POWER_STOP,
+                argo_carplay::protocol::route_guidance::STOP,
+            ] {
                 assert_eq!(
                     csm::Message::decode(&read_frame(&mut phone).await.payload)
                         .unwrap()
@@ -329,6 +372,86 @@ async fn wired_handshake(metadata: bool) {
     })
     .await
     .unwrap();
+}
+
+#[cfg(feature = "linux-usbmuxd")]
+#[path = "support/file_identity.rs"]
+mod file_fixture;
+
+#[cfg(feature = "linux-usbmuxd")]
+#[tokio::test]
+async fn file_identity_wired_session_requires_the_phones_authentication_success() {
+    use argo_carplay::file_identity::FileIdentity;
+    use openssl::{bn::BigNum, ecdsa::EcdsaSig, nid::Nid, pkcs7::Pkcs7};
+
+    let fixture = file_fixture::Fixture::new();
+    let key = file_fixture::ec(Nid::X9_62_PRIME256V1);
+    let certificate = fixture.configure(&key, true);
+    let identity = FileIdentity::open(&fixture.0).unwrap();
+    let link = LinkClient::new(LinkConfig::default())
+        .unwrap()
+        .with_file_identity(identity);
+
+    for accepted_by_phone in [false, true] {
+        timeout(Duration::from_secs(3), async {
+            let (host, mut phone) = duplex(65536);
+            let (cancel, cancel_rx) = watch::channel(false);
+            let (state, state_rx) = watch::channel(wired::State::Synchronizing);
+            let link = link.clone();
+            let driver =
+                tokio::spawn(
+                    async move { wired::run(host, &link, config(), cancel_rx, state).await },
+                );
+
+            let presented = request_certificate(&mut phone, false).await;
+            assert_eq!(presented, certificate);
+            let chain = Pkcs7::from_der(&presented).unwrap();
+            let certificates = chain.signed().unwrap().certificates().unwrap();
+            let public = certificates[0].public_key().unwrap();
+            assert!(key.public_eq(&public));
+
+            let mut challenge = [0; 32];
+            openssl::rand::rand_bytes(&mut challenge).unwrap();
+            let signature = request_signature(&mut phone, &challenge).await;
+            assert_eq!(signature.len(), 64);
+            let signature = EcdsaSig::from_private_components(
+                BigNum::from_slice(&signature[..32]).unwrap(),
+                BigNum::from_slice(&signature[32..]).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                signature
+                    .verify(&challenge, &public.ec_key().unwrap())
+                    .unwrap()
+            );
+            assert_eq!(
+                *state_rx.borrow(),
+                wired::State::WaitingForAuthenticationResult
+            );
+
+            if accepted_by_phone {
+                send(&mut phone, 3, csm::Message::empty(csm::AUTH_SUCCEEDED)).await;
+                expect_start_session(&mut phone, 4).await;
+                cancel.send(true).unwrap();
+                assert!(matches!(
+                    driver.await.unwrap(),
+                    Err(wired::Error::Cancelled)
+                ));
+            } else {
+                send(&mut phone, 3, csm::Message::empty(csm::AUTH_FAILED)).await;
+                assert!(matches!(
+                    driver.await.unwrap(),
+                    Err(wired::Error::Protocol(
+                        argo_carplay::protocol::Error::Rejected
+                    ))
+                ));
+            }
+            assert_eq!(*state_rx.borrow(), wired::State::Closed);
+            assert_eq!(phone.read(&mut [0]).await.unwrap(), 0);
+        })
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test(start_paused = true)]

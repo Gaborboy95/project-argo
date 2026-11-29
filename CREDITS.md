@@ -41,6 +41,12 @@ reviewed against the current Rust LIVI implementation at
 The Android Auto adapter encodes these protocol references independently; the
 CarPlay implementation remains within its existing GPL component.
 
+The Android Auto navigation message layout, input keys and CarPlay route guidance
+and display settings were reviewed against [LIVI v10.5.0](https://github.com/f-io/LIVI/tree/748ec9420b719e5949b0d36a78d3f812738612e5).
+The file-backed accessory identity format follows the same release’s
+[`iap2-mfi` provider](https://github.com/f-io/LIVI/blob/748ec9420b719e5949b0d36a78d3f812738612e5/native/crates/iap2-mfi/src/file.rs).
+Component-specific protocol references are in [the integration review](docs/carplay-livi-review.md).
+
 This acknowledgement does not imply endorsement of Argo by f-io or LIVI.
 
 ## Open Headunit

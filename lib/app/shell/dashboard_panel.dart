@@ -1,5 +1,5 @@
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The sole vertical gesture owner for a panel (including its controls). Child
 /// taps compete normally until touch slop; horizontal sliders keep their axis.
@@ -100,6 +100,14 @@ class _DashboardPanelState extends State<DashboardPanel>
   void _update(double delta) {
     if (_closing) return;
     _offset.stop();
+    if (widget.label == 'apps' &&
+        delta > 0 &&
+        _scroll.hasClients &&
+        _scroll.offset > 0) {
+      final consumed = delta.clamp(0.0, _scroll.offset);
+      _scroll.jumpTo(_scroll.offset - consumed);
+      delta -= consumed;
+    }
     if (delta > 0 || _offset.value > 0) {
       _offset.value = (_offset.value + delta).clamp(0, widget.height);
     } else if (_scroll.hasClients) {
@@ -112,9 +120,13 @@ class _DashboardPanelState extends State<DashboardPanel>
   void _end(double velocity) {
     if (_closing || !_dragging) return;
     _dragging = false;
+    final tray = widget.label == 'apps';
+    final height = tray
+        ? (context.size?.height ?? widget.height)
+        : widget.height;
     final dismiss =
-        velocity > 650 ||
-        (_offset.value > widget.height * .2 && velocity > -350);
+        (velocity > 650 && (!tray || _offset.value > 0)) ||
+        (_offset.value > height * .2 && velocity > -350);
     _closing = dismiss;
     _offset
         .animateTo(

@@ -106,12 +106,21 @@ rectangles. It cannot change stream negotiation, AA DPI or Flutter's DPR. Render
 and input continue to use the same ProjectionViewGeometry and ProjectionTouchMapper.
 Window metric changes update layout and cancel any active projection gesture.
 
-Dock Home resumes projection; Media toggles only the reserved strip directly
-over the lower part of projection. Pulling up on that strip opens Media with larger artwork,
-metadata, supported transport commands and source selection. Apps opens a centered
-labelled grid of registered destinations; Settings stays directly accessible.
-Camera opens a manually assigned rear device; its dock shortcut requires a present assignment. Settings and volume have symmetric edge insets; a persistent
-volume meter accompanies the speaker.
+The fixed dock opens Settings from the car icon and returns to projection from Home.
+Tap the app launcher or swipe up on it to open the tray. Hold a tray icon and
+drop it on the dock to pin it. Favorites can be reordered or removed in Edit dock.
+The shell saves up to three favorites and shows the most recently opened unpinned
+apps to the right of the launcher when space permits. Automatic camera requests
+and phone-initiated navigation do not populate that list. Camera's dock shortcut
+requires an available rear assignment.
+
+A local app opens in a sheet above the dock. While the phone is projecting, a
+portion of its existing video surface remains visible above the app. Pull down
+on the app header or tap its close button to return to the same session. While
+the sheet is open, the phone receives no touch events. Reverse camera takes
+the full presentation area. On Home the music icon toggles the compact player.
+On an open app it opens the larger media panel. Devices can be reached from
+either media view through the same Settings sheet.
 
 Media retains one DashboardFloatingMedia surface between the primary region and
 dock. Its collapsed height uses the full available slot; expansion changes only the
@@ -182,7 +191,7 @@ power/audio adapters: select disabled explicitly.
 
 CarPlay development is isolated in `native/carplay` and `argo-carplayd`. The
 process defaults to Link diagnostics and can opt into supervised wired phone
-sessions. Diagnostic and session sockets are separate; AA uses the matched IPC8 metadata/control protocol.
+sessions. Diagnostic and session sockets are separate; AA uses the matched IPC10 metadata/control protocol for playback, session-scoped route guidance and phone app shortcuts.
 `ARGO_CARPLAY_ENABLED=1` composes the CarPlay adapter through the shared
 `MultiplexProjectionBackend`. Pairing persists outside the runtime directory,
 while per-session sockets, USB handles and network resources are released on exit.
@@ -202,7 +211,7 @@ Flutter features → ProjectionService → backend → bounded Unix control IPC
                                   C++ GStreamer → BGRx appsink → IHS submit
 ```
 
-Control IPC v8 carries View/Safe Area in configuration and has a 12-byte header, 64 KiB maximum payload and a 256 KiB Dart
+Control IPC v10 carries View/Safe Area in configuration and has a 12-byte header, 64 KiB maximum payload and a 256 KiB Dart
 receive-buffer bound. Device/session descriptors, commands, readiness/capabilities, revisioned
 preferences and gains use it; encoded video and decoded frame bytes do not.
 Identity paths and material never travel in client IPC; the daemon exclusively
@@ -244,11 +253,11 @@ IHS registers an `ICompositorSurface` and replies with the native platform-view
 ID. It does not register a Flutter external texture for this path. That ID, a GL
 texture name, DMA-BUF fd and Flutter external-texture ID are not interchangeable.
 Projection composition requires PlatformViewLayer rather than TextureLayer.
-The shell's display metadata and each view's window metrics share display ID `0`
+The shell's display metadata and each view's window metrics share `kPrimaryDisplayId` (1 in IHS 3.0.0)
 under its current one-display-per-engine model. Startup and Wayland scale updates
 must preserve this association: Flutter's `FlutterView.display` resolves the
 metrics ID through the advertised display map. See the matched
-[IHS patches and build procedure](../tool/projection/README.md#ihs-base-and-local-patch).
+[IHS source and build procedure](../tool/projection/README.md#building-ihs-for-development).
 Input is sent only by ProjectionView's mapped Listener; platform controller touch
 dispatch is deliberately a no-op. Rendering and input share fitted geometry;
 negotiated View Area margins are removed once in the native row copy, and the
@@ -372,7 +381,7 @@ Allow/Reject target the exact prompt ID; withdrawal, daemon loss and replacement
 clear pending decisions. A five-second unconfirmed response becomes retryable,
 and an old completion cannot affect a replacement request.
 
-## Projection configuration ownership (IPC v8)
+## Projection configuration ownership (IPC v10)
 
 Argo's ProjectionSettingsService persists the existing typed preferences; its
 optional ProjectionConfigurationBackend exposes daemon metadata independently
@@ -434,8 +443,8 @@ Bluetooth pairing database is introduced. See [Media sources](media.md) for rout
 installation, bounded connection intent and extension contracts.
 
 The daemon's bounded metadata parser handles track replacement separately from
-status/battery patches. A bounded artwork owner stores the encoded image in a private runtime file. IPC v8
-carries a private cache reference plus playlist/modes/rating and negotiated media commands in kind 11; no media bytes enter control IPC. Semantic duplicates
+status/battery patches. A bounded artwork owner stores the encoded image in a private runtime file. IPC v10
+carries a private cache reference, playlist, modes, rating, input capabilities and the current route guidance in kind 11. Semantic duplicates
 produce no revision or notification. Each live session has its own revision and
 receive timestamp; the existing unique session ID supplies its epoch. Replacement,
 failure and disconnect discard metadata; session-ID checks reject late updates.
@@ -499,7 +508,7 @@ updates preserve PlatformViewLayer IDs, input ownership and focus/session state.
 System-mode resolution uses Flutter's host brightness only; a future normalized
 vehicle day/night source would require a separate explicit policy.
 
-## Shared connectivity and wireless admission (IPC v8)
+## Shared connectivity and wireless admission (IPC v10)
 
 The existing daemon contains the protocol-neutral BlueZ device/pairing adapter
 and NetworkManager AP adapter in `connectivity/`. Its shared default BlueZ agent
@@ -579,7 +588,7 @@ are sent by the existing AA engine with bounded acknowledgement credit. The
 capture reader retains partial bytes across select cancellation and is polled
 alongside buffered packet draining, so video cannot starve input. No PCM, keys or
 identity material enters JSON IPC. Optional `calls`, `voice` and `stopped` fields
-and the new connectivity actions extend IPC v8 without altering its framing.
+and the new connectivity actions use the existing connectivity envelope in IPC v10.
 Always stage and launch matching app/daemon builds.
 
 Settings → Application → Quit Argo requests `stopAll` with an operation ID.

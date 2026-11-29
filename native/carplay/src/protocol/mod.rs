@@ -22,6 +22,7 @@ pub mod now_playing;
 pub mod pairing;
 #[cfg(feature = "airplay")]
 pub mod receiver;
+pub mod route_guidance;
 #[cfg(all(feature = "linux-usb", target_os = "linux"))]
 pub mod usb_mux;
 #[cfg(all(feature = "linux-usbmuxd", target_os = "linux"))]

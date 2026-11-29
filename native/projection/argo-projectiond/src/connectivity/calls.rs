@@ -14,14 +14,14 @@ use tokio::{
     sync::{mpsc, watch},
     time::Instant,
 };
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::wire::{OwnedObjectPath, OwnedVariant};
 const SERVICE: &str = "org.pipewire.Telephony";
 const ROOT: &str = "/org/pipewire/Telephony";
 const AG: &str = "org.pipewire.Telephony.AudioGateway1";
 const CALL: &str = "org.pipewire.Telephony.Call1";
 const TRANSPORT: &str = "org.pipewire.Telephony.AudioGatewayTransport1";
 const HFP: &str = "0000111f-0000-1000-8000-00805f9b34fb";
-type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
+type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedVariant>>>;
 #[derive(Clone, Default, Serialize)]
 pub struct Snapshot {
     pub available: bool,
@@ -64,7 +64,7 @@ async fn proxy(
         .await
         .map_err(|e| e.to_string())
 }
-fn text(p: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+fn text(p: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     p.get(key)
         .and_then(|v| <&str>::try_from(v).ok())
         .map(str::to_owned)
@@ -721,15 +721,14 @@ pub async fn run(
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender(SERVICE)
-        .unwrap()
         .path_namespace(ROOT)
-        .unwrap()
         .interface("org.freedesktop.DBus.ObjectManager")
-        .unwrap()
-        .build();
-    let mut signals = zbus::MessageStream::for_match_rule(rule, &c.bus, Some(64))
-        .await
-        .ok();
+        .build()
+        .expect("valid ObjectManager signal match");
+    let mut signals =
+        zbus::MessageStream::for_match_rule(rule, &c.bus, std::num::NonZeroUsize::new(64))
+            .await
+            .ok();
     let mut cancel = c.host.connectivity.calls_cancel.subscribe();
     let device_control = c.host.connectivity.clone();
     let mut device_changes = device_control.device_changes.subscribe();
@@ -874,20 +873,14 @@ mod dbus_tests {
             .unwrap();
         let log = Arc::new(std::sync::Mutex::new(vec![]));
         let server = zbus::connection::Builder::address(address.trim())
-            .unwrap()
             .name(SERVICE)
-            .unwrap()
             .serve_at(ROOT, zbus::fdo::ObjectManager)
-            .unwrap()
             .serve_at(format!("{ROOT}/ag0"), Gateway(log.clone()))
-            .unwrap()
             .serve_at(format!("{ROOT}/ag0/call0"), Incoming)
-            .unwrap()
             .build()
             .await
             .unwrap();
         let bus = zbus::connection::Builder::address(address.trim())
-            .unwrap()
             .build()
             .await
             .unwrap();

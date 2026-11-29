@@ -10,19 +10,19 @@ for inherited environment effects and [compatibility](status.md) for tested scop
 The commands use this layout; adjust paths before running them:
 
 ```text
-$HOME/dev/argo/                       Argo checkout
+$HOME/dev/project-argo/               Argo checkout
 $HOME/dev/veloce/                     sibling Lua packages from pubspec.yaml
-$HOME/dev/infotainment/               emb workspace, Flutter SDK/Engine, bundles
-$HOME/dev/ivi-homescreen/              IHS source with the required local patch
-$HOME/dev/ivi-build/out/usr/local/     matched IHS executable, headers and library
+$HOME/dev/infotainment-3.50.1/        emb workspace, Flutter SDK/Engine, bundles
+$HOME/dev/ivi-homescreen-3/            IHS v3.0.0 source with matched Engine header
+$HOME/dev/ivi-build-3/sampler/usr/local/   matched IHS executable, headers and library
 ```
 
 Set the shared paths in a development terminal:
 
 ```bash
-export ARGO="$HOME/dev/argo"
-export FLUTTER_WORKSPACE="$HOME/dev/infotainment"
-export IHS_PREFIX="$HOME/dev/ivi-build/out/usr/local"
+export ARGO="$HOME/dev/project-argo"
+export FLUTTER_WORKSPACE="$HOME/dev/infotainment-3.50.1"
+export IHS_PREFIX="$HOME/dev/ivi-build-3/sampler/usr/local"
 source "$FLUTTER_WORKSPACE/setup_env.sh"
 cd "$ARGO"
 ```
@@ -30,7 +30,7 @@ cd "$ARGO"
 The setup script supplies the workspace SDK, cache and Engine selection; it also
 changes XDG_CONFIG_HOME, which affects the default settings location. Use a matching
 SDK/Engine for AOT builds. `pubspec.yaml` requires Dart ^3.13.2 and sibling Veloce
-core/native packages. Native Lua and SQLite libraries are required even when no
+core/native packages. The current lockfile was resolved with Flutter 3.50.1 / Dart 3.14.0. Native Lua and SQLite libraries are required even when no
 plugins are loaded. Their build instructions are in the sibling package README.
 
 Linux projection needs the Rust toolchain, pkg-config, GStreamer core/app/video,
@@ -38,8 +38,8 @@ H.264 decode plugins and PipeWire/WirePlumber. USB uses nusb; wireless requires
 BlueZ, NetworkManager, iw, polkit and nftables. The stock Flutter Linux runner
 additionally needs GTK3 development packages and Flutter desktop tooling.
 It does not supply IHS platform views. The
-[projection build reference](../tool/projection/README.md) specifies the exact local
-IHS patch, dependency revisions, build commands and native rendering requirements.
+[projection build reference](../tool/projection/README.md) specifies the upstream
+IHS tag, matched engine header, dependency revisions, build commands and native rendering requirements.
 
 ## Desktop and simulation
 
@@ -71,8 +71,8 @@ separate; see [permissions](wireless.md#permissions-and-helper-installation).
 From this checkout, install the self-contained launcher and units once:
 
 ```bash
-python3 "$HOME/dev/argo/tool/deployment/argoctl" install \
-  --ihs-prefix "$HOME/dev/ivi-build/out/usr/local"
+python3 "$ARGO/tool/deployment/argoctl" install \
+  --ihs-prefix "$IHS_PREFIX"
 ```
 
 The installed command is `$HOME/.local/bin/argoctl`. It runs without this checkout.
@@ -145,7 +145,7 @@ You can also switch back to GRUB with:
 sudo efibootmgr -o <value from EFI_BOOTORDER_BEFORE>
 ```
 
-Select an existing **managed-compatible IPC8 bundle** with `argo-release.json`:
+Select an existing **managed-compatible IPC10 bundle** with `argo-release.json`:
 
 ```bash
 export ARGO_WIRELESS_BUNDLE="/absolute/path/to/the/matched/bundle"
@@ -287,8 +287,8 @@ For a daemon-only update, build just the daemon as described in the
 record the resulting binary, and copy unchanged app/native assets into a new release:
 
 ```bash
-export ARGO_DAEMON="$HOME/dev/argo/native/projection/target/release/argo-projectiond"
-python3 "$HOME/dev/argo/tool/deployment/record-build.py" daemon "$ARGO_DAEMON"
+export ARGO_DAEMON="$ARGO/native/projection/target/release/argo-projectiond"
+python3 "$ARGO/tool/deployment/record-build.py" daemon "$ARGO_DAEMON"
 "$HOME/.local/bin/argoctl" stage \
   "$HOME/.config/project-argo/current-release" --name daemon-update \
   --daemon "$ARGO_DAEMON"
@@ -389,7 +389,14 @@ camera mode/assets.
 
 ### View Area release compatibility
 
-View/Safe Area uses IPC8 and native view creation contract ARVW v1. Stage all three matched components (application, daemon, native view); Engine and IHS are unchanged. The deployment utility accepts retained IPC6/IPC7 releases for rollback and requires native_view_contract 1 for IPC7/IPC8. Daemon-only replacement must match the bundle IPC version. Update the installed utility using the existing idempotent installation command before selecting IPC8. Keys and preferences stay outside releases.
+IPC10 adds map zoom to the media controls and Android Auto navigation snapshot.
+Stage the matching Flutter AOT application, projection daemon, CarPlay daemon
+and native adapters together. For this build the app uses Flutter 3.50.1 and
+the adapters use IHS 3.0.0 with the Wayland EGL sampler fix. Each release manifest records its external IHS
+prefix and hashes. The deployment utility can select retained IPC6, IPC7,
+IPC8 and IPC9 bundles for rollback. IPC7 and later require native view contract ARVW v1.
+Run the idempotent installer above before selecting an IPC10 bundle with an
+older installed utility. Keys and preferences live outside the release.
 
 ### Camera-capable releases
 

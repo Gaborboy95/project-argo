@@ -10,7 +10,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{mpsc, watch};
-use zbus::zvariant::OwnedValue;
+use zbus::wire::OwnedVariant;
 
 const AUDIO_SOURCE: &str = "0000110a-0000-1000-8000-00805f9b34fb";
 #[derive(Clone, Default, Serialize)]
@@ -404,7 +404,7 @@ impl Music {
             .await
             .unwrap_or(false)
             || control
-                .get_property::<zbus::zvariant::OwnedObjectPath>("Player")
+                .get_property::<zbus::wire::OwnedObjectPath>("Player")
                 .await
                 .map_err(|e| e.to_string())?
                 .as_str()
@@ -483,7 +483,7 @@ impl Music {
             return Ok(());
         }
         let player_path = control
-            .get_property::<zbus::zvariant::OwnedObjectPath>("Player")
+            .get_property::<zbus::wire::OwnedObjectPath>("Player")
             .await
             .map_err(|_| "Phone has no AVRCP player")?
             .to_string();
@@ -492,7 +492,7 @@ impl Music {
         }
         let player = proxy(&self.bus, &player_path, "org.bluez.MediaPlayer1").await?;
         let track = player
-            .get_property::<std::collections::HashMap<String, OwnedValue>>("Track")
+            .get_property::<std::collections::HashMap<String, OwnedVariant>>("Track")
             .await
             .unwrap_or_default();
         let text = |key: &str| {
@@ -850,9 +850,7 @@ pub async fn run(
     let event_bus = music.bus.clone();
     let manager = zbus::fdo::ObjectManagerProxy::builder(&event_bus)
         .destination("org.bluez")
-        .expect("static service")
         .path("/")
-        .expect("static path")
         .build()
         .await;
     let Ok(manager) = manager else { return };

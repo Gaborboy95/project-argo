@@ -2,7 +2,7 @@ import 'package:argo/app/shell/dashboard_geometry.dart';
 import 'package:argo/core/projection/projection_preferences.dart';
 import 'package:argo/core/projection/projection_touch_mapper.dart';
 import 'package:argo/core/projection/projection_types.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

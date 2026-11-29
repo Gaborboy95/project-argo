@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/media/media_session_service.dart';
 import 'dashboard_media_strip.dart';

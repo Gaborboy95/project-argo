@@ -6,5 +6,5 @@ resolver = "3"
 edition = "2024"
 
 [workspace.dependencies]
-libc = "=0.2.189"
+libc = "=0.2.191"
 livi-net = { path = "livi-net" }

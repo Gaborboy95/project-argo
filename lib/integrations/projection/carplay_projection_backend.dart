@@ -50,6 +50,7 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
     'pause',
     'playPause',
     'next',
+    'navigationGuidance',
   };
   static int _integer(
     Object? value,
@@ -99,12 +100,48 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
     final commands = data['media_commands'];
     if (data['recorded'] != true ||
         commands is! List ||
-        commands.length > 5 ||
+        commands.length > _mediaControls.length ||
         commands.any((c) => c is! String || !_mediaControls.contains(c)) ||
         commands.toSet().length != commands.length) {
       return const [];
     }
     return List.unmodifiable(commands.cast<String>());
+  }
+
+  static ProjectionNavigation? _navigation(Object? value) {
+    if (value == null) return null;
+    if (value is! Map<String, dynamic>) {
+      throw const FormatException('Invalid CarPlay guidance');
+    }
+    final timestamp = _optionalInteger(
+      value,
+      'eta_unix_seconds',
+      max: 253402300799,
+    );
+    final offset = value['destination_offset_minutes'];
+    if (offset != null && (offset is! int || offset < -840 || offset > 840)) {
+      throw const FormatException('Invalid arrival time zone');
+    }
+    String? eta;
+    if (timestamp != null && timestamp > 0) {
+      final utc = DateTime.fromMillisecondsSinceEpoch(
+        timestamp * 1000,
+        isUtc: true,
+      );
+      final clock = offset is int
+          ? utc.add(Duration(minutes: offset))
+          : utc.toLocal();
+      eta =
+          '${clock.hour.toString().padLeft(2, '0')}:${clock.minute.toString().padLeft(2, '0')}';
+    }
+    return ProjectionNavigation(
+      rerouting: _boolean(value, 'rerouting') ?? false,
+      instruction: _text(value, 'instruction'),
+      road: _text(value, 'road'),
+      destination: _text(value, 'destination'),
+      distanceMeters: _optionalInteger(value, 'distance_meters'),
+      eta: eta,
+    );
   }
 
   /// Optional Now Playing data cannot invalidate an authenticated video stream.
@@ -197,13 +234,34 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
         /* Optional phone state cannot retire a valid stream. */
       }
     }
+    var navigation = previous?.navigation;
+    if (data.containsKey('navigation')) {
+      try {
+        navigation = _navigation(data['navigation']);
+      } on FormatException {
+        // A malformed optional update cannot replace a valid route for this phone.
+      }
+    }
     final commands = _commands(data);
+    final shortcuts = Set<ProjectionInputButton>.unmodifiable({
+      if (data['map_zoom'] == true && data['recorded'] == true) ...{
+        ProjectionInputButton.zoomIn,
+        ProjectionInputButton.zoomOut,
+      },
+      if (commands.contains('navigationGuidance'))
+        ProjectionInputButton.navigationGuidance,
+    });
+    final playback = List<String>.unmodifiable(
+      commands.where((command) => command != 'navigationGuidance'),
+    );
     final candidate = ProjectionSessionMetadata(
       revision: previous?.revision ?? 0,
       updatedAtMs: received,
       media: media,
       phone: phone,
-      mediaCommands: commands,
+      mediaCommands: playback,
+      shortcuts: shortcuts,
+      navigation: navigation,
     );
     if (candidate == previous) return previous!;
     return ProjectionSessionMetadata(
@@ -211,7 +269,9 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
       updatedAtMs: received,
       media: media,
       phone: phone,
-      mediaCommands: commands,
+      mediaCommands: playback,
+      shortcuts: shortcuts,
+      navigation: navigation,
     );
   }
 
@@ -349,7 +409,7 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
       final sessionId = '$id';
       final transport = switch (data['transport']) {
         null || 'usb' => ProjectionTransport.usb,
-        'wireless' => ProjectionTransport.wifi,
+        'wireless' || 'host_wireless' => ProjectionTransport.wifi,
         _ => throw const FormatException('Unknown CarPlay transport'),
       };
       final device = ProjectionDevice(
@@ -582,6 +642,22 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
     ProjectionInputButton button, {
     required bool pressed,
   }) async {
+    if (button == ProjectionInputButton.zoomIn ||
+        button == ProjectionInputButton.zoomOut) {
+      _session(sessionId);
+      if (!pressed) return;
+      final session = _current.sessions
+          .where((s) => s.id == sessionId)
+          .firstOrNull;
+      if (session?.metadata?.shortcuts.contains(button) != true) {
+        throw StateError('CarPlay map zoom is unavailable.');
+      }
+      await _command(sessionId, {
+        'action': 'map_zoom',
+        'zoom_in': button == ProjectionInputButton.zoomIn,
+      });
+      return;
+    }
     if (button == ProjectionInputButton.voiceAssistant) {
       await _command(sessionId, {'action': 'siri', 'pressed': pressed});
       return;
@@ -592,6 +668,7 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
       ProjectionInputButton.previous => 'previous',
       ProjectionInputButton.play => 'play',
       ProjectionInputButton.pause => 'pause',
+      ProjectionInputButton.navigationGuidance => 'navigationGuidance',
       _ => null,
     };
     if (command != null) {
@@ -600,7 +677,10 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
       final session = _current.sessions
           .where((s) => s.id == sessionId)
           .firstOrNull;
-      if (session?.metadata?.mediaCommands.contains(command) != true) {
+      final supported = button == ProjectionInputButton.navigationGuidance
+          ? session?.metadata?.shortcuts.contains(button)
+          : session?.metadata?.mediaCommands.contains(command);
+      if (supported != true) {
         throw UnsupportedError('CarPlay playback control is unavailable.');
       }
       await _command(sessionId, {'action': 'media', 'command': command});

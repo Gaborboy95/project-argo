@@ -3,7 +3,7 @@
 CarPlay's separate diagnostic/protocol crate builds with
 `cargo build --locked --offline --release --manifest-path native/carplay/Cargo.toml`.
 The [CarPlay runbook](../../docs/carplay.md) defines tests, optional usbmuxd library,
-Link checks and managed release integration. Wired and wireless phone sessions are implemented; new media behavior still needs physical acceptance. Native ARPM/1 is separate from AA IPC8 and ARVW; see the
+Link checks and managed release integration. Wired and wireless phone sessions are implemented; new media behavior still needs physical acceptance. Native ARPM/1 is separate from AA IPC10 and ARVW; see the
 [encoded media contract](../../native/projection/argo-projection-view/README.md)
 for H.264/H.265 framing, color/range, limits and native tests. Rebuild the view in
 a fresh directory against matched IHS. No Engine/IHS dependency update is required.
@@ -15,16 +15,17 @@ defines pairing, AP/security and lifecycle behavior.
 
 ## Toolchains and dependencies
 
-The reference workspace uses Flutter 3.47.2 / Dart 3.13.2, Flutter revision
-`d3b14c876900e553bc736ca19295fc09e3853e8e` and Engine
-`a804b261645ef8c13eb3d5c44a5c2fb0340c5539`. Use its setup_env.sh and installed emb
+The reference workspace uses Flutter 3.50.1 / Dart 3.14.0, Flutter revision
+`ae9b586f34a8443573f82ef57c3bf914a908cbf7` and Engine
+`4d35714800b9266b6693a58e1225ecd7e9e45ed7`. Use its setup_env.sh and installed emb 0.8.0
 executable; do not substitute a random SDK for an AOT build. Argo's sibling Veloce
 integration requires the core/native packages from pubspec.yaml; the host namespace
-contract has been exercised with Veloce `d169d4cd6d10c1f38c534f425de83a75f1192ca9`.
+contract has been exercised with Veloce `06dd1016b6a54d5b948d67a97f5c0ea0e07149c2`.
 Keep dependency revisions and local patches with deployment build records.
 
-Cargo uses the checked-in lockfile. The crate declares Rust 1.88+ and edition 2024;
-the installed reference toolchain is Rust 1.98.1. Native development needs CMake 3.20+,
+Cargo uses the checked-in lockfile. The crate declares Rust 1.89+ and edition 2024;
+the installed reference toolchain is Rust 1.100.1. D-Bus uses zbus 6.5.0 with Tokio. The Android Auto identity reader uses rustls-pki-types. Both receiver lockfiles
+select kstring 2.0.2 for compatibility with Rust 1.89. Native development needs CMake 3.20+,
 Ninja, C++20, pkg-config, IHS headers/library, GBM/EGL/Vulkan and GStreamer development
 libraries. Hardware daemon builds select `linux-usb,linux-media`. Required runtime
 media plugins include H.264 decoding and PipeWire audio output.
@@ -39,64 +40,70 @@ and polkit. Inspect installed packages before provisioning; ordinary builds do n
 install software or restart services. [Rust toolchain installation](https://sh.rustup.rs)
 is separate from an Argo build.
 
-## IHS base and local patch
+<a id="ihs-base-and-local-patch"></a>
 
-The Mu IHS source is based on
-`50cbfb5b29266821091dd5a15edb6fe0a8547a91` with the local patches described below.
-`BUILD_COMPOSITOR=ON` is required. Headers, libihs_shared.so and homescreen must
-come from the same installed build.
+## Building IHS for development
 
-The Mu change reconstructs the Wayland-EGL release-eventfd correction associated
-with VM-local commit `35a5f852`. It is **not an upstream release and is not claimed
-byte-identical to that VM commit**. In HostSubmit's EGL texture path, the unconditional
-HandBackReleaseEventfd call is guarded as follows:
+Current Linux development uses the upstream [IHS v3.0.0 release](https://github.com/toyota-connected/ivi-homescreen/releases/tag/v3.0.0),
+commit `05fb91a0d0e09cd0fb099299dcf2202e1a4d21e4`, and Flutter 3.50.1's
+matched x86_64 Engine SDK. The Standard 3 reproducible-build definition under
+`tool/release/` still describes its historical toolchains and patches.
 
-```cpp
-BackendEglContext egl{};
-Backend* backend = BackendOf(user_data);
-if (backend != nullptr && backend->GetEglContext(&egl) &&
-    egl.gbm_device != nullptr) {
-  v->HandBackReleaseEventfd(frame->buffer_id, out_release_fence_fd);
-}
-```
-
-Wayland-EGL lacks the OnScanoutRelease callback that retires those per-buffer
-scanout eventfds. The guard preserves its existing GL release-fence handling and
-GBM/DRM behavior. The local diff's SHA-256 at the reference setup is
-`e90b3b077c3a133bcaeb685bf3f054eb1f14efeabc21e8916d4fac78c3f7d584`.
-Record any subsequent dependency patch changes in the release manifest. Do not reset
-or update this checkout as part of an Argo build. DRM/KMS GL-fallback retirement and
-long-running projection still need separate validation.
-
-The [display-ID patch](../release/patches/ihs-display-id.patch) aligns startup
-and runtime Wayland display advertisements with the existing window-metrics
-display ID `0`. The unpatched shell advertises display `1` while its implicit
-view and additional views refer to display `0`; accessing `FlutterView.display`
-then throws because that display is absent from Flutter's display map. Both
-metadata publication sites must use the same ID, including after output-scale
-changes. This preserves IHS's current one-display-per-engine model and does not
-change the platform-view ABI, Engine, shared library or headers.
-
-For an existing configured reference build, apply that patch only after inspecting
-the dependency's local changes. Rebuild the shell and install to a new prefix,
-retaining the old matched prefix for rollback:
+Use a dedicated checkout, build directory and prefix. Set `ENGINE_SDK` to the
+extracted release directory containing `include/flutter_embedder.h` and
+`lib/libflutter_engine.so`. The following recipe builds the Wayland EGL
+compositor used by Argo and its two native adapters on a Debian 13 build host.
+It does not start a display session.
 
 ```bash
-: "${IHS_SOURCE:?Set the existing patched IHS source directory}"
-: "${IHS_BUILD:?Set its existing configured build directory}"
-: "${IHS_NEW_PREFIX:?Set a new absolute installation prefix}"
-test ! -e "$IHS_NEW_PREFIX"
-git -C "$IHS_SOURCE" apply --check "$ARGO/tool/release/patches/ihs-display-id.patch"
-git -C "$IHS_SOURCE" apply "$ARGO/tool/release/patches/ihs-display-id.patch"
-cmake --build "$IHS_BUILD" --target ivi-homescreen --parallel 2
-cmake --install "$IHS_BUILD" --prefix "$IHS_NEW_PREFIX"
+set -euo pipefail
+: "${ARGO:?Set the Argo checkout}"
+: "${ENGINE_SDK:?Set the Flutter 3.50.1 x86_64 release engine SDK path}"
+IHS_SOURCE="$HOME/dev/ivi-homescreen-3"
+IHS_BUILD="$HOME/dev/ivi-build-3/sampler"
+export IHS_PREFIX="$IHS_BUILD/usr/local"
+
+git clone --branch v3.0.0 --recurse-submodules \
+  https://github.com/toyota-connected/ivi-homescreen.git "$IHS_SOURCE"
+test "$(git -C "$IHS_SOURCE" rev-parse HEAD)" = 05fb91a0d0e09cd0fb099299dcf2202e1a4d21e4
+echo "e0a9fa7b06957842c18e874ff9da293d6a6f181bf8c8b9c8a7608b12ca4e4596  $ENGINE_SDK/include/flutter_embedder.h" | sha256sum --check
+echo "e6f08bfd68e731f7da2494aa825a961fc1cab006c635f79069299d77c9f86807  $ENGINE_SDK/lib/libflutter_engine.so" | sha256sum --check
+git -C "$IHS_SOURCE" apply "$ARGO/tool/projection/patches/ihs-3.0.0-gl-sampler.patch"
+cp "$ENGINE_SDK/include/flutter_embedder.h" \
+  "$IHS_SOURCE/third_party/flutter/shell/platform/embedder/embedder.h"
+cmake -S "$IHS_SOURCE" -B "$IHS_BUILD/build" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$IHS_PREFIX" \
+  -DBUILD_COMPOSITOR=ON -DBUILD_HUD=OFF \
+  -DBUILD_BACKEND_WAYLAND_EGL=ON -DBUILD_BACKEND_WAYLAND_VULKAN=OFF \
+  -DENABLE_XDG_CLIENT=ON -DENABLE_AGL_SHELL_CLIENT=OFF \
+  -DENABLE_IVI_SHELL_CLIENT=OFF -DENABLE_SIMPLE_SHELL_CLIENT=OFF
+cmake --build "$IHS_BUILD/build" --parallel 4
+cmake --install "$IHS_BUILD/build"
+for component in projection camera; do
+  cmake -S "$ARGO/native/$component/argo-$component-view" -B "$IHS_BUILD/$component" \
+    -G Ninja -DCMAKE_BUILD_TYPE=Release
+  cmake --build "$IHS_BUILD/$component" --parallel 4
+  ctest --test-dir "$IHS_BUILD/$component" --output-on-failure
+done
 ```
 
-Do not reapply an already present patch. Compare the old/new shared library and
-installed headers before reusing native plugins, and record the new shell hash,
-patch revision and selected prefix with release validation. Starting or selecting
-that prefix is a separate managed deployment operation; an incremental build alone
-does not validate visible rendering or input.
+The v3.0.0 backport clears a stale sampler on texture unit 0 before drawing a view. Its GLES3 tests verify the output pixels on single and batched draws. [Upstream IHS fix](https://github.com/toyota-connected/ivi-homescreen/commit/52ac349bc318efb2fa23b4ffa57ec4d763e7f404)
+
+The installed `platform_view.h` has SHA-256
+`774d34ef4604aabab08d4b4d7d008fef9930a8134d00297f519b15ebec7de6a8`
+and the shared-library ABI is 1.23. Keep the new shell, shared library and
+rebuilt adapters together. The upstream Wayland EGL backend retires sampled
+buffers through presentation feedback and `OnScanoutRelease`
+([upstream change](https://github.com/toyota-connected/ivi-homescreen/commit/c1236bf4)).
+Startup, runtime display updates and window metrics share `kPrimaryDisplayId`
+([upstream change](https://github.com/toyota-connected/ivi-homescreen/commit/c666fcf2)).
+The old eventfd and display-ID patches only apply to the older IHS checkout.
+
+The projection adapter prefers linear DMA-BUF imports. Its SOFTWARE_SHM fallback
+uses the host's view-sized slots, copies with DMA-BUF CPU write synchronization
+and waits for slot release before reuse. The `projection_shm_buffers` test uses
+memory-backed stand-ins for both buffers and release fences. Actual GPU and
+compositor presentation still require a graphical-session test.
 
 ## Daemon build and safe staging
 
@@ -115,20 +122,21 @@ Offline builds require cached locked dependencies. Resolve missing dependencies
 explicitly without updating the lockfile; do not silently upgrade the toolchain.
 Tests use OpenSSL for isolated memory-TLS fixtures, not production identity provisioning.
 
-Choose an existing compatible IPC v8 bundle and a **new, nonexistent** destination.
+Choose an existing compatible IPC v10 bundle and a **new, nonexistent** destination.
 ARGO_BASE_BUNDLE and ARGO_RELEASE below are shell recipe variables, not application
 configuration options.
 The working source bundle may remain running because its files are only read:
 
 ```bash
 set -euo pipefail
-: "${ARGO_BASE_BUNDLE:?Set an existing compatible IPC v8 release directory}"
+: "${ARGO_BASE_BUNDLE:?Set an existing compatible IPC v10 release directory}"
 : "${ARGO_RELEASE:?Set a new absolute release directory}"
 test -d "$ARGO_BASE_BUNDLE"
 test ! -e "$ARGO_RELEASE"
 cp -a "$ARGO_BASE_BUNDLE" "$ARGO_RELEASE"
 install -m 755 "$ARGO/native/projection/target/release/argo-projectiond" "$ARGO_RELEASE/bin/argo-projectiond"
 install -m 755 "$ARGO/tool/connectivity/run-release.sh" "$ARGO_RELEASE/run-release.sh"
+install -m 644 "$ARGO/tool/deployment/ihs-prefix.sh" "$ARGO_RELEASE/ihs-prefix.sh"
 export ARGO_WIRELESS_BUNDLE="$ARGO_RELEASE"
 ```
 
@@ -140,8 +148,8 @@ Keep the previous bundle as rollback. Stop the previous processes before selecti
 the new bundle through the [shared launch workflow](../../docs/setup.md#graphical-session-deployment).
 No Engine, IHS, Flutter application or native-view rebuild is needed for this path.
 
-For application changes within IPC8, build a new application with `emb` and copy only
-unchanged compatible IPC8 native assets from the preserved bundle. For migration from IPC6 use the native-view build recipe below. Do not copy the old
+For application changes within IPC10, build a new application with `emb` and copy only
+unchanged compatible IPC10 native assets from the preserved bundle. For migration from IPC6 use the native-view build recipe below. Do not copy the old
 `libapp.so` or Flutter assets over the new build:
 
 ```bash
@@ -157,48 +165,60 @@ done
 install -d "$ARGO_RELEASE/bin"
 install -m 755 "$ARGO/native/projection/target/release/argo-projectiond" "$ARGO_RELEASE/bin/argo-projectiond"
 install -m 755 "$ARGO/tool/connectivity/run-release.sh" "$ARGO_RELEASE/run-release.sh"
+install -m 644 "$ARGO/tool/deployment/ihs-prefix.sh" "$ARGO_RELEASE/ihs-prefix.sh"
 ```
 
 Use the installed `emb` path from the next section. Verify the unchanged Engine,
-IHS/native-view and Lua/SQLite asset hashes against the source manifest. IPC8 requires a rebuilt native view with the ARVW creation contract: do not reuse
+IHS/native-view and Lua/SQLite asset hashes against the source manifest. IPC7 through IPC10 require a native view with the ARVW creation contract: do not reuse
 an IPC6 native-view library. Engine, IHS and Lua/SQLite may be reused when their
 recorded requirements match. The native video socket framing itself is unchanged.
 
 ## Build the native view and Argo bundle
 
-Use this path only when application or view sources change. Select a new output
-ARGO_RELEASE directory and matched installed IHS_PREFIX; do not replace a loaded library.
+This builds the normal x86_64 Linux application with basic camera, wired and
+wireless projection. Start with the matched IHS and adapters from the
+[IHS 3 build](#building-ihs-for-development) and a new bundle directory.
+Use the workspace's emb 0.8.0 executable and the SDK selected by its setup script.
 
 ```bash
 set -euo pipefail
-: "${ARGO:?Set checkout path}"
-: "${FLUTTER_WORKSPACE:?Set installed workspace path}"
-: "${IHS_PREFIX:?Set matching installed IHS prefix}"
-: "${ARGO_RELEASE:?Set a new release directory}"
+: "${ARGO:?Set the Argo checkout path}"
+: "${FLUTTER_WORKSPACE:?Set the matched Flutter workspace}"
+: "${IHS_PREFIX:?Set the installed IHS 3 prefix}"
+: "${IHS_BUILD:?Set the IHS build directory containing projection/ and camera/}"
+: "${ARGO_RELEASE:?Set a new absolute bundle directory}"
 test ! -e "$ARGO_RELEASE"
 source "$FLUTTER_WORKSPACE/setup_env.sh"
-export PATH="$HOME/.local/state/Dart/install/bin:$PATH"
-test -f "$IHS_PREFIX/include/ihs/platform_view.h"
-test -f "$IHS_PREFIX/lib/libihs_shared.so"
+export PATH="$FLUTTER_WORKSPACE/.local/state/Dart/install/bin:$HOME/.cargo/bin:$PATH"
 unset PKG_CONFIG_SYSROOT_DIR PKG_CONFIG_LIBDIR
-cmake -S "$ARGO/native/projection/argo-projection-view" \
-  -B "$ARGO/build/native-projection" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DIHS_INCLUDE_DIR="$IHS_PREFIX/include" \
-  -DIHS_SHARED_LIBRARY="$IHS_PREFIX/lib/libihs_shared.so"
-cmake --build "$ARGO/build/native-projection"
+cd "$ARGO"
+flutter pub get --enforce-lockfile
+flutter build linux --release --no-pub
 emb bundle --app-path "$ARGO" --workspace "$FLUTTER_WORKSPACE" \
   --arch x86_64 --mode release --build --output "$ARGO_RELEASE"
-install -m 755 "$ARGO/build/native-projection/libargo_projection_view.so" "$ARGO_RELEASE/lib/libargo_projection_view.so"
+for library in libsqlite3.so libveloce_lua_native.so; do
+  install -m 755 "build/linux/x64/release/bundle/lib/$library" "$ARGO_RELEASE/lib/$library"
+done
+export CARGO_TARGET_DIR="$ARGO/build/native-rust-1.100.1"
+for component in camera carplay projection; do
+  cargo build --release --locked --all-features --manifest-path "native/$component/Cargo.toml"
+done
 install -d "$ARGO_RELEASE/bin"
-install -m 755 "$ARGO/native/projection/target/release/argo-projectiond" "$ARGO_RELEASE/bin/argo-projectiond"
+for executable in argo-camerad argo-projectiond argo-carplayd argo-carplayctl; do
+  install -m 755 "$CARGO_TARGET_DIR/release/$executable" "$ARGO_RELEASE/bin/"
+done
+for component in projection camera; do
+  install -m 755 "$IHS_BUILD/$component/libargo_${component}_view.so" "$ARGO_RELEASE/lib/"
+done
 install -m 755 "$ARGO/tool/connectivity/run-release.sh" "$ARGO_RELEASE/run-release.sh"
+install -m 644 "$ARGO/tool/deployment/ihs-prefix.sh" "$ARGO_RELEASE/ihs-prefix.sh"
+python3 tool/deployment/record-build.py bundle "$ARGO_RELEASE" \
+  --ihs-prefix "$IHS_PREFIX" --projection-media-contract 1 --carplay-wired
 ```
 
-Build the daemon first using the preceding section. emb must already be installed;
-its location above is the reference Dart executable path. Do not use a global
-pkg-config sysroot for system GStreamer. Record source/dependency hashes and verify
-libapp.so, libflutter_engine.so, libargo_projection_view.so, libveloce_lua_native.so
-and libsqlite3.so in the bundle. No Engine or IHS rebuild is part of this recipe.
+Use the [deployment selector](../../docs/setup.md#graphical-session-deployment)
+to validate and stage the recorded bundle. Keep each release's Flutter AOT
+image and engine together.
 
 ## Identity and USB permissions
 
@@ -319,7 +339,7 @@ media or AA identity is exposed to Lua.
 
 - [IHS platform-view API](https://github.com/toyota-connected/ivi-homescreen/blob/main/shared/include/ihs/platform_view.h).
 - [Vulkan DRM device properties](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceDrmPropertiesEXT.html).
-- [rustls 0.23.22](https://docs.rs/rustls/0.23.22/rustls/).
+- [rustls 0.23.46](https://docs.rs/rustls/0.23.46/rustls/).
 - [LIVI](https://github.com/f-io/LIVI); pinned wireless references are in the [wireless guide](../../docs/wireless.md#protocol-references).
 - [AA media channels](https://github.com/mrmees/open-android-auto/blob/main/docs/channels/media.md),
   [battery](https://github.com/mrmees/open-android-auto/blob/main/oaa/control/BatteryStatusMessage.proto),
@@ -331,7 +351,7 @@ media or AA identity is exposed to Lua.
 
 ## Negotiated View Area native contract
 
-IPC7 introduced eight u16 configuration values, retained by IPC8: View Area then Safe Area, each in
+IPC7 introduced eight u16 configuration values, retained through IPC10: View Area then Safe Area, each in
 left/top/right/bottom order. The native platform view receives a 20-byte big-endian
 creation payload: `ARVW`, u32 version 1, then six u16 values for encoded width,
 height, left, top, right and bottom crop. The matched bundle manifest records
@@ -353,19 +373,45 @@ UiConfig: margins 1, content insets 2, stable content insets 3. Insets use
 **top, bottom, left, right** fields 1–4. Argo implements the wire contract
 independently; no LIVI code or credentials are included.
 
-## IPC8 media metadata tail
+## IPC10 media metadata and navigation
 
-IPC8 preserves the ARVW and native media contracts and extends metadata kind 11.
-After the existing optional artwork cache reference, it carries an optional
-playlist string; shuffle, repeat and repeat-one tri-state bytes (0 unknown,
-1 false, 2 true); a rating-presence byte and optional raw signed i32 bits in a
-u32; then a command bitmask (previous 1, play 2, pause 4, next 8, play-pause 16).
-Text and payload bounds remain unchanged. Rating is not interpreted as a scale.
-Input-channel binding can publish commands before track metadata. Application and
-daemon reject older framing versions; use a matched immutable release.
+Application and daemon both use IPC10. IPC9 clients reject the new command-mask bits. ARVW v1 and the native media socket retain
+their existing framing. Metadata kind 11 carries the session snapshot. After the
+optional artwork cache reference come the optional playlist string, shuffle,
+repeat and repeat-one bytes (0 unknown, 1 false, 2 true), then a presence byte
+for the optional rating (signed i32 bit pattern in a u32).
 
-Button kind 24 retains session string, button index and pressed byte. Play/pause
-is index 7; next/previous 8/9; explicit play/pause are appended as 13/14. Public
-Multiplex IDs are unwrapped before sending to the native writer. Media keys do
-not request video visibility/focus; the provider lease and live session still own
-which source may receive a control. The player updates only from reported state.
+The next field is a big-endian **u16** command mask. The input channel can
+publish this mask before the first track update.
+
+| Bit | Action | Button index in kind 24 |
+|---:|---|---:|
+| 0 | Previous | 9 |
+| 1 | Play | 13 |
+| 2 | Pause | 14 |
+| 3 | Next | 8 |
+| 4 | Play/pause | 7 |
+| 5 | Open navigation | 15 |
+| 6 | Open phone media | 16 |
+| 7 | Rewind | 18 |
+| 8 | Fast forward | 19 |
+| 9 | Zoom in (Android key 168) | 20 |
+| 10 | Zoom out (Android key 169) | 21 |
+
+The remaining byte identifies navigation state. Values 0 (inactive) and 2
+(rerouting) end the payload. Value 1 (active) carries four optional strings
+in order, instruction, road, destination and ETA, followed by optional distance
+to the next maneuver in meters (u32). Each optional field starts with a 0/1
+presence byte. Android Auto channel 11 advertises text navigation. After its
+open acknowledgement, Argo sends an empty cluster-start signal (0x8001).
+Phone status (0x8003) selects the active, inactive or rerouting state.
+Graceful shutdown sends cluster-stop (0x8002). Closing the channel or ending the
+session clears route text. The
+[cluster lifecycle trace](https://github.com/mrmees/open-android-auto/blob/61eab61c5f9968154ff1a80faa8c0a427b208479/docs/channels/nav.md#instrument-cluster-1)
+records signal directions. Legacy turns and modern state/position fields follow
+[the LIVI 10.5.0 navigation schema](https://github.com/f-io/LIVI/blob/748ec9420b719e5949b0d36a78d3f812738612e5/native/crates/livi-aa-proto/proto/navigation.proto).
+
+Button kind 24 carries the session string, button index and pressed byte.
+Media keys use the selected provider. Phone app shortcuts require the active,
+visible projection input owner on Home. CarPlay uses its own control channel
+and HID guidance command, documented in [CarPlay](../../docs/carplay.md#display-appearance-and-guidance-button).

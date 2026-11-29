@@ -2,6 +2,8 @@
 //! replacement semantics are recorded in tool/projection/README.md.
 use crate::ipc::{DecodeError, Message, PayloadWriter};
 
+pub mod navigation;
+
 pub const CHANNEL: u8 = 10;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Metadata {
@@ -20,13 +22,14 @@ pub struct Metadata {
     pub repeat_one: Option<bool>,
     /// Raw signed AA rating. The protocol does not specify a star scale.
     pub rating: Option<i32>,
-    /// Previous, Play, Pause, Next and Toggle (bits 0 through 4).
-    pub media_commands: u8,
+    /// Negotiated AA input keys in IPC capability-mask order.
+    pub media_commands: u16,
     pub device_name: Option<String>,
     pub manufacturer: Option<String>,
     pub model: Option<String>,
     pub battery: Option<u8>,
     pub critical: Option<bool>,
+    pub navigation: navigation::Navigation,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -61,7 +64,8 @@ pub enum Update {
         level: Option<u8>,
         critical: Option<bool>,
     },
-    MediaCommands(u8),
+    MediaCommands(u16),
+    Navigation(navigation::Event),
 }
 impl Snapshot {
     pub fn apply(&mut self, update: Update) -> bool {
@@ -164,6 +168,7 @@ impl Snapshot {
                 }
             }
             Update::MediaCommands(commands) => d.media_commands = commands,
+            Update::Navigation(event) => d.navigation.apply(event),
         }
         if self.data == before {
             return false;
@@ -227,7 +232,8 @@ impl Snapshot {
         if let Some(rating) = d.rating {
             w.u32(rating as u32);
         }
-        w.u8(d.media_commands);
+        w.u16(d.media_commands);
+        d.navigation.write(&mut w)?;
         Ok(Message {
             kind: 11,
             payload: w.finish(),
@@ -262,7 +268,9 @@ fn varint(input: &mut &[u8]) -> Result<u64, String> {
     }
     Err("integer overflow".into())
 }
-fn fields(mut input: &[u8]) -> Result<std::collections::BTreeMap<u32, Value<'_>>, String> {
+type Fields<'a> = std::collections::BTreeMap<u32, Value<'a>>;
+
+fn fields<'a>(mut input: &'a [u8], first_repeated: &[u32]) -> Result<Fields<'a>, String> {
     if input.len() > 4 * 1024 * 1024 {
         return Err("metadata size limit".into());
     }
@@ -296,32 +304,44 @@ fn fields(mut input: &[u8]) -> Result<std::collections::BTreeMap<u32, Value<'_>>
             _ => return Err("unsupported wire type".into()),
         };
         // Borrow first; only the supported, bounded artwork field is copied below.
-        result.insert((tag >> 3) as u32, value);
+        let key = (tag >> 3) as u32;
+        if first_repeated.contains(&key) {
+            result.entry(key).or_insert(value);
+        } else {
+            result.insert(key, value);
+        }
     }
     Ok(result)
 }
-pub fn parse(channel: u8, id: u16, body: &[u8]) -> Result<Update, String> {
-    let f = fields(body)?;
-    let text = |key| -> Result<Option<String>, String> {
-        match f.get(&key) {
-            None => Ok(None),
-            Some(Value::Bytes(b)) if b.len() <= 1024 => {
-                let s = std::str::from_utf8(b).map_err(|_| "invalid UTF-8")?;
-                if s.contains('\0') {
-                    return Err("NUL in text".into());
-                }
-                Ok((!s.trim().is_empty()).then(|| s.trim().to_owned()))
+fn text_field(f: &Fields<'_>, key: u32) -> Result<Option<String>, String> {
+    match f.get(&key) {
+        None => Ok(None),
+        Some(Value::Bytes(b)) if b.len() <= 1024 => {
+            let s = std::str::from_utf8(b).map_err(|_| "invalid UTF-8")?;
+            if s.contains('\0') {
+                return Err("NUL in text".into());
             }
-            _ => Err("invalid or oversized text".into()),
+            Ok((!s.trim().is_empty()).then(|| s.trim().to_owned()))
         }
-    };
-    let number = |key| -> Result<Option<u64>, String> {
-        match f.get(&key) {
-            None => Ok(None),
-            Some(Value::Number(n)) => Ok(Some(*n)),
-            _ => Err("invalid number".into()),
-        }
-    };
+        _ => Err("invalid or oversized text".into()),
+    }
+}
+
+fn number_field(f: &Fields<'_>, key: u32) -> Result<Option<u64>, String> {
+    match f.get(&key) {
+        None => Ok(None),
+        Some(Value::Number(n)) => Ok(Some(*n)),
+        _ => Err("invalid number".into()),
+    }
+}
+
+pub fn parse(channel: u8, id: u16, body: &[u8]) -> Result<Update, String> {
+    if channel == navigation::CHANNEL {
+        return navigation::parse(id, body).map(Update::Navigation);
+    }
+    let f = fields(body, &[])?;
+    let text = |key| text_field(&f, key);
+    let number = |key| number_field(&f, key);
     let boolean = |key| -> Result<Option<bool>, String> {
         match number(key)? {
             None => Ok(None),
@@ -438,7 +458,8 @@ mod tests {
             tail.u8(flag);
         }
         tail.u32(u32::MAX);
-        tail.u8(31);
+        tail.u16(31);
+        tail.u8(0); // no navigation route
         assert!(
             snapshot
                 .message("s", "d")
@@ -666,7 +687,7 @@ mod tests {
             .collect::<String>();
         assert_eq!(
             actual,
-            include_str!("../../../../test/fixtures/projection/ipc_v8_metadata.hex").trim()
+            include_str!("../../../../test/fixtures/projection/ipc_v10_metadata.hex").trim()
         );
         let initial =
             crate::daemon_state::snapshot_messages(&Default::default(), &current).unwrap();

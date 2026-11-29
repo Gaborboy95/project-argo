@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Shared native-page background. Projection paints its own opaque black.
 class ArgoBackground extends StatelessWidget {

@@ -5,6 +5,7 @@ use crate::{
     identity::AndroidAutoIdentity,
     native_playback::VideoFeed,
 };
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::{
     io::{Cursor, Read, Write},
     path::PathBuf,
@@ -61,12 +62,10 @@ impl IdentityFixture {
     fn server(&self) -> rustls::ServerConnection {
         let cert = std::fs::read(&self.identity.certificate).unwrap();
         let key = std::fs::read(&self.identity.private_key).unwrap();
-        let certs = rustls_pemfile::certs(&mut cert.as_slice())
+        let certs = CertificateDer::pem_slice_iter(&cert)
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        let key = rustls_pemfile::private_key(&mut key.as_slice())
-            .unwrap()
-            .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(&key).unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(certs[0].clone()).unwrap();
         let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(

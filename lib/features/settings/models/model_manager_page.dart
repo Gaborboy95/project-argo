@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../core/camera/parking_model_service.dart';
 import '../../../core/camera/camera_service.dart';
@@ -248,67 +248,68 @@ class _ModelManagerPageState extends State<ModelManagerPage> {
                                 : 'Select',
                           ),
                         ),
-                        TextButton(
-                          onPressed: _pending || model['selected'] == true
-                              ? null
-                              : () async {
-                                  if (await confirmArgoAction(
-                                        context,
-                                        title: 'Remove model?',
-                                        explanation: 'The installed model will be removed. Camera profiles and recordings are preserved.',
-                                        action: 'Remove',
-                                      ) &&
-                                      mounted) {
-                                    await _request(
-                                      'remove',
-                                      id: model['id'] as String,
-                                    );
-                                  }
-                                },
-                          child: const Text('Remove'),
-                        ),
-                        TextButton(
-                          onPressed: _pending
-                              ? null
-                              : () async {
-                                  if (widget.canBenchmark?.call() != true) {
-                                    setState(
-                                      () => _error = 'Close camera preview before benchmarking. Reverse presentation must remain available.',
-                                    );
-                                    return;
-                                  }
-                                  if (!await confirmArgoAction(
-                                        context,
-                                        title:
-                                            'Run only while parked/stationary',
-                                        explanation: 'Argo has not verified that the vehicle is parked. Confirm that it is safe to run a model benchmark.',
-                                        action: 'Run benchmark',
-                                      ) ||
-                                      !mounted) {
-                                    return;
-                                  }
-                                  if (widget.canBenchmark?.call() != true) {
-                                    return;
-                                  }
-                                  final status = await widget.service.control
-                                      .command('perception', {
-                                        'action': 'status',
-                                      }, true);
-                                  if (status['state'] == 'running') {
-                                    if (mounted) {
-                                      setState(
-                                        () => _error = 'Stop parking perception before benchmarking',
+                        if (model['local_bundle'] != true)
+                          TextButton(
+                            onPressed: _pending || model['selected'] == true
+                                ? null
+                                : () async {
+                                    if (await confirmArgoAction(
+                                          context,
+                                          title: 'Remove model?',
+                                          explanation: 'The installed model will be removed. Camera profiles and recordings are preserved.',
+                                          action: 'Remove',
+                                        ) &&
+                                        mounted) {
+                                      await _request(
+                                        'remove',
+                                        id: model['id'] as String,
                                       );
                                     }
-                                    return;
-                                  }
-                                  await _request(
-                                    'benchmark',
-                                    id: model['id'] as String,
-                                  );
-                                },
-                          child: const Text('Benchmark (parked only)'),
-                        ),
+                                  },
+                            child: const Text('Remove'),
+                          ),
+                        if (model['local_bundle'] != true)
+                          TextButton(
+                            onPressed: _pending
+                                ? null
+                                : () async {
+                                    if (widget.canBenchmark?.call() != true) {
+                                      setState(
+                                        () => _error = 'Close camera preview before benchmarking. Reverse presentation must remain available.',
+                                      );
+                                      return;
+                                    }
+                                    if (!await confirmArgoAction(
+                                          context,
+                                          title: 'Run only while parked/stationary',
+                                          explanation: 'Argo has not verified that the vehicle is parked. Confirm that it is safe to run a model benchmark.',
+                                          action: 'Run benchmark',
+                                        ) ||
+                                        !mounted) {
+                                      return;
+                                    }
+                                    if (widget.canBenchmark?.call() != true) {
+                                      return;
+                                    }
+                                    final status = await widget.service.control
+                                        .command('perception', {
+                                          'action': 'status',
+                                        }, true);
+                                    if (status['state'] == 'running') {
+                                      if (mounted) {
+                                        setState(
+                                          () => _error = 'Stop parking perception before benchmarking',
+                                        );
+                                      }
+                                      return;
+                                    }
+                                    await _request(
+                                      'benchmark',
+                                      id: model['id'] as String,
+                                    );
+                                  },
+                            child: const Text('Benchmark (parked only)'),
+                          ),
                       ],
                       TextButton(
                         onPressed: () => showDialog<void>(

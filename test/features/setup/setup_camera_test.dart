@@ -4,7 +4,7 @@ import 'package:argo/core/camera/basic_camera_control.dart';
 import 'package:argo/core/camera/camera_presentation_policy.dart';
 import 'package:argo/core/camera/camera_service.dart';
 import 'package:argo/features/setup/setup_camera.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../camera/camera_navigation_test.dart' show CameraFixture;

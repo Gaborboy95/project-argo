@@ -15,7 +15,7 @@ import 'package:argo/core/settings/settings_service.dart';
 import 'package:argo/core/settings/settings_store.dart';
 import 'package:argo/features/settings/settings_page.dart';
 import 'package:argo/features/settings/device_hub_card.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Audio extends Fake implements AudioService {

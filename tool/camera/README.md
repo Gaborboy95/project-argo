@@ -27,7 +27,7 @@ IDs, parking guidelines, audio capture or simulated production pictures.
 ## Requirements and build
 
 Use the existing matched Flutter/Engine/IHS toolchain documented in the
-[projection build reference](../projection/README.md#ihs-base-and-local-patch).
+[projection build reference](../projection/README.md#building-ihs-for-development).
 Do not rebuild or patch IHS or the projection view for camera support.
 The native camera view requires an IHS linear XRGB8888 DMA-BUF/GBM grant;
 software-only Flutter runners cannot show it.
@@ -141,7 +141,7 @@ A camera-capable bundle includes both `bin/argo-camerad` and
 `lib/libargo_camera_view.so`, recorded as `camera_contract=1`. The ordinary bundle
 hash manifest covers both. `argoctl` accepts older releases with neither asset,
 but rejects partial pairs or mismatched contracts. Camera absence does not fail
-application startup. Projection remains IPC8; camera control/creation/ring are v1.
+application startup. The matching projection release uses IPC10. The basic camera control, creation and ring protocols are v1.
 
 After building the changed Flutter application into a fresh bundle using the
 [normal build workflow](../../docs/setup.md#shutdown-updates-and-rollback), add these camera assets

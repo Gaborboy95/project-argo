@@ -1,11 +1,15 @@
 //! Native CarPlay work informed by f-io / Lasse Heitgres and LIVI at
 //! a23dc0c5fcdb6d069c679eddfd73298e58f44783. See CREDITS.md and
-//! docs/carplay-livi-review.md. Protocol interoperability, not an MFi emulator.
+//! docs/carplay-livi-review.md. Protocol interoperability using the configured accessory identity.
 pub mod artwork;
 pub mod diagnostic;
 pub mod discovery;
 pub mod dongle_iap;
+#[cfg(feature = "linux-usbmuxd")]
+pub mod file_identity;
 pub mod hci;
+#[cfg(all(feature = "airplay", feature = "linux-usb"))]
+pub mod host_wireless;
 pub mod link;
 #[cfg(feature = "airplay")]
 pub mod mdns_advertisement;

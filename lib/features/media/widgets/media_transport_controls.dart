@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../core/media/media_state.dart';
 
@@ -32,11 +32,12 @@ class MediaTransportControls extends StatelessWidget {
     this.busy = false,
     this.extent = 64,
     this.filledPrimary = false,
+    this.showSeek = false,
   });
 
   final MediaSourceState? source;
   final ValueChanged<String> onCommand;
-  final bool busy, filledPrimary;
+  final bool busy, filledPrimary, showSeek;
   final double extent;
 
   @override
@@ -57,30 +58,38 @@ class MediaTransportControls extends StatelessWidget {
         : playing
         ? Icons.pause_rounded
         : Icons.play_arrow_rounded;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final entry in [
-          ('previous', Icons.skip_previous_rounded),
-          (primary, primaryIcon),
-          ('next', Icons.skip_next_rounded),
-        ])
-          SizedBox(
-            width: extent,
-            height: extent,
-            child:
-                entry.$1 != null && source?.commands.contains(entry.$1) == true
-                ? _button(entry.$1!, entry.$2, entry.$1 == primary)
-                : null,
-          ),
-      ],
-    );
+    final commands = source?.commands ?? const <String>[];
+    final seek = showSeek && source?.kind == MediaSourceKind.androidAuto;
+    final controls = [
+      for (final entry in [
+        ('previous', Icons.skip_previous_rounded),
+        if (seek && commands.contains('rewind'))
+          ('rewind', Icons.fast_rewind_rounded),
+        (primary, primaryIcon),
+        if (seek && commands.contains('fastForward'))
+          ('fastForward', Icons.fast_forward_rounded),
+        ('next', Icons.skip_next_rounded),
+      ])
+        SizedBox(
+          width: extent,
+          height: extent,
+          child: entry.$1 != null && commands.contains(entry.$1)
+              ? _button(entry.$1!, entry.$2, entry.$1 == primary)
+              : null,
+        ),
+    ];
+    return showSeek
+        ? Wrap(alignment: WrapAlignment.center, children: controls)
+        : Row(mainAxisSize: MainAxisSize.min, children: controls);
   }
 
   Widget _button(String command, IconData? icon, bool primary) {
-    final tooltip = command == 'toggle' || command == 'playPause'
-        ? 'Play/pause'
-        : command;
+    final tooltip = switch (command) {
+      'toggle' || 'playPause' => 'Play/pause',
+      'fastForward' => 'Fast forward',
+      'rewind' => 'Rewind',
+      _ => command,
+    };
     final child = icon == null
         ? SizedBox(
             width: extent * .64,

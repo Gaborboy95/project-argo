@@ -195,6 +195,38 @@ struct RunningPeer {
     mfi: tokio::task::JoinHandle<()>,
 }
 
+async fn request_certificate(phone: &mut Phone) -> Vec<u8> {
+    phone
+        .send(csm::Message::empty(csm::START_IDENTIFICATION))
+        .await;
+    let identity = phone.receive().await;
+    assert_eq!(identity.id, csm::IDENTIFICATION);
+    assert!(identity.one(16).is_err());
+    assert!(identity.one(17).is_ok());
+    assert!(identity.one(24).is_ok());
+    phone
+        .send(csm::Message::empty(csm::IDENTIFICATION_ACCEPTED))
+        .await;
+    phone
+        .send(csm::Message::empty(csm::REQUEST_CERTIFICATE))
+        .await;
+    let cert = phone.receive().await;
+    assert_eq!(cert.id, csm::CERTIFICATE);
+    cert.one(0).unwrap().to_vec()
+}
+
+async fn request_signature(phone: &mut Phone, challenge: [u8; 32]) -> Vec<u8> {
+    phone
+        .send(csm::Message {
+            id: csm::REQUEST_SIGNATURE,
+            parameters: vec![csm::Parameter::new(0, challenge)],
+        })
+        .await;
+    let signature = phone.receive().await;
+    assert_eq!(signature.id, csm::SIGNATURE);
+    signature.one(0).unwrap().to_vec()
+}
+
 async fn awaiting_authentication_result(window: u8, version: u8) -> RunningPeer {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let link = LinkClient::new(LinkConfig {
@@ -232,32 +264,8 @@ async fn awaiting_authentication_result(window: u8, version: u8) -> RunningPeer 
         .await
     });
     let mut phone = Phone::synchronize(phone, window, version).await;
-    phone
-        .send(csm::Message::empty(csm::START_IDENTIFICATION))
-        .await;
-    let identity = phone.receive().await;
-    assert_eq!(identity.id, csm::IDENTIFICATION);
-    assert!(identity.one(16).is_err());
-    assert!(identity.one(17).is_ok());
-    assert!(identity.one(24).is_ok());
-    phone
-        .send(csm::Message::empty(csm::IDENTIFICATION_ACCEPTED))
-        .await;
-    phone
-        .send(csm::Message::empty(csm::REQUEST_CERTIFICATE))
-        .await;
-    let cert = phone.receive().await;
-    assert_eq!(cert.id, csm::CERTIFICATE);
-    assert_eq!(cert.one(0).unwrap(), vec![0x30; 2048]);
-    phone
-        .send(csm::Message {
-            id: csm::REQUEST_SIGNATURE,
-            parameters: vec![csm::Parameter::new(0, [6; 32])],
-        })
-        .await;
-    let signature = phone.receive().await;
-    assert_eq!(signature.id, csm::SIGNATURE);
-    assert_eq!(signature.one(0).unwrap(), [9, 9]);
+    assert_eq!(request_certificate(&mut phone).await, vec![0x30; 2048]);
+    assert_eq!(request_signature(&mut phone, [6; 32]).await, [9, 9]);
     RunningPeer {
         phone,
         cancel,
@@ -543,4 +551,98 @@ async fn silent_bluetooth_phone_expires_and_drops_the_owned_transport() {
     let mut bytes = Vec::new();
     phone.read_to_end(&mut bytes).await.unwrap();
     assert!(bytes.starts_with(&iap2::DETECT));
+}
+
+#[cfg(feature = "linux-usbmuxd")]
+#[path = "support/file_identity.rs"]
+mod file_fixture;
+
+#[cfg(feature = "linux-usbmuxd")]
+#[tokio::test]
+async fn file_backed_wireless_peer_verifies_challenge_before_receiving_hotspot_and_ipv6_endpoint() {
+    use argo_carplay::file_identity::FileIdentity;
+    use openssl::{bn::BigNum, ecdsa::EcdsaSig, nid::Nid, pkcs7::Pkcs7};
+    let fixture = file_fixture::Fixture::new();
+    let key = file_fixture::ec(Nid::X9_62_PRIME256V1);
+    let certificate = fixture.configure(&key, false);
+    let unused_link = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let link = LinkClient::new(LinkConfig {
+        discovery: Discovery::Address(Ipv4Addr::LOCALHOST),
+        mfi_port: unused_link.local_addr().unwrap().port(),
+        ..Default::default()
+    })
+    .unwrap()
+    .with_file_identity(FileIdentity::open(&fixture.0).unwrap());
+    timeout(Duration::from_secs(4), async {
+        let (host, stream) = duplex(65536);
+        let (cancel, stop) = watch::channel(false);
+        let (state, mut progress) = watch::channel(wired::State::Synchronizing);
+        let driver = tokio::spawn(async move {
+            wired::run_wireless(
+                host,
+                &link,
+                configuration(),
+                [2, 0, 0, 0, 0, 7],
+                stop,
+                state,
+            )
+            .await
+        });
+        let mut phone = Phone::synchronize(stream, 8, 2).await;
+        let supplied = request_certificate(&mut phone).await;
+        assert_eq!(supplied, certificate);
+        let chain = Pkcs7::from_der(&supplied).unwrap();
+        let public = chain.signed().unwrap().certificates().unwrap()[0]
+            .public_key()
+            .unwrap()
+            .ec_key()
+            .unwrap();
+        let mut challenge = [0; 32];
+        openssl::rand::rand_bytes(&mut challenge).unwrap();
+        let sig = request_signature(&mut phone, challenge).await;
+        assert_eq!(sig.len(), 64);
+        let signature = EcdsaSig::from_private_components(
+            BigNum::from_slice(&sig[..32]).unwrap(),
+            BigNum::from_slice(&sig[32..]).unwrap(),
+        )
+        .unwrap();
+        assert!(signature.verify(&challenge, &public).unwrap());
+        phone.send(csm::Message::empty(csm::AUTH_SUCCEEDED)).await;
+        progress
+            .wait_for(|s| *s == wired::State::WaitingForAvailability)
+            .await
+            .unwrap();
+        phone
+            .send(csm::Message::empty(csm::REQUEST_WIFI_CONFIGURATION))
+            .await;
+        let wifi = phone.receive().await;
+        assert_eq!(wifi.id, csm::WIFI_CONFIGURATION);
+        assert_eq!(wifi.one(4).unwrap(), [36]);
+        phone
+            .send(csm::Message {
+                id: 0x4300,
+                parameters: vec![csm::Parameter::group(1, &[csm::Parameter::new(0, [1])]).unwrap()],
+            })
+            .await;
+        let start = phone.receive().await;
+        assert_eq!(start.id, csm::START_SESSION);
+        let endpoint = csm::decode_parameters(start.one(1).unwrap()).unwrap();
+        assert_eq!(
+            endpoint.iter().find(|p| p.id == 3).unwrap().value,
+            b"fe80::1234\0"
+        );
+        cancel.send_replace(true);
+        assert!(matches!(
+            driver.await.unwrap(),
+            Err(wired::Error::Cancelled)
+        ));
+    })
+    .await
+    .unwrap();
+    assert!(
+        timeout(Duration::from_millis(30), unused_link.accept())
+            .await
+            .is_err(),
+        "the host identity must never contact a Link"
+    );
 }

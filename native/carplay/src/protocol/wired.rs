@@ -367,7 +367,9 @@ async fn bring_up<S: AsyncRead + AsyncWrite + Unpin>(
     ) {
         return Err(ProtocolError::Unsupported.into());
     }
-    let identity = config.identity.wired_message()?;
+    let identity = control
+        .updates
+        .with_guidance_display(config.identity.wired_message()?)?;
     let start = config.start_session.message()?;
     authenticate(control, link, identity, state).await?;
     for subscription in control.updates.subscribe(control.file_transfer)? {
@@ -421,7 +423,7 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|_| Error::Protocol(ProtocolError::Timeout))??;
         let action = auth.receive(&message, started.elapsed())?;
         let reply = match action {
-            csm::AuthenticationAction::ReadRealCertificate => {
+            csm::AuthenticationAction::ReadCertificate => {
                 state.send_replace(State::ReadingCertificate);
                 auth.certificate(
                     link.authentication_certificate()
@@ -430,7 +432,7 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
                     started.elapsed(),
                 )?
             }
-            csm::AuthenticationAction::SignWithRealCoprocessor(challenge) => {
+            csm::AuthenticationAction::SignChallenge(challenge) => {
                 state.send_replace(State::SigningChallenge);
                 let reply = auth.signature(
                     link.sign(&challenge).await.map_err(Error::Mfi)?,

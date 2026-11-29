@@ -28,13 +28,152 @@ import 'package:argo/core/settings/settings_service.dart';
 import 'package:argo/core/settings/settings_store.dart';
 import 'package:argo/features/media/media_page.dart';
 import 'package:argo/core/projection/projection_touch_mapper.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('Apps sends only advertised shortcuts to the visible phone', (
+    tester,
+  ) async {
+    final backend = InMemoryProjectionBackend();
+    final service = _DirectProjectionService(backend);
+    final settings = await SettingsService.load(
+      schema: AppSettingKeys.createSchema(),
+      store: _GeometryStore(),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppShell(
+          environment: ArgoEnvironment(
+            services: ServiceRegistry()
+              ..register(settings)
+              ..register<ProjectionService>(service),
+            moduleRegistry: AppModuleRegistry()
+              ..register(
+                AppModule(
+                  id: 'home',
+                  label: 'Home',
+                  icon: Icons.home,
+                  builder: (_, _) => const SizedBox(),
+                ),
+              )
+              ..register(
+                AppModule(
+                  id: 'media',
+                  label: 'Media',
+                  icon: Icons.music_note,
+                  builder: (_, _) => const SizedBox(),
+                ),
+              ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> showPhone(
+      String id,
+      ProjectionProtocol protocol,
+      Set<ProjectionInputButton> shortcuts, {
+      bool focused = true,
+    }) async {
+      backend.emit(
+        ProjectionSnapshot(
+          backendAvailable: true,
+          activeSessionId: id,
+          sessions: [
+            ProjectionSession(
+              id: id,
+              state: ProjectionSessionState.streaming,
+              device: ProjectionDevice(
+                id: id,
+                displayName: 'Phone',
+                protocol: protocol,
+                transport: ProjectionTransport.usb,
+              ),
+              metadata: ProjectionSessionMetadata(
+                revision: 1,
+                updatedAtMs: 1,
+                shortcuts: shortcuts,
+              ),
+              videoStreams: [
+                ProjectionVideoStream(
+                  id: 'main',
+                  sessionId: id,
+                  role: ProjectionVideoRole.main,
+                  codec: ProjectionVideoCodec.h264,
+                  width: 1280,
+                  height: 720,
+                  framesPerSecond: 30,
+                  focused: focused,
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> openApps() async {
+      await tester.tap(find.byTooltip('Apps'));
+      await tester.pumpAndSettle();
+    }
+
+    const aa = ProjectionProtocol.androidAuto, cp = ProjectionProtocol.carPlay;
+    const nav = ProjectionInputButton.openNavigation,
+        media = ProjectionInputButton.openMedia;
+    const guidance = ProjectionInputButton.navigationGuidance;
+    await openApps();
+    expect(find.text('Open navigation'), findsNothing);
+    await showPhone('android', aa, {nav, guidance});
+    expect(find.text('Open navigation'), findsOneWidget);
+    expect(find.text('Open phone media'), findsNothing);
+    expect(find.text('Navigation guidance'), findsNothing);
+    await showPhone('android', aa, {nav, media}, focused: false);
+    expect(find.text('Open navigation'), findsNothing);
+    await showPhone('android', aa, {nav, media});
+    await tester.tap(find.text('Open phone media'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Close apps'), findsNothing);
+    expect(service.buttonEvents, [
+      ('android', media, true),
+      ('android', media, false),
+    ]);
+    await openApps();
+    service.buttonHold = Completer<void>();
+    await tester.tap(find.text('Open navigation'));
+    await tester.pumpAndSettle();
+    await showPhone('iphone', cp, {nav, guidance, ProjectionInputButton.zoomOut});
+    service.buttonHold!.complete();
+    await tester.pumpAndSettle();
+    expect(service.buttonEvents.last, ('android', nav, false));
+    await openApps();
+    expect(find.text('Open navigation'), findsNothing);
+    await tester.tap(find.text('Navigation guidance'));
+    await tester.pumpAndSettle();
+    expect(service.buttonEvents.sublist(4), [
+      ('iphone', guidance, true),
+      ('iphone', guidance, false),
+    ]);
+    await openApps();
+    await tester.tap(find.text('Zoom out'));
+    await tester.pumpAndSettle();
+    expect(service.buttonEvents.last, ('iphone', ProjectionInputButton.zoomOut, false));
+    await openApps();
+    await tester.tap(find.text('Media'));
+    await tester.pumpAndSettle();
+    await openApps();
+    expect(find.text('Navigation guidance'), findsNothing);
+    expect(service.activations, isEmpty);
+    expect(service.connections, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await service.close();
+    await settings.close();
+  });
+
   testWidgets(
     'waiting status stays above a taller player and long failures scroll',
     (tester) async {
@@ -724,6 +863,23 @@ void main() {
       }
       await settings.set(AppSettingKeys.appearanceControlSize, 1.0);
       await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Apps'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('tray-media')));
+      await tester.pumpAndSettle();
+      final handle = find.byKey(const ValueKey('app-handle-Media'));
+      expect(handle, findsOneWidget);
+      expect(tester.layers.whereType<PlatformViewLayer>().single.viewId, nativeId);
+      expect(tester.getRect(find.byType(PlatformViewSurface)), beforeRect);
+      expect(tester.getTopLeft(handle).dy, greaterThan(initialClient.top));
+      final touchesBeforeSheet = backend.touches.length;
+      await tester.fling(handle, const Offset(0, 150), 800);
+      await tester.pumpAndSettle();
+      expect(handle, findsNothing);
+      expect(backend.touches.length, touchesBeforeSheet);
+      expect(tester.layers.whereType<PlatformViewLayer>().single.viewId, nativeId);
+      expect(service.visibility, beforeVisibility);
+      expect(service.activations, ['session']);
       final heldModal = await tester.startGesture(
         const Offset(400, 200),
         pointer: 50,
@@ -1105,6 +1261,8 @@ final class _DirectProjectionService implements ProjectionService {
   _DirectProjectionService(this.backend);
   final InMemoryProjectionBackend backend;
   Completer<void>? hold, activationHold;
+  Completer<void>? buttonHold;
+  final buttonEvents = <(String, ProjectionInputButton, bool)>[];
   final activations = <String>[];
   final connections = <String>[];
   final visibility = <(String, bool)>[];
@@ -1132,7 +1290,12 @@ final class _DirectProjectionService implements ProjectionService {
     String sessionId,
     ProjectionInputButton button, {
     required bool pressed,
-  }) => backend.sendButton(sessionId, button, pressed: pressed);
+  }) async {
+    buttonEvents.add((sessionId, button, pressed));
+    await backend.sendButton(sessionId, button, pressed: pressed);
+    if (pressed) await buttonHold?.future;
+  }
+
   @override
   Future<void> sendRotary(String sessionId, int detents) =>
       backend.sendRotary(sessionId, detents);

@@ -29,7 +29,7 @@ use tokio_openssl::SslStream;
 const SOCKET: &str = "/var/run/usbmuxd";
 const MAX_PLIST: usize = 256 * 1024;
 const CARKIT: &str = "com.apple.carkit.service";
-const DEADLINE: Duration = Duration::from_secs(20);
+const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Device {
@@ -40,7 +40,7 @@ pub struct Device {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     Unavailable,
-    Timeout,
+    Timeout(&'static str),
     Bounds,
     Malformed,
     Untrusted,
@@ -223,9 +223,16 @@ async fn inventory() -> Result<Vec<Device>, Error> {
 
 /// Read-only local system inventory. Network-paired devices are excluded.
 pub async fn devices() -> Result<Vec<Device>, Error> {
-    timeout(Duration::from_secs(5), inventory())
+    step("device inventory", inventory()).await
+}
+
+async fn step<T>(
+    name: &'static str,
+    operation: impl std::future::Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    timeout(STEP_TIMEOUT, operation)
         .await
-        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::Timeout(name))?
 }
 
 async fn connect(device: &Device, port: u16) -> Result<Box<dyn Stream>, Error> {
@@ -313,14 +320,10 @@ async fn tls(stream: Box<dyn Stream>, pair: &Dictionary) -> Result<Box<dyn Strea
 /// The system owns the pair record. A missing trust record is a typed error;
 /// this function never writes one or prompts through an unrelated UI.
 pub async fn open_carkit(device: &Device) -> Result<Box<dyn Stream>, Error> {
-    timeout(DEADLINE, async {
-        if !inventory().await?.contains(device) {
-            return Err(Error::Unavailable);
-        }
-        trusted_carkit(&device.udid, |port| connect(device, port)).await
-    })
-    .await
-    .map_err(|_| Error::Timeout)?
+    if !devices().await?.contains(device) {
+        return Err(Error::Unavailable);
+    }
+    trusted_carkit(&device.udid, |port| connect(device, port)).await
 }
 
 #[cfg(feature = "linux-usb")]
@@ -339,45 +342,52 @@ where
     F: FnMut(u16) -> Fut,
     Fut: std::future::Future<Output = Result<Box<dyn Stream>, Error>>,
 {
-    timeout(DEADLINE, async {
-        let response = mux_request(dictionary(&[
+    let response = step(
+        "read pairing record",
+        mux_request(dictionary(&[
             ("MessageType", "ReadPairRecord".into()),
             ("PairRecordID", udid.to_owned().into()),
-        ]))
-        .await?;
-        let record = response
-            .get("PairRecordData")
-            .and_then(Value::as_data)
-            .ok_or(Error::Untrusted)?;
-        let pair = decode(record).map_err(|_| Error::InvalidPairRecord)?;
-        let host = pair
-            .get("HostID")
-            .and_then(Value::as_string)
-            .filter(|s| !s.is_empty() && s.len() <= 128)
-            .ok_or(Error::Untrusted)?;
-        let buid = pair
-            .get("SystemBUID")
-            .and_then(Value::as_string)
-            .filter(|s| !s.is_empty() && s.len() <= 128)
-            .ok_or(Error::Untrusted)?;
-        let mut stream = open(62078).await?;
-        let product = lockdown(
+        ])),
+    )
+    .await?;
+    let record = response
+        .get("PairRecordData")
+        .and_then(Value::as_data)
+        .ok_or(Error::Untrusted)?;
+    let pair = decode(record).map_err(|_| Error::InvalidPairRecord)?;
+    let host = pair
+        .get("HostID")
+        .and_then(Value::as_string)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .ok_or(Error::Untrusted)?;
+    let buid = pair
+        .get("SystemBUID")
+        .and_then(Value::as_string)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .ok_or(Error::Untrusted)?;
+    let mut stream = step("connect lockdown", open(62078)).await?;
+    let product = step(
+        "read product type",
+        lockdown(
             &mut stream,
             dictionary(&[
                 ("Request", "GetValue".into()),
                 ("Key", "ProductType".into()),
                 ("Label", "argo-carplayd".into()),
             ]),
-        )
-        .await?;
-        if !product
-            .get("Value")
-            .and_then(Value::as_string)
-            .is_some_and(|s| s.starts_with("iPhone") && s.len() < 64)
-        {
-            return Err(Error::NotIPhone);
-        }
-        let response = lockdown(
+        ),
+    )
+    .await?;
+    if !product
+        .get("Value")
+        .and_then(Value::as_string)
+        .is_some_and(|s| s.starts_with("iPhone") && s.len() < 64)
+    {
+        return Err(Error::NotIPhone);
+    }
+    let response = step(
+        "start lockdown session",
+        lockdown(
             &mut stream,
             dictionary(&[
                 ("Request", "StartSession".into()),
@@ -385,41 +395,62 @@ where
                 ("SystemBUID", buid.into()),
                 ("Label", "argo-carplayd".into()),
             ]),
-        )
-        .await?;
-        if response.get("EnableSessionSSL").and_then(Value::as_boolean) != Some(true) {
-            return Err(Error::SessionNotEncrypted);
-        }
-        stream = tls(stream, &pair).await?;
-        let response = lockdown(
+        ),
+    )
+    .await?;
+    if response.get("EnableSessionSSL").and_then(Value::as_boolean) != Some(true) {
+        return Err(Error::SessionNotEncrypted);
+    }
+    stream = step("lockdown TLS", tls(stream, &pair)).await?;
+    let response = step(
+        "start carkit service",
+        lockdown(
             &mut stream,
             dictionary(&[
                 ("Request", "StartService".into()),
                 ("Service", CARKIT.into()),
                 ("Label", "argo-carplayd".into()),
             ]),
-        )
-        .await?;
-        let port = response
-            .get("Port")
-            .and_then(Value::as_unsigned_integer)
-            .and_then(|v| u16::try_from(v).ok())
-            .filter(|v| *v != 0)
-            .ok_or(Error::Malformed)?;
-        let carkit = open(port).await?;
-        match response.get("EnableServiceSSL") {
-            Some(Value::Boolean(true)) => tls(carkit, &pair).await,
-            Some(Value::Boolean(false)) | None => Ok(carkit),
-            _ => Err(Error::Malformed),
-        }
-    })
-    .await
-    .map_err(|_| Error::Timeout)?
+        ),
+    )
+    .await?;
+    let port = response
+        .get("Port")
+        .and_then(Value::as_unsigned_integer)
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|v| *v != 0)
+        .ok_or(Error::Malformed)?;
+    let carkit = step("connect carkit", open(port)).await?;
+    match response.get("EnableServiceSSL") {
+        Some(Value::Boolean(true)) => step("carkit TLS", tls(carkit, &pair)).await,
+        Some(Value::Boolean(false)) | None => Ok(carkit),
+        _ => Err(Error::Malformed),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_steps_have_independent_deadlines_and_report_the_stage() {
+        for _ in 0..6 {
+            step("slow reply", async {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            step::<()>("start lockdown session", std::future::pending()).await,
+            Err(Error::Timeout("start lockdown session"))
+        );
+        assert_eq!(
+            step::<()>("read pairing record", async { Err(Error::Untrusted) }).await,
+            Err(Error::Untrusted)
+        );
+    }
 
     #[test]
     fn plist_depth_is_rejected_before_recursive_value_creation() {

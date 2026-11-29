@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/settings/app_setting_keys.dart';
 import '../../core/settings/settings_service.dart';

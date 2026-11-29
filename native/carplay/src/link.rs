@@ -1,6 +1,6 @@
 //! LIVI Link MFi interoperability, independently implemented from the protocol
 //! reviewed at f-io/LIVI a23dc0c5fcdb6d069c679eddfd73298e58f44783.
-//! No key extraction, authentication emulation, firmware or persistent writes.
+//! Link radios and the selected accessory identity have independent lifecycles.
 use crate::discovery::Discovery;
 use std::{
     fmt,
@@ -84,6 +84,8 @@ pub struct LinkClient {
     mfi_permit: Arc<Mutex<()>>,
     pub(crate) wifi_permit: Arc<Mutex<()>>,
     mfi_socket: Arc<Mutex<Option<MfiConnection>>>,
+    #[cfg(feature = "linux-usbmuxd")]
+    file_identity: Option<Arc<crate::file_identity::FileIdentity>>,
 }
 impl LinkClient {
     pub fn new(config: LinkConfig) -> Result<Self, Error> {
@@ -99,8 +101,27 @@ impl LinkClient {
             mfi_permit: Arc::new(Mutex::new(())),
             wifi_permit: Arc::new(Mutex::new(())),
             mfi_socket: Arc::new(Mutex::new(None)),
+            #[cfg(feature = "linux-usbmuxd")]
+            file_identity: None,
         })
     }
+    #[cfg(feature = "linux-usbmuxd")]
+    pub fn with_file_identity(mut self, identity: crate::file_identity::FileIdentity) -> Self {
+        self.file_identity = Some(Arc::new(identity));
+        self
+    }
+
+    pub fn uses_file_identity(&self) -> bool {
+        #[cfg(feature = "linux-usbmuxd")]
+        {
+            self.file_identity.is_some()
+        }
+        #[cfg(not(feature = "linux-usbmuxd"))]
+        {
+            false
+        }
+    }
+
     pub async fn resolve(&self) -> Result<Ipv4Addr, Error> {
         Ok(self.config.discovery.resolve(self.config.deadline).await?)
     }
@@ -164,16 +185,27 @@ impl LinkClient {
         Ok(body)
     }
     pub async fn certificate(&self) -> Result<Vec<u8>, Error> {
-        self.request(&[1], MAX_CERTIFICATE, false).await
+        self.read_certificate(false).await
     }
-    /// Reuse the public certificate only for this healthy MFi connection. A real
-    /// phone challenge still goes to the coprocessor every time; this is not a health probe.
+    /// Reuse the same certificate for authentication within a live Link connection.
     pub async fn authentication_certificate(&self) -> Result<Vec<u8>, Error> {
-        self.request(&[1], MAX_CERTIFICATE, true).await
+        self.read_certificate(true).await
+    }
+
+    async fn read_certificate(&self, cached: bool) -> Result<Vec<u8>, Error> {
+        #[cfg(feature = "linux-usbmuxd")]
+        if let Some(identity) = &self.file_identity {
+            return Ok(identity.certificate().to_vec());
+        }
+        self.request(&[1], MAX_CERTIFICATE, cached).await
     }
     pub async fn sign(&self, challenge: &[u8]) -> Result<Vec<u8>, Error> {
         if challenge.is_empty() || challenge.len() > MAX_CHALLENGE {
             return Err(Error::Invalid("challenge length"));
+        }
+        #[cfg(feature = "linux-usbmuxd")]
+        if let Some(identity) = &self.file_identity {
+            return identity.sign(challenge);
         }
         let mut request = Vec::with_capacity(challenge.len() + 3);
         request.push(2);
@@ -182,6 +214,10 @@ impl LinkClient {
         self.request(&request, MAX_SIGNATURE, false).await
     }
     pub async fn protocol_major(&self) -> Result<u8, Error> {
+        #[cfg(feature = "linux-usbmuxd")]
+        if let Some(identity) = &self.file_identity {
+            return Ok(identity.protocol_major());
+        }
         let reply = self.request(&[3], 1, false).await?;
         match reply[0] {
             major @ (2 | 3) => Ok(major),

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/connectivity/connectivity_service.dart';
 import '../features/projection/projection_input_scope.dart';

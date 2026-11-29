@@ -8,7 +8,7 @@ import 'package:argo/core/connectivity/connectivity_service.dart';
 import 'package:argo/core/projection/projection_models.dart';
 import 'package:argo/core/projection/projection_service.dart';
 import 'package:argo/core/projection/projection_types.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -136,8 +136,8 @@ void main() {
           ),
         ),
       );
-      expect(find.byTooltip('Bluetooth status unavailable'), findsOneWidget);
-      expect(find.byTooltip('Phone status unavailable'), findsOneWidget);
+      expect(_statusTooltip('Bluetooth status unavailable'), findsOneWidget);
+      expect(_statusTooltip('Phone status unavailable'), findsOneWidget);
       final clock = tester.element(find.text('13:24'));
 
       connectivity.publish(_connected(microphoneMuted: true));
@@ -148,10 +148,10 @@ void main() {
       );
       audio.publish(muted: true);
       await tester.pump();
-      expect(find.byTooltip('Bluetooth · 2 connected devices'), findsOneWidget);
-      expect(find.byTooltip('CarPlay · Wireless · Connected'), findsOneWidget);
-      expect(find.byTooltip('Microphone muted'), findsOneWidget);
-      expect(find.byTooltip('Sound muted'), findsOneWidget);
+      expect(_statusTooltip('Bluetooth · 2 connected devices'), findsOneWidget);
+      expect(_statusTooltip('CarPlay · Wireless · Connected'), findsOneWidget);
+      expect(_statusTooltip('Microphone muted'), findsOneWidget);
+      expect(_statusTooltip('Sound muted'), findsOneWidget);
       expect(tester.element(find.text('13:24')), same(clock));
 
       connectivity.events.addError(
@@ -162,11 +162,11 @@ void main() {
       );
       audio.events.addError(StateError('Synthetic audio observer loss'));
       await tester.pump();
-      expect(find.byTooltip('Bluetooth status unavailable'), findsOneWidget);
-      expect(find.byTooltip('Phone status unavailable'), findsOneWidget);
-      expect(find.byTooltip('Audio output unavailable'), findsOneWidget);
-      expect(find.byTooltip('Microphone muted'), findsNothing);
-      expect(find.byTooltip('Sound muted'), findsNothing);
+      expect(_statusTooltip('Bluetooth status unavailable'), findsOneWidget);
+      expect(_statusTooltip('Phone status unavailable'), findsOneWidget);
+      expect(_statusTooltip('Audio output unavailable'), findsOneWidget);
+      expect(_statusTooltip('Microphone muted'), findsNothing);
+      expect(_statusTooltip('Sound muted'), findsNothing);
       expect(tester.element(find.text('13:24')), same(clock));
       expect(tester.takeException(), isNull);
 
@@ -178,9 +178,9 @@ void main() {
       );
       audio.publish();
       await tester.pump();
-      expect(find.byTooltip('Bluetooth · 2 connected devices'), findsOneWidget);
-      expect(find.byTooltip('CarPlay · Wireless · Connected'), findsOneWidget);
-      expect(find.byTooltip('Audio output unavailable'), findsNothing);
+      expect(_statusTooltip('Bluetooth · 2 connected devices'), findsOneWidget);
+      expect(_statusTooltip('CarPlay · Wireless · Connected'), findsOneWidget);
+      expect(_statusTooltip('Audio output unavailable'), findsNothing);
       expect(tester.takeException(), isNull);
 
       projection.publish(
@@ -190,10 +190,10 @@ void main() {
       );
       audio.publish(available: false);
       await tester.pump();
-      expect(find.byTooltip('Android Auto · USB · Connecting'), findsOneWidget);
-      expect(find.byTooltip('Audio output unavailable'), findsOneWidget);
-      expect(find.byTooltip('Sound muted'), findsNothing);
-      expect(find.byTooltip('CarPlay · Wireless · Connected'), findsNothing);
+      expect(_statusTooltip('Android Auto · USB · Connecting'), findsOneWidget);
+      expect(_statusTooltip('Audio output unavailable'), findsOneWidget);
+      expect(_statusTooltip('Sound muted'), findsNothing);
+      expect(_statusTooltip('CarPlay · Wireless · Connected'), findsNothing);
 
       connectivity.publish(
         const ConnectivitySnapshot(available: true, daemonConnected: true),
@@ -201,11 +201,11 @@ void main() {
       projection.publish();
       await tester.pump();
       expect(
-        find.byTooltip('Bluetooth · No connected devices'),
+        _statusTooltip('Bluetooth · No connected devices'),
         findsOneWidget,
       );
-      expect(find.byTooltip('Phone disconnected'), findsOneWidget);
-      expect(find.byTooltip('Microphone muted'), findsNothing);
+      expect(_statusTooltip('Phone disconnected'), findsOneWidget);
+      expect(_statusTooltip('Microphone muted'), findsNothing);
       expect(connectivity.commands, 0);
       expect(projection.commands, 0);
       expect(audio.commands, 0);
@@ -281,6 +281,11 @@ void main() {
     },
   );
 }
+
+// The status bar supplies its own semantics label and excludes the tooltip.
+Finder _statusTooltip(String message) => find.byWidgetPredicate(
+  (widget) => widget is Tooltip && widget.message == message,
+);
 
 Finder _fullDateTooltip(String date) => find.byWidgetPredicate(
   (widget) => widget is Tooltip && (widget.message?.contains(date) ?? false),

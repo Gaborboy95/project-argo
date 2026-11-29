@@ -3,7 +3,7 @@ import 'dart:ui' show AppExitResponse;
 
 import 'package:argo/core/lifecycle/app_lifecycle_coordinator.dart';
 import 'package:argo/core/lifecycle/argo_lifecycle_host.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

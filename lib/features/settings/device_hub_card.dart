@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/connectivity/device_connection_service.dart';
 import '../../core/connectivity/device_hub_models.dart';

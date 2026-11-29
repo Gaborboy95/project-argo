@@ -1,3 +1,5 @@
+import '../projection/projection_types.dart';
+
 /// Cached facts only: unknown values are null; times are integer milliseconds.
 enum MediaSourceKind { androidAuto, carPlay, bluetooth, local }
 
@@ -112,6 +114,41 @@ final class PhoneDetails {
   );
 }
 
+/// Guidance currently reported by a connected phone.
+final class ProjectionNavigation {
+  const ProjectionNavigation({
+    this.rerouting = false,
+    this.instruction,
+    this.road,
+    this.destination,
+    this.eta,
+    this.distanceMeters,
+  });
+  final bool rerouting;
+  final String? instruction, road, destination, eta;
+  final int? distanceMeters;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ProjectionNavigation &&
+      rerouting == other.rerouting &&
+      instruction == other.instruction &&
+      road == other.road &&
+      destination == other.destination &&
+      eta == other.eta &&
+      distanceMeters == other.distanceMeters;
+
+  @override
+  int get hashCode => Object.hash(
+    rerouting,
+    instruction,
+    road,
+    destination,
+    eta,
+    distanceMeters,
+  );
+}
+
 /// Session ID is the epoch; a revision is meaningful only within that epoch.
 /// updatedAtMs is daemon receive time (Unix UTC), not the phone's media clock.
 final class ProjectionSessionMetadata {
@@ -121,11 +158,15 @@ final class ProjectionSessionMetadata {
     this.media,
     this.phone = const PhoneDetails(),
     this.mediaCommands = const [],
+    this.shortcuts = const {},
+    this.navigation,
   });
   final int revision, updatedAtMs;
   final MediaDetails? media;
   final PhoneDetails phone;
   final List<String> mediaCommands;
+  final Set<ProjectionInputButton> shortcuts;
+  final ProjectionNavigation? navigation;
   @override
   bool operator ==(Object other) =>
       other is ProjectionSessionMetadata &&
@@ -133,10 +174,20 @@ final class ProjectionSessionMetadata {
       updatedAtMs == other.updatedAtMs &&
       media == other.media &&
       phone == other.phone &&
+      navigation == other.navigation &&
+      shortcuts.length == other.shortcuts.length &&
+      shortcuts.containsAll(other.shortcuts) &&
       mediaCommands.join(',') == other.mediaCommands.join(',');
   @override
-  int get hashCode =>
-      Object.hash(revision, updatedAtMs, media, phone, mediaCommands.join(','));
+  int get hashCode => Object.hash(
+    revision,
+    updatedAtMs,
+    media,
+    phone,
+    mediaCommands.join(','),
+    Object.hashAllUnordered(shortcuts),
+    navigation,
+  );
 }
 
 final class MediaSourceState {

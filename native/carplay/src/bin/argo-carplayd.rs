@@ -155,11 +155,46 @@ async fn wait_stop(stop: &mut tokio::sync::watch::Receiver<bool>) {
     let _ = stop.wait_for(|v| *v).await;
 }
 
+fn take_mfi_directory(args: &mut Vec<String>) -> io::Result<Option<PathBuf>> {
+    let Some(index) = args.iter().position(|arg| arg == "--mfi-dir") else {
+        return Ok(None);
+    };
+    if !matches!(
+        args.first().map(String::as_str),
+        Some("--wired" | "--receiver")
+    ) {
+        return Err(io::Error::other("--mfi-dir requires receiver mode"));
+    }
+    let directory = args
+        .get(index + 1)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other("--mfi-dir needs an absolute directory path"))?;
+    args.drain(index..=index + 1);
+    if args.iter().any(|arg| arg == "--mfi-dir") {
+        return Err(io::Error::other("--mfi-dir may be specified only once"));
+    }
+    Ok(Some(directory))
+}
+
+async fn refresh_link_health(client: &LinkClient, latest: &RwLock<Health>) {
+    if !client.uses_file_identity() {
+        let health = diagnostic::probe(client).await;
+        *latest.write().await = health;
+    }
+}
+
 #[tokio::main]
 async fn main() -> io::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!(
-            "argo-carplayd 0.1.0 control=1 wired={} wireless={}",
+            "argo-carplayd 0.1.0 control=1 wired={} wireless={} file-mfi={} host-wireless={}",
+            cfg!(all(feature = "airplay", feature = "linux-usb")),
+            cfg!(all(
+                target_os = "linux",
+                feature = "airplay",
+                feature = "linux-usb"
+            )),
             cfg!(all(feature = "airplay", feature = "linux-usb")),
             cfg!(all(
                 target_os = "linux",
@@ -170,6 +205,7 @@ async fn main() -> io::Result<()> {
         return Ok(());
     }
     let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let mfi_dir = take_mfi_directory(&mut args)?;
     let automatic_usb = args.last().map(String::as_str) == Some("--usb-lease");
     if automatic_usb {
         args.pop();
@@ -208,25 +244,61 @@ async fn main() -> io::Result<()> {
         );
     }
     let client = LinkClient::new(config.clone()).map_err(io::Error::other)?;
+    #[cfg(all(feature = "airplay", feature = "linux-usb"))]
+    let client = if let Some(directory) = mfi_dir {
+        let identity = match argo_carplay::file_identity::FileIdentity::open(&directory) {
+            Ok(identity) => identity,
+            Err(error) => {
+                eprintln!("Cannot load selected CarPlay file identity: {error}");
+                // argoctl already recorded the invocation. No receiver socket,
+                // radio or USB lease has been acquired at this point.
+                mark_clean()?;
+                std::process::exit(78);
+            }
+        };
+        client.with_file_identity(identity)
+    } else {
+        client
+    };
+    #[cfg(not(all(feature = "airplay", feature = "linux-usb")))]
+    if mfi_dir.is_some() {
+        return Err(io::Error::other(
+            "File MFi requires a receiver-enabled build",
+        ));
+    }
     let network_client = LinkClient::new(config).map_err(io::Error::other)?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let path = socket_path()?;
     let _lock = lock(&path)?;
     let listener = bind(&path).await?;
     let _socket = SocketFile(path);
-    let health = Arc::new(RwLock::new(Health::default()));
+    // A configured file identity is fixed for this daemon's lifetime. Publish
+    // its readiness before accepting a status request or waiting for a phone.
+    let initial = if client.uses_file_identity() {
+        diagnostic::probe(&client).await
+    } else {
+        Health::default()
+    };
+    let health = Arc::new(RwLock::new(initial));
     let latest = health.clone();
     let (stop, mut stopping) = tokio::sync::watch::channel(false);
     let monitored = health.clone();
     let mut network_stop = stopping.clone();
+    let (monitor_mode, mut monitor_enabled) = tokio::sync::watch::channel(!receiver_mode);
     let mut network_monitor = tokio::spawn(async move {
         loop {
+            tokio::select! {
+                ready = monitor_enabled.wait_for(|enabled| *enabled) => if ready.is_err() {return;},
+                _ = wait_stop(&mut network_stop) => return,
+            }
             let update = tokio::select! {
+                _ = monitor_enabled.changed() => continue,
                 update = diagnostic::probe_network(&network_client) => update,
                 _ = wait_stop(&mut network_stop) => return,
             };
             update.apply(&mut *monitored.write().await);
             tokio::select! {
+                _ = monitor_enabled.changed() => {},
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {},
                 _ = wait_stop(&mut network_stop) => return,
             }
@@ -238,19 +310,28 @@ async fn main() -> io::Result<()> {
             let pairing =
                 argo_carplay::wired_runtime::pairing_directory().map_err(io::Error::other)?;
             let manager = argo_carplay::management::Manager::load(&pairing, &options)?;
+            manager
+                .state
+                .send_modify(|s| s.file_identity_ready = client.uses_file_identity());
             let mut changes = manager.state.subscribe();
             let endpoint = socket_path()?.with_file_name("carplay-settings.sock");
             let mut server = tokio::spawn(manager.clone().serve(endpoint));
             let mut lease: Option<argo_carplay::usb_lease::UsbLease> = None;
             let result = async {
-                tokio::select! {
-                    value = diagnostic::probe(&client) => *latest.write().await = value,
-                    _ = wait_stop(&mut stopping) => return Ok::<(), io::Error>(()),
+                let initial_host = changes.borrow().transport == argo_carplay::runtime_control::SessionTransport::HostWireless;
+                monitor_mode.send_replace(!initial_host);
+                if !initial_host {
+                    tokio::select! {
+                        _ = refresh_link_health(&client, &latest) => {},
+                        _ = wait_stop(&mut stopping) => return Ok::<(), io::Error>(()),
+                    }
                 }
                 let mut delay = 2u64;
                 loop {
                     if *stopping.borrow() { return Ok(()); }
                     let current = changes.borrow_and_update().clone();
+                    let host = current.transport == argo_carplay::runtime_control::SessionTransport::HostWireless;
+                    monitor_mode.send_if_modified(|enabled| { if *enabled == host { *enabled = !host; true } else { false } });
                     if !current.running || !current.settings.enabled {
                         if let Some(mut active) = lease.take() { active.release().await?; }
                         *manager.phase.lock().await = "Disconnected".into();
@@ -261,7 +342,8 @@ async fn main() -> io::Result<()> {
                         }
                         continue;
                     }
-                    let wireless = current.transport == argo_carplay::runtime_control::SessionTransport::Wireless;
+                    *manager.connection_error.lock().await = None;
+                    let wireless = !current.transport.is_usb();
                     if wireless && let Some(mut active) = lease.take() { active.release().await?; }
                     if !wireless && automatic_usb && lease.is_none() {
                         if !current.authorize && !argo_carplay::usb_lease::UsbLease::authorized().await? {
@@ -275,11 +357,13 @@ async fn main() -> io::Result<()> {
                         }
                         lease = Some(argo_carplay::usb_lease::UsbLease::start()?);
                     }
-                    tokio::select! {
-                        value = diagnostic::probe(&client) => *latest.write().await = value,
-                        _ = wait_stop(&mut stopping) => return Ok(()),
+                    if !host {
+                        tokio::select! {
+                            _ = refresh_link_health(&client, &latest) => {},
+                            _ = wait_stop(&mut stopping) => return Ok(()),
+                        }
                     }
-                    *manager.phase.lock().await = if wireless {
+                    *manager.phase.lock().await = if host { "Preparing host wireless CarPlay" } else if wireless {
                         "Preparing LIVI Link wireless CarPlay"
                     } else { "Waiting for iPhone over USB" }.into();
                     let started=tokio::time::Instant::now();
@@ -296,7 +380,7 @@ async fn main() -> io::Result<()> {
                             let reconnect_selection=selection.clone();
                             let phone_selection=selection.clone();
                             let device_selection=argo_carplay::wireless_runtime::PhoneSelection::new(move ||phone_selection.borrow().target,move |peer|device_manager.bind_phone(current.generation,peer));
-                            argo_carplay::wireless_runtime::run_with_selection(move || selection.borrow().options(),session_pairing,session_link,network,device_selection,session_stopping,move || reconnect_selection.borrow().settings.auto_connect,progress).await
+                            argo_carplay::wireless_runtime::run_on_radios(move || selection.borrow().options(),session_pairing,session_link,network,device_selection,host.then_some(current.host_adapters),session_stopping,move || reconnect_selection.borrow().settings.auto_connect,progress).await
                         } else {
                             argo_carplay::wired_runtime::run_with_options(move || selection.borrow().options(),session_pairing,session_link,session_stopping).await
                         }
@@ -340,7 +424,20 @@ async fn main() -> io::Result<()> {
                     match outcome {
                         Ok(true)=>{manager.state.send_modify(|s|s.running=false);continue;},
                         Ok(false)=>*manager.phase.lock().await="Reconnecting".into(),
-                        Err(error)=>{eprintln!("CarPlay session ended: {error}"); *manager.phase.lock().await="Waiting for iPhone or LIVI Link".into();},
+                        Err(error)=>{
+                            eprintln!("CarPlay session ended: {error}");
+                            if host {
+                                let detail = format!("Host wireless CarPlay: {error}");
+                                *manager.connection_error.lock().await = Some((current.generation, detail.clone()));
+                                *manager.phase.lock().await = detail;
+                            } else {
+                                *manager.phase.lock().await = if !wireless && client.uses_file_identity() {
+                                    "Waiting for iPhone over USB"
+                                } else {
+                                    "Waiting for iPhone or LIVI Link"
+                                }.into();
+                            }
+                        },
                     }
                     let auto_connect=changes.borrow().settings.auto_connect;
                     if !auto_connect {manager.state.send_modify(|s|s.running=false);continue;}
@@ -360,9 +457,10 @@ async fn main() -> io::Result<()> {
             }
             return result;
         }
+        let _keep_monitor_mode = monitor_mode;
         loop {
             tokio::select! {
-                value = diagnostic::probe(&client) => *latest.write().await = value,
+                _ = refresh_link_health(&client, &latest) => {},
                 _ = wait_stop(&mut stopping) => return Ok::<(), io::Error>(()),
             }
             tokio::select! {
@@ -412,4 +510,37 @@ async fn main() -> io::Result<()> {
     drop(_socket);
     result?;
     mark_clean()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mfi_directory_is_explicit_and_separate_from_transport_options() {
+        let args = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let mut original = args("--wired 1280 720 200 112 --usb-lease");
+        let expected = original.clone();
+        assert_eq!(take_mfi_directory(&mut original).unwrap(), None);
+        assert_eq!(original, expected);
+        for flags in [
+            "--receiver 1280 720 200 112 --mfi-dir /test-identity --usb-lease",
+            "--receiver 1280 720 200 112 --usb-lease --mfi-dir /test-identity",
+        ] {
+            let mut supplied = args(flags);
+            assert_eq!(
+                take_mfi_directory(&mut supplied).unwrap(),
+                Some("/test-identity".into())
+            );
+            assert_eq!(supplied, args("--receiver 1280 720 200 112 --usb-lease"));
+        }
+        for invalid in [
+            "--mfi-dir /test-identity",
+            "--wired --mfi-dir",
+            "--wired --mfi-dir relative",
+            "--wired --mfi-dir /first --mfi-dir /second",
+        ] {
+            assert!(take_mfi_directory(&mut args(invalid)).is_err());
+        }
+    }
 }

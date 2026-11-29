@@ -37,8 +37,11 @@ path exists on an OS.
 unset/`0` leaves it absent. Managed bundles containing `carplay_control=1` enable
 it by default unless explicitly disabled. The separate daemon uses the desktop
 user's `$XDG_RUNTIME_DIR/project-argo/carplay.sock`. Wired-capable releases also
-accept validated `carplay.json` enable/display/audio-output configuration; see the
-[supervised wired mode](carplay.md#supervised-wired-development-mode). Receiver
+accept enabled receiver, display and audio settings in `carplay.json`. Releases
+with `carplay_file_mfi: 1` also accept `mfi_identity_dir`, an absolute path to
+the receiver's external MFi identity directory. Omitting it selects LIVI Link.
+The receiver reads the pair at process startup. See [file-backed CarPlay authentication](carplay.md#file-backed-carplay-authentication)
+and [supervised receiver configuration](carplay.md#supervised-wired-development-mode). Receiver
 configuration remains separate from the shared Devices phone catalog. Devices
 owns adding, selecting, connecting, disconnecting and forgetting phones.
 `ARGO_LIVI_LINK_ADDRESS` is a trusted foreground CLI/daemon IPv4 diagnostic
@@ -75,7 +78,7 @@ handshake signatures are checked separately; see [wireless security](wireless.md
 | Connectivity/launcher variable | Default and application timing |
 |---|---|
 | `ARGO_WIRELESS_BUNDLE` | Optional absolute staged release directory selected by `tool/connectivity/run-release.sh`; its local fallback is defined in the script. Set explicitly in both terminals for deployment. |
-| `IHS_PREFIX` | Launcher/build convention, default `$HOME/dev/ivi-build/out/usr/local`; must contain matched executable/library/header assets. |
+| `IHS_PREFIX` | Matched IHS executable, library and headers. The development build uses `$HOME/dev/ivi-build-3/sampler/usr/local`; older releases can record their own prefix. |
 
 The release launcher fixes control/media socket paths beneath
 `$XDG_RUNTIME_DIR/argo-wireless-ipc6/`, defaults host audio to PipeWire (explicit
@@ -85,8 +88,9 @@ rules in the table. It sets native-view/Lua library and loader paths from the bu
 It does not read identity into the application or perform pairing/provisioning.
 
 The renderer launcher consumes `FLUTTER_WORKSPACE` (default
-`$HOME/dev/infotainment`) and `IHS_PREFIX` (default
-`$HOME/dev/ivi-build/out/usr/local`), preserves only explicit DRM-node and geometry
+`$HOME/dev/infotainment-3.50.1`) and `IHS_PREFIX`. For an existing bundle,
+its recorded IHS prefix supplies the default. Local builds default to
+`$HOME/dev/ivi-build-3/sampler/usr/local`. It preserves only explicit DRM-node and geometry
 options among inherited Argo/Veloce variables, then sets its isolated configuration.
 `LD_LIBRARY_PATH`, `PATH`, `XDG_RUNTIME_DIR`, `PKG_CONFIG_PATH`, and the workspace
 engine environment also affect loading/builds; they are not Argo feature flags.
@@ -224,7 +228,7 @@ settings document or plugin storage. There is no completed provisioning UI.
 
 ## IPC compatibility and ownership
 
-IPC v8 is incompatible with v1–v7: rebuild/restart both client and daemon together.
+IPC v10 is incompatible with v1–v9: rebuild/restart both client and daemon together.
 Session/video messages include session-scoped presentation revisions; AV stops
 are distinct from explicit host-return intent. Hello has no configuration or identity payload. One client owns control for the
 lifetime of its connection; a second receives an explicit ownership error and
@@ -301,7 +305,7 @@ See [security, permissions, launch and rollback](wireless.md).
 
 ## Bluetooth music and media ownership
 
-Bluetooth music uses the same IPC v8 connectivity envelope with an optional `music`
+Bluetooth music uses the existing connectivity envelope in IPC v10 with an optional `music`
 capability/state object, generation-scoped requests and operation acknowledgements.
 Use a matched release: an older daemon without this object has no music controller.
 There is no new media payload channel or Lua write permission.

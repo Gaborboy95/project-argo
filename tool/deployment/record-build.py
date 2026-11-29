@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +46,12 @@ def main():
     else:
         if args.ihs_prefix is None:
             p.error('Bundle records require the known matched --ihs-prefix')
+        # Use the installed launcher's inventory rules before invoking any bundle binaries.
+        release_files = runpy.run_path(str(Path(__file__).with_name('argoctl')))['release_files']
+        try:
+            files = release_files(args.path)
+        except ValueError as error:
+            p.error(str(error))
         camera = [(args.path / f).is_file() for f in ('bin/argo-camerad', 'lib/libargo_camera_view.so')]
         if args.camera_mode in ('external', 'surround'):
             if camera[0] or not camera[1]:
@@ -64,19 +71,25 @@ def main():
         if any(carplay):
             if not all(carplay):
                 p.error('CarPlay diagnostics require both daemon and control tool')
+            versions = {}
             for name in ('argo-carplayd', 'argo-carplayctl'):
-                version_output = subprocess.check_output([str(args.path.resolve() / 'bin' / name), '--version'], text=True, timeout=5)
-                if 'control=1' not in version_output:
+                versions[name] = subprocess.check_output(
+                    [str(args.path.resolve() / 'bin' / name), '--version'], text=True, timeout=5).split()
+                if 'control=1' not in versions[name]:
                     p.error('CarPlay binary control contract mismatch')
             record['carplay_control'] = 1
             record['carplay_scope'] = 'diagnostics-only'
             if args.carplay_wired:
-                output = subprocess.check_output([str(args.path.resolve() / 'bin/argo-carplayd'), '--version'], text=True, timeout=5)
-                if 'wired=true' not in output or args.projection_media_contract != 1:
+                capabilities = versions['argo-carplayd']
+                if 'wired=true' not in capabilities or args.projection_media_contract != 1:
                     p.error('Wired CarPlay requires a wired-capable daemon and media contract 1')
                 record['carplay_wired'] = 1
                 record['carplay_scope'] = 'wired-development'
-                if 'wireless=true' in output:
+                if 'file-mfi=true' in capabilities:
+                    record['carplay_file_mfi'] = 1
+                if 'host-wireless=true' in capabilities:
+                    record['carplay_host_wireless'] = 1
+                if 'wireless=true' in capabilities:
                     record['carplay_wireless'] = 1
                     record['carplay_scope'] = 'wired-and-wireless-development'
         elif args.carplay_wired:
@@ -92,10 +105,9 @@ def main():
         record['ihs_prefix'] = str(ihs_prefix)
         record['ihs_sha256'] = {f: sha(ihs_prefix / f) for f in (
             'bin/homescreen', 'lib/libihs_shared.so', 'include/ihs/platform_view.h')}
-        record['ihs_contract'] = 'tool/projection/README.md#ihs-base-and-local-patch'
+        record['ihs_contract'] = 'tool/projection/README.md#building-ihs-for-development'
         output = args.path / 'argo-release.json'
-        record['sha256'] = {str(f.relative_to(args.path)): sha(f)
-                            for f in sorted(args.path.rglob('*')) if f.is_file() and f != output}
+        record['sha256'] = {name: sha(args.path / name) for name in sorted(files)}
     output.write_text(json.dumps(record, indent=2) + '\n')
     print(output)
 

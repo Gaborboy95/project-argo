@@ -4,7 +4,7 @@ import '../shared/argo_components.dart';
 import '../shared/status_panel.dart';
 import '../../core/projection/projection_types.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/projection/carplay_settings_service.dart';
 import '../../core/projection/projection_service.dart';
@@ -62,7 +62,8 @@ class CarPlaySettingsCard extends StatelessWidget {
               const SizedBox(height: 12),
               Text(
                 session == null
-                    ? (service.current['phase'] as String? ??
+                    ? (service.current['connection_error'] as String? ??
+                          service.current['phase'] as String? ??
                           'Waiting for CarPlay service')
                     : '${session.device.displayName} · ${switch (session.state) {
                         ProjectionSessionState.connecting => 'Connecting to iPhone',
@@ -116,12 +117,20 @@ class CarPlaySettingsCard extends StatelessWidget {
                     helperText: 'Changing the method stops the connection. Connect the device from Devices.',
                   ),
                   initialValue: settings['transport'] as String? ?? 'usb',
-                  items: const [
-                    DropdownMenuItem(value: 'usb', child: Text('USB cable')),
-                    DropdownMenuItem(
+                  items: [
+                    const DropdownMenuItem(
+                      value: 'usb',
+                      child: Text('USB cable'),
+                    ),
+                    const DropdownMenuItem(
                       value: 'wireless',
                       child: Text('Wireless · LIVI Link'),
                     ),
+                    if (service.current['host_wireless'] == true)
+                      const DropdownMenuItem(
+                        value: 'host_wireless',
+                        child: Text('Wireless · Built-in adapters'),
+                      ),
                   ],
                   onChanged: enabled
                       ? (value) {
@@ -132,10 +141,19 @@ class CarPlaySettingsCard extends StatelessWidget {
                       : null,
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  'For wireless CarPlay, pair the iPhone with Argo CarPlay in Bluetooth settings. '
-                  'LIVI Link provides its Wi-Fi and Bluetooth radios.',
-                ),
+                if (settings['transport'] == 'host_wireless' &&
+                    service.current['file_identity_ready'] != true)
+                  const Text(
+                    'Configure the accessory certificate and private key in the receiver before connecting.',
+                  ),
+                if (settings['transport'] == 'host_wireless')
+                  const Text(
+                    'Choose Add iPhone in Devices, then pair with this computer in iPhone Bluetooth settings. An accessory certificate and an idle hotspot-capable Wi-Fi adapter are required.',
+                  )
+                else if (settings['transport'] == 'wireless')
+                  const Text(
+                    'Pair the iPhone with Argo CarPlay in Bluetooth settings. LIVI Link provides its Wi-Fi and Bluetooth radios.',
+                  ),
               ],
               if (snapshot.data?.switchRecovery case final recovery?)
                 ProjectionRecoveryPanel(
@@ -216,6 +234,35 @@ class CarPlaySettingsCard extends StatelessWidget {
                       ? (v) => service.configure({'fps': v})
                       : null,
                 ),
+                if (settings['appearance'] case final Map appearance)
+                  for (final (field, label) in const [
+                    ('ui', 'CarPlay interface appearance'),
+                    ('map', 'CarPlay map appearance'),
+                  ]) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey('carplay-$field-${appearance[field]}'),
+                      decoration: InputDecoration(labelText: label),
+                      initialValue: appearance[field] as String? ?? 'phone',
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'phone',
+                          child: Text('iPhone default'),
+                        ),
+                        DropdownMenuItem(value: 'day', child: Text('Day')),
+                        DropdownMenuItem(value: 'night', child: Text('Night')),
+                      ],
+                      onChanged: enabled
+                          ? (value) {
+                              if (value != null) {
+                                service.configure({
+                                  'appearance': {field: value},
+                                });
+                              }
+                            }
+                          : null,
+                    ),
+                  ],
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Right-hand drive'),
@@ -227,7 +274,7 @@ class CarPlaySettingsCard extends StatelessWidget {
               ],
               const SizedBox(height: 12),
               const Text(
-                'Microphone selection and mute are shared with Sound settings. Wired CarPlay uses LIVI Link for authentication.',
+                'Microphone selection and mute are shared with Sound settings.',
               ),
               const SizedBox(height: 12),
               if (service.current['wireless'] != true)

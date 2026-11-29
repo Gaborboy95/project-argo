@@ -1,4 +1,5 @@
 #include "view_area.h"
+#include "shm_buffers.h"
 #include "media_contract.h"
 #include "media_gstreamer.h"
 #include "media_io.h"
@@ -30,7 +31,6 @@
 
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <sys/mman.h>
 #include <unistd.h>
 
 namespace {
@@ -70,10 +70,7 @@ struct ViewState {
   IhsPvGrant grant{};
   double width = 0;
   double height = 0;
-  int shm_fd = -1;
-  std::size_t shm_stride = 0;
-  void* shm_mapping = MAP_FAILED;
-  std::size_t shm_mapping_size = 0;
+  argo::projection::ShmBuffers shm;
   GstElement* pipeline = nullptr;
   GstElement* app_sink = nullptr;
   int media_fd = -1;
@@ -129,7 +126,7 @@ struct ViewState {
           view_id, static_cast<void*>(view),
           static_cast<unsigned long long>(submitted), static_cast<unsigned long long>(failed));
     }
-    ReleaseMapping();
+    shm.Reset();
     if (owns_allocator && allocator != nullptr) gbm_device_destroy(allocator);
     if (allocator_fd >= 0) close(allocator_fd);
   }
@@ -466,18 +463,8 @@ struct ViewState {
     return linear;
   }
 
-  void ReleaseMapping() {
-    if (shm_mapping != MAP_FAILED) {
-      munmap(shm_mapping, shm_mapping_size);
-      shm_mapping = MAP_FAILED;
-      shm_mapping_size = 0;
-    }
-    shm_fd = -1;  // Registry retains ownership of the fd.
-    shm_stride = 0;
-  }
-
   bool Negotiate() {
-    ReleaseMapping();
+    shm.Reset();
     IhsPvCapabilities capabilities{};
     capabilities.struct_size = sizeof(capabilities);
     if (ihs_pv_query_capabilities(&capabilities) != IHS_PV_OK) {
@@ -501,16 +488,13 @@ struct ViewState {
         .reserved = 0,
         .modifier = 0,
     };
-    const IhsPvRequirements requirements{
-        .struct_size = sizeof(requirements),
-        .kinds = static_cast<std::uint32_t>(path),
-        .formats = &format,
-        .format_count = 1,
-        .needs_alpha = 0,
-        .sync = IHS_PV_SYNC_IMPLICIT,
-        .z_order = IHS_PV_Z_INLINE,
-        .reserved = 0,
-    };
+    IhsPvRequirements requirements{};
+    requirements.struct_size = sizeof(requirements);
+    requirements.kinds = static_cast<std::uint32_t>(path);
+    requirements.formats = &format;
+    requirements.format_count = 1;
+    requirements.sync = IHS_PV_SYNC_IMPLICIT;
+    requirements.z_order = IHS_PV_Z_INLINE;
     grant = IhsPvGrant{};
     grant.struct_size = sizeof(grant);
     const int result = ihs_pv_negotiate(view, &requirements, &grant);
@@ -525,22 +509,9 @@ struct ViewState {
       std::fprintf(stderr, "Argo projection: native linear RGB DMA-BUF grant=%u\n", grant.granted_kind);
       return true;
     }
-    shm_fd = ihs_pv_grant_shm_fd(view, &shm_stride);
-    if (shm_fd < 0) std::fprintf(stderr, "Argo projection: IHS advertised SOFTWARE_SHM but supplied no buffer; native renderer unavailable\n");
-    return Remap();
-  }
-
-  bool Remap() {
-    ReleaseMapping();
-    shm_fd = ihs_pv_grant_shm_fd(view, &shm_stride);
-    if (shm_fd < 0 || shm_stride == 0 || height <= 0) {
-      return false;
-    }
-    shm_mapping_size = shm_stride * static_cast<std::size_t>(height);
-    shm_mapping =
-        mmap(nullptr, shm_mapping_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-             shm_fd, 0);
-    return shm_mapping != MAP_FAILED;
+    if (shm.Map(view, width, height)) return true;
+    std::fprintf(stderr, "Argo projection: SOFTWARE_SHM grant has no writable buffers\n");
+    return false;
   }
 
   bool OpenAllocatorNode(const char* node) {
@@ -680,39 +651,18 @@ struct ViewState {
       }
       return;
     }
-    if (suspended || grant.granted_kind != IHS_PV_KIND_SOFTWARE_SHM ||
-        shm_mapping == MAP_FAILED) {
+    if (suspended || grant.granted_kind != IHS_PV_KIND_SOFTWARE_SHM) {
       ReportSubmission(nullptr, IHS_PV_ERR_INVALID);
       return;
     }
-    const std::size_t rows = std::min<std::size_t>(
-        frame_height, static_cast<std::size_t>(height));
-    const std::size_t bytes = std::min(stride, shm_stride);
-    auto* destination = static_cast<std::uint8_t*>(shm_mapping);
-    for (std::size_t row = 0; row < rows; ++row) {
-      std::memcpy(destination + row * shm_stride, pixels + row * stride, bytes);
-    }
-    IhsFrame frame{
-        .struct_size = sizeof(frame),
-        .format = grant.format,
-        .color_space = framed_media && media_description.color == argo::media::Color::kBt601 ? IHS_COLOR_SPACE_BT601 : IHS_COLOR_SPACE_BT709,
-        .color_range = framed_media ? IHS_COLOR_RANGE_FULL : IHS_COLOR_RANGE_LIMITED,
-        .reserved = {0, 0},
-        .width = frame_width,
-        .height = frame_height,
-        .plane_count = 1,
-        .plane_fd = {-1, -1, -1, -1},
-        .plane_offset = {0, 0, 0, 0},
-        .plane_stride = {static_cast<std::uint32_t>(shm_stride), 0, 0, 0},
-        .hdr = nullptr,
-        .buffer_id = 0,
-    };
-    int release_fence = -1;
-    const int result = ihs_pv_submit(view, &frame, -1, &release_fence);
+    IhsFrame frame{};
+    frame.struct_size = sizeof(frame);
+    frame.format = grant.format;
+    frame.color_space = framed_media && media_description.color == argo::media::Color::kBt601
+        ? IHS_COLOR_SPACE_BT601 : IHS_COLOR_SPACE_BT709;
+    frame.color_range = framed_media ? IHS_COLOR_RANGE_FULL : IHS_COLOR_RANGE_LIMITED;
+    const int result = shm.Submit(view, frame, pixels, stride, frame_width, frame_height);
     ReportSubmission(&frame, result);
-    if (release_fence >= 0) {
-      close(release_fence);
-    }
   }
 };
 
@@ -766,10 +716,20 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
 void Resize(void* user_data, double width, double height) {
   auto* state = static_cast<ViewState*>(user_data);
   std::scoped_lock lock(state->mutex);
+#if IHS_SHARED_ABI_MINOR >= 19
+  const bool resized = std::ceil(state->width) != std::ceil(width) ||
+                       std::ceil(state->height) != std::ceil(height);
+#endif
   state->width = width;
   state->height = height;
   if (state->grant.granted_kind == IHS_PV_KIND_SOFTWARE_SHM) {
-    state->Remap();
+#if IHS_SHARED_ABI_MINOR >= 19
+    // IHS revokes a resized grant before this callback and renegotiates it
+    // afterwards. A notification with an unchanged pixel extent keeps it.
+    if (resized) state->shm.Reset();
+#else
+    state->shm.Map(state->view, width, height);
+#endif
   }
 }
 
@@ -852,16 +812,12 @@ int Create(const IhsPvCreateInfo* info, void*, IhsPlatformView* view,
     std::fprintf(stderr, "Argo projection: could not start native pipeline\n");
     return IHS_PV_ERR_UNSUPPORTED;
   }
-  *callbacks = IhsPvCallbacks{
-      .struct_size = sizeof(*callbacks),
-      .resize = Resize,
-      .on_touch = nullptr,
-      .accept_gesture = nullptr,
-      .reject_gesture = nullptr,
-      .set_suspended = SetSuspended,
-      .renegotiate = Renegotiate,
-      .dispose = Dispose,
-  };
+  *callbacks = {};
+  callbacks->struct_size = sizeof(*callbacks);
+  callbacks->resize = Resize;
+  callbacks->set_suspended = SetSuspended;
+  callbacks->renegotiate = Renegotiate;
+  callbacks->dispose = Dispose;
   if (state->renderer_test) std::fprintf(stderr, "Argo renderer test: create id=%d result=%d\n", info->id, IHS_PV_OK);
   *user_data = state.release();
   return IHS_PV_OK;

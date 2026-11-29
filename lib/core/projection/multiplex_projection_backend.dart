@@ -428,6 +428,8 @@ final class MultiplexProjectionBackend
       ProjectionInputButton.playPause: 'playPause',
       ProjectionInputButton.play: 'play',
       ProjectionInputButton.pause: 'pause',
+      ProjectionInputButton.rewind: 'rewind',
+      ProjectionInputButton.fastForward: 'fastForward',
     };
     if (pressed) {
       final mediaCommand = mediaButtons[button];

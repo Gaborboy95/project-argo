@@ -3,7 +3,7 @@ import '../settings/models/model_manager_page.dart';
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../shared/argo_components.dart';
 
@@ -109,6 +109,12 @@ class _ParkingPerceptionPanelState extends State<ParkingPerceptionPanel> {
               ),
             ),
 
+          if (!stale && result?['sectors'] is Map)
+            for (final sector in (result!['sectors'] as Map).entries)
+              if (sector.value is num)
+                Text(
+                  '${sector.key} · ${(sector.value as num).toStringAsFixed(2)} m (experimental)',
+                ),
           if (result != null)
             Text(
               'Input age: ${result['age_ns'] == null ? 'unknown' : '${(ageNs / 1000000).round()} ms'}\nCalibration: ${result['calibration_revision'] ?? 'unknown'}\nModel: ${result['model_revision'] ?? 'unknown'}\nCoverage: ${result['spatial_region'] ?? 'unspecified'}\nUncertainty: ${result['uncertainty'] ?? 'not calibrated'}',
@@ -126,7 +132,9 @@ class _ParkingPerceptionPanelState extends State<ParkingPerceptionPanel> {
             children: [
               TextButton(
                 onPressed: () async {
-                  final camera = await _models.camera(widget.cameraId);
+                  final camera = _selected == 'omnidet'
+                      ? null
+                      : await _models.camera(widget.cameraId);
                   if (!context.mounted) return;
                   await Navigator.push<void>(
                     context,
@@ -155,11 +163,11 @@ class _ParkingPerceptionPanelState extends State<ParkingPerceptionPanel> {
                 child: const Text('Manage models'),
               ),
               TextButton(
-                onPressed: widget.cameraId == null
+                onPressed: widget.cameraId == null && _selected != 'omnidet'
                     ? null
                     : () async {
                         try {
-                          await _models.start(widget.cameraId!);
+                          await _models.start(widget.cameraId);
                         } catch (e) {
                           if (mounted) {
                             setState(

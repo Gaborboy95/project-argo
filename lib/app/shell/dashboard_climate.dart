@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/climate/climate_service.dart';
 import 'dashboard_temperature.dart';

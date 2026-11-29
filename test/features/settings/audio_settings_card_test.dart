@@ -7,7 +7,7 @@ import 'package:argo/core/settings/settings_service.dart';
 import 'package:argo/core/settings/settings_store.dart';
 import 'package:argo/features/settings/audio_settings_card.dart';
 import 'package:argo/integrations/audio/pipewire_audio_backend.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

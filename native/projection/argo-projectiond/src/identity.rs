@@ -1,6 +1,5 @@
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::fs;
-use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -31,18 +30,11 @@ impl AndroidAutoIdentity {
         if !contains_pem(&key, "PRIVATE KEY") {
             return Err(IdentityError::InvalidPrivateKeyPem);
         }
-        let mut certificate_reader = BufReader::new(
-            File::open(&self.certificate).map_err(|_| IdentityError::MissingCertificate)?,
-        );
-        let certificates = rustls_pemfile::certs(&mut certificate_reader)
+        let certificates = CertificateDer::pem_slice_iter(&cert)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| IdentityError::InvalidCertificatePem)?;
-        let mut key_reader = BufReader::new(
-            File::open(&self.private_key).map_err(|_| IdentityError::MissingPrivateKey)?,
-        );
-        let private_key = rustls_pemfile::private_key(&mut key_reader)
-            .map_err(|_| IdentityError::InvalidPrivateKeyPem)?
-            .ok_or(IdentityError::InvalidPrivateKeyPem)?;
+        let private_key =
+            PrivateKeyDer::from_pem_slice(&key).map_err(|_| IdentityError::InvalidPrivateKeyPem)?;
 
         // TEMP WORKAROUND FOR CERT
         if certificates.is_empty() {

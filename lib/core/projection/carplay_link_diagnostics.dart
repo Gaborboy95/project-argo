@@ -1,4 +1,6 @@
 /// Read-only LIVI Link health. Reachability does not establish a CarPlay session.
+enum CarPlayMfiBackend { link, files }
+
 enum CarPlayMfiHealth { unavailable, certificateOnly, ready }
 
 final class CarPlayLinkHealth {
@@ -6,6 +8,7 @@ final class CarPlayLinkHealth {
     this.serviceAvailable = false,
     this.linkResolved = false,
     this.address,
+    this.mfiBackend = CarPlayMfiBackend.link,
     this.mfi = CarPlayMfiHealth.unavailable,
     this.protocolMajor,
     this.wifiControlAvailable = false,
@@ -17,6 +20,7 @@ final class CarPlayLinkHealth {
   final bool serviceAvailable;
   final bool linkResolved;
   final String? address;
+  final CarPlayMfiBackend mfiBackend;
   final CarPlayMfiHealth mfi;
   final int? protocolMajor;
   final bool wifiControlAvailable;
@@ -31,6 +35,7 @@ final class CarPlayLinkHealth {
       serviceAvailable == other.serviceAvailable &&
       linkResolved == other.linkResolved &&
       address == other.address &&
+      mfiBackend == other.mfiBackend &&
       mfi == other.mfi &&
       protocolMajor == other.protocolMajor &&
       wifiControlAvailable == other.wifiControlAvailable &&
@@ -43,6 +48,7 @@ final class CarPlayLinkHealth {
     serviceAvailable,
     linkResolved,
     address,
+    mfiBackend,
     mfi,
     protocolMajor,
     wifiControlAvailable,

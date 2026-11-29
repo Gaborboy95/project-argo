@@ -426,14 +426,14 @@ pub enum AuthenticationState {
 
 // Deliberately no Debug: callers must not log challenge/signature contents.
 pub enum AuthenticationAction {
-    ReadRealCertificate,
-    SignWithRealCoprocessor(Vec<u8>),
+    ReadCertificate,
+    SignChallenge(Vec<u8>),
     Send(Message),
     Complete,
 }
 
 /// Session-scoped authentication sequencing. I/O must call `fail` on any error;
-/// no cached result or local signature can substitute for the real coprocessor.
+/// only the phone’s success response completes authentication.
 pub struct Authentication {
     state: AuthenticationState,
     deadline: Duration,
@@ -475,7 +475,7 @@ impl Authentication {
                 if message.parameters.is_empty() =>
             {
                 self.state = AuthenticationState::AwaitCertificate;
-                Ok(AuthenticationAction::ReadRealCertificate)
+                Ok(AuthenticationAction::ReadCertificate)
             }
             (AuthenticationState::AwaitChallenge, REQUEST_SIGNATURE) => {
                 let challenge = match message.one(0) {
@@ -486,9 +486,7 @@ impl Authentication {
                     return self.reject(Error::Bounds);
                 }
                 self.state = AuthenticationState::AwaitSignature;
-                Ok(AuthenticationAction::SignWithRealCoprocessor(
-                    challenge.to_vec(),
-                ))
+                Ok(AuthenticationAction::SignChallenge(challenge.to_vec()))
             }
             (AuthenticationState::AwaitResult, AUTH_SUCCEEDED) if message.parameters.is_empty() => {
                 self.state = AuthenticationState::Authenticated;
@@ -571,7 +569,7 @@ mod tests {
         let mut auth = Authentication::new(Duration::ZERO);
         assert!(matches!(
             auth.receive(&Message::empty(REQUEST_CERTIFICATE), Duration::ZERO),
-            Ok(AuthenticationAction::ReadRealCertificate)
+            Ok(AuthenticationAction::ReadCertificate)
         ));
         assert!(matches!(
             auth.certificate(vec![1, 2, 3], Duration::ZERO),
@@ -583,7 +581,7 @@ mod tests {
         };
         assert!(matches!(
             auth.receive(&challenge, Duration::ZERO),
-            Ok(AuthenticationAction::SignWithRealCoprocessor(_))
+            Ok(AuthenticationAction::SignChallenge(_))
         ));
         assert!(matches!(
             auth.signature(vec![8; 64], Duration::ZERO),

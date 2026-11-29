@@ -1,6 +1,6 @@
 //! Persistent local controls, independent of the lifetime of a phone session.
 use crate::{
-    protocol::receiver::{AudioOptions, CaptureSource, Display},
+    protocol::receiver::{AudioOptions, CaptureSource, Display, DisplayAppearance},
     runtime_control::SessionTransport,
     wired_runtime::Options,
 };
@@ -81,6 +81,7 @@ impl Settings {
             height_mm: self.height_mm,
             fps: self.fps,
             right_hand_drive: self.right_hand_drive,
+            appearance: Default::default(),
             view_insets: self.view_insets,
             safe_insets: self.safe_insets,
         };
@@ -141,6 +142,9 @@ pub struct State {
     pub authorize: bool,
     pub viewport: Option<Viewport>,
     pub transport: SessionTransport,
+    pub file_identity_ready: bool,
+    pub host_adapters: crate::host_wireless::HostAdapters,
+    pub appearance: DisplayAppearance,
     /// Runtime device intent owned by the host's shared device coordinator.
     /// None opens pairing; a specific peer never falls back to another phone.
     pub target: Option<[u8; 6]>,
@@ -148,6 +152,7 @@ pub struct State {
 impl State {
     pub fn options(&self) -> io::Result<Options> {
         let mut options = self.settings.options()?;
+        options.display.appearance = self.appearance;
         if let Some(v) = self.viewport {
             options.display = options
                 .display
@@ -161,9 +166,42 @@ pub struct Manager {
     pub state: watch::Sender<State>,
     path: PathBuf,
     transport_path: PathBuf,
+    appearance_path: PathBuf,
+    host_path: PathBuf,
     mutation: Mutex<()>,
     pub phase: Mutex<String>,
+    pub connection_error: Mutex<Option<(u64, String)>>,
 }
+fn read_preferences<T: serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+    limit: u64,
+) -> io::Result<Option<T>> {
+    use std::io::Read;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o077 != 0
+        || metadata.len() > limit
+    {
+        return Err(io::Error::other("Unsafe CarPlay preferences"));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::other("Oversized CarPlay preferences"));
+    }
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
 impl Manager {
     pub fn bind_phone(&self, generation: u64, peer: [u8; 6]) {
         self.state.send_if_modified(|state| {
@@ -177,42 +215,28 @@ impl Manager {
     }
 
     pub fn load(directory: &std::path::Path, options: &Options) -> io::Result<Arc<Self>> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Connection {
+            transport: SessionTransport,
+        }
         let path = directory.join("settings.json");
-        let settings = match path.symlink_metadata() {
-            Ok(m) => {
-                if !m.is_file()
-                    || m.uid() != unsafe { libc::geteuid() }
-                    || m.mode() & 0o077 != 0
-                    || m.len() > 4096
-                {
-                    return Err(io::Error::other("Unsafe CarPlay settings"));
-                }
-                serde_json::from_slice::<Settings>(&std::fs::read(&path)?)?
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::from_options(options),
-            Err(e) => return Err(e),
-        };
+        let settings =
+            read_preferences(&path, 4096)?.unwrap_or_else(|| Settings::from_options(options));
         settings.options()?;
         let transport_path = directory.join("connection.json");
-        let transport = match transport_path.symlink_metadata() {
-            Ok(m) => {
-                if !m.is_file()
-                    || m.uid() != unsafe { libc::geteuid() }
-                    || m.mode() & 0o077 != 0
-                    || m.len() > 1024
-                {
-                    return Err(io::Error::other("Unsafe CarPlay connection settings"));
-                }
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Connection {
-                    transport: SessionTransport,
-                }
-                serde_json::from_slice::<Connection>(&std::fs::read(&transport_path)?)?.transport
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => SessionTransport::Usb,
-            Err(e) => return Err(e),
+        let transport = read_preferences::<Connection>(&transport_path, 1024)?
+            .map_or(SessionTransport::Usb, |connection| connection.transport);
+        // The legacy settings and connection files are strictly typed by previous releases.
+        let host_path = directory.join("host-wireless.json");
+        let transport = if read_preferences::<bool>(&host_path, 16)?.unwrap_or(false) {
+            SessionTransport::HostWireless
+        } else {
+            transport
         };
+        let appearance_path = directory.join("appearance.json");
+        let appearance =
+            read_preferences(&appearance_path, 1024)?.unwrap_or(options.display.appearance);
         Ok(Arc::new(Self {
             state: watch::channel(State {
                 settings,
@@ -223,13 +247,19 @@ impl Manager {
                 authorize: false,
                 viewport: None,
                 transport,
+                file_identity_ready: false,
+                host_adapters: Default::default(),
+                appearance,
                 target: None,
             })
             .0,
             path,
             transport_path,
+            host_path,
+            appearance_path,
             mutation: Mutex::new(()),
             phase: Mutex::new("Disconnected".into()),
+            connection_error: Mutex::new(None),
         }))
     }
     fn persist(&self, settings: &Settings) -> io::Result<()> {
@@ -266,9 +296,10 @@ impl Manager {
             Some("status") => {
                 let mut settings = serde_json::to_value(&state.settings)?;
                 settings["transport"] = serde_json::to_value(state.transport)?;
+                settings["appearance"] = serde_json::to_value(state.appearance)?;
                 settings["silent_input"] = Value::Bool(state.settings.silent_input);
                 return Ok(
-                    json!({"ok":true,"contract":1,"settings":settings,"running":state.running,"target":state.target.map(|address| address.iter().map(|byte|format!("{byte:02X}")).collect::<Vec<_>>().join(":" )).unwrap_or_default(),"phase":*self.phase.lock().await,"wireless":cfg!(target_os="linux"),"microphone_ownership":microphone_ownership(),"silent_input_supported":true,"viewport_supported":true,"viewport":state.viewport,"next_view_insets":state.options()?.display.view_insets,"next_safe_insets":state.options()?.display.safe_insets}),
+                    json!({"ok":true,"contract":1,"settings":settings,"running":state.running,"target":state.target.map(|address| address.iter().map(|byte|format!("{byte:02X}")).collect::<Vec<_>>().join(":" )).unwrap_or_default(),"phase":*self.phase.lock().await,"wireless":cfg!(target_os="linux"),"host_wireless":cfg!(target_os="linux"),"file_identity_ready":state.file_identity_ready,"connection_error":self.connection_error.lock().await.as_ref().filter(|(generation,_)| *generation == state.generation).map(|(_,error)|error),"microphone_ownership":microphone_ownership(),"silent_input_supported":true,"viewport_supported":true,"viewport":state.viewport,"next_view_insets":state.options()?.display.view_insets,"next_safe_insets":state.options()?.display.safe_insets}),
                 );
             }
             Some("viewport") => {
@@ -292,19 +323,43 @@ impl Manager {
                     .get("settings")
                     .and_then(Value::as_object)
                     .ok_or_else(|| io::Error::other("Missing settings"))?;
+                if let Some(appearance) = patch.get("appearance") {
+                    if patch.len() != 1 {
+                        return Err(io::Error::other("Change the display appearance separately"));
+                    }
+                    let changes = appearance
+                        .as_object()
+                        .ok_or_else(|| io::Error::other("Invalid display appearance"))?;
+                    let mut merged = serde_json::to_value(state.appearance)?;
+                    merged.as_object_mut().unwrap().extend(changes.clone());
+                    let next: DisplayAppearance = serde_json::from_value(merged)?;
+                    if next != state.appearance {
+                        self.persist_json(&self.appearance_path, &serde_json::to_vec(&next)?)?;
+                        state.appearance = next;
+                        self.state.send_replace(state);
+                    }
+                    return Ok(json!({"ok":true}));
+                }
                 if let Some(transport) = patch.get("transport") {
                     if patch.len() != 1 {
                         return Err(io::Error::other("Change the connection method separately"));
                     }
                     let transport: SessionTransport = serde_json::from_value(transport.clone())?;
-                    if transport == SessionTransport::Wireless && !cfg!(target_os = "linux") {
+                    if !transport.is_usb() && !cfg!(target_os = "linux") {
                         return Err(io::Error::other("Wireless CarPlay requires Linux"));
                     }
                     if transport != state.transport {
-                        self.persist_json(
-                            &self.transport_path,
-                            &serde_json::to_vec(&json!({"transport":transport}))?,
-                        )?;
+                        if transport == SessionTransport::HostWireless {
+                            self.persist_json(&self.host_path, b"true")?;
+                        } else {
+                            self.persist_json(
+                                &self.transport_path,
+                                &serde_json::to_vec(&json!({"transport":transport}))?,
+                            )?;
+                            if state.transport == SessionTransport::HostWireless {
+                                self.persist_json(&self.host_path, b"false")?;
+                            }
+                        }
                         state.transport = transport;
                         // A transport preference cannot choose a different
                         // physical phone. Connect is the device owner's action.
@@ -334,6 +389,11 @@ impl Manager {
                 if !state.settings.enabled {
                     return Err(io::Error::other("Enable CarPlay first"));
                 }
+                if state.transport == SessionTransport::HostWireless && !state.file_identity_ready {
+                    return Err(io::Error::other(
+                        "Configure the CarPlay accessory certificate and private key before connecting",
+                    ));
+                }
                 let target = match value.get("target") {
                     None => None,
                     Some(Value::String(target)) if target.is_empty() => None,
@@ -342,16 +402,35 @@ impl Manager {
                     }
                     _ => return Err(io::Error::other("Invalid CarPlay device target")),
                 };
-                if target.is_some() && state.transport != SessionTransport::Wireless {
+                if target.is_some() && state.transport.is_usb() {
                     return Err(io::Error::other(
                         "Bluetooth device selection requires wireless CarPlay",
                     ));
                 }
-                if !state.running || state.target != target {
+                let adapter = |key| -> io::Result<String> {
+                    match value.get(key) {
+                        None => Ok(String::new()),
+                        Some(Value::String(name))
+                            if state.transport == SessionTransport::HostWireless =>
+                        {
+                            Ok(name.clone())
+                        }
+                        _ => Err(io::Error::other(
+                            "Adapter selection requires host wireless CarPlay",
+                        )),
+                    }
+                };
+                let adapters = crate::host_wireless::HostAdapters {
+                    bluetooth: adapter("bluetooth")?,
+                    wifi: adapter("wifi")?,
+                };
+                adapters.validate()?;
+                if !state.running || state.target != target || state.host_adapters != adapters {
                     state.generation = state.generation.wrapping_add(1);
                 }
                 state.running = true;
                 state.target = target;
+                state.host_adapters = adapters;
                 state.authorize = true;
             }
             Some("disconnect") => {
@@ -435,6 +514,72 @@ fn microphone_ownership() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn display_appearance_applies_on_next_session_and_survives_restart() {
+        use crate::protocol::receiver::Appearance;
+        let path =
+            std::env::temp_dir().join(format!("argo-management-appearance-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        let initial =
+            crate::wired_runtime::parse_options(&["1280", "720", "200", "112"].map(String::from))
+                .unwrap();
+        let manager = Manager::load(&path, &initial).unwrap();
+        manager
+            .request(json!({"action":"configure","settings":{"fps":60}}))
+            .await
+            .unwrap();
+        let legacy = std::fs::read(path.join("settings.json")).unwrap();
+        manager.request(json!({"action":"connect"})).await.unwrap();
+        let active = manager.state.borrow().options().unwrap();
+        let generation = manager.state.borrow().generation;
+        for change in [json!({"map":"day"}), json!({"ui":"night"})] {
+            manager
+                .request(json!({"action":"configure","settings":{"appearance":change}}))
+                .await
+                .unwrap();
+        }
+        for invalid in [
+            json!({"map":"blue"}),
+            json!({"ui":null}),
+            json!({"unknown":"day"}),
+        ] {
+            assert!(
+                manager
+                    .request(json!({"action":"configure","settings":{"appearance":invalid}}))
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(manager.state.borrow().generation, generation);
+        assert!(manager.state.borrow().running);
+        assert_eq!(active.display.appearance, DisplayAppearance::default());
+        let next = DisplayAppearance {
+            ui: Appearance::Night,
+            map: Appearance::Day,
+        };
+        assert_eq!(
+            manager.state.borrow().options().unwrap().display.appearance,
+            next
+        );
+        assert_eq!(
+            manager.request(json!({"action":"status"})).await.unwrap()["settings"]["appearance"],
+            json!({"ui":"night","map":"day"})
+        );
+        let reloaded = Manager::load(&path, &initial).unwrap();
+        assert_eq!(
+            reloaded
+                .state
+                .borrow()
+                .options()
+                .unwrap()
+                .display
+                .appearance,
+            next
+        );
+        assert_eq!(std::fs::read(path.join("settings.json")).unwrap(), legacy);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[tokio::test]
     async fn silent_input_never_enters_legacy_settings_and_resets_after_restart() {
@@ -589,6 +734,44 @@ mod tests {
             reloaded.state.borrow().transport,
             SessionTransport::Wireless
         );
+        let legacy_transport = std::fs::read(path.join("connection.json")).unwrap();
+        reloaded
+            .request(json!({"action":"configure","settings":{"transport":"host_wireless"}}))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(path.join("connection.json")).unwrap(),
+            legacy_transport
+        );
+        let host = Manager::load(&path, &options).unwrap();
+        assert_eq!(
+            host.state.borrow().transport,
+            SessionTransport::HostWireless
+        );
+        host.request(json!({"action":"configure","settings":{"enabled":true}}))
+            .await
+            .unwrap();
+        let connect = json!({"action":"connect","target":"02:00:00:00:00:01","wifi":"wlan0","bluetooth":"hci1"});
+        assert!(
+            host.request(connect.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("certificate")
+        );
+        host.state.send_modify(|s| s.file_identity_ready = true);
+        assert!(
+            host.request(json!({"action":"connect","wifi":"../wlan0"}))
+                .await
+                .is_err()
+        );
+        host.request(connect.clone()).await.unwrap();
+        let generation = host.state.borrow().generation;
+        host.request(connect).await.unwrap();
+        assert_eq!(host.state.borrow().generation, generation);
+        assert_eq!(host.state.borrow().host_adapters.bluetooth, "hci1");
+        assert_eq!(host.state.borrow().target, Some([2, 0, 0, 0, 0, 1]));
+        assert!(host.state.borrow().running);
         reloaded
             .request(json!({"action":"configure","settings":{"transport":"usb"}}))
             .await

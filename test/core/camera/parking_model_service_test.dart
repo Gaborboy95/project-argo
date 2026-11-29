@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _Control implements SurroundCameraControl {
   final requests = <String>[];
+  String? selectedModel;
+  Map<String, Object?>? startArgs;
   @override
   Future<Map<String, dynamic>> command(
     String op, [
@@ -11,6 +13,8 @@ class _Control implements SurroundCameraControl {
     bool administration = false,
   ]) async {
     requests.add(op);
+    if (op == 'models') return {'selected': selectedModel};
+    if (op == 'perception') startArgs = args;
     if (op == 'worker') return {'job_id': 1};
     if (op == 'job_status') {
       return {
@@ -55,6 +59,15 @@ class _Control implements SurroundCameraControl {
 }
 
 void main() {
+  test(
+    'configured native rig starts without a single-camera calibration job',
+    () async {
+      final control = _Control()..selectedModel = 'omnidet';
+      await ParkingModelService(control).start(null);
+      expect(control.requests, ['models', 'perception']);
+      expect(control.startArgs, {'action': 'start', 'provider': 'omnidet'});
+    },
+  );
   test('explicit camera and its actual mode win over first rig camera and saved mode', () async {
     final control = _Control();
     final service = ParkingModelService(control);

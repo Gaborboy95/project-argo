@@ -59,12 +59,14 @@ impl Liveness {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_micros() as u64;
-        let old = LAST
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
-                Some(now.max(old + 1))
-            })
-            .unwrap();
-        let timestamp = now.max(old + 1);
+        let mut previous = LAST.load(Ordering::Relaxed);
+        let timestamp = loop {
+            let next = now.max(previous + 1);
+            match LAST.compare_exchange_weak(previous, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break next,
+                Err(current) => previous = current,
+            }
+        };
         self.pending
             .retain(|(_, sent)| sent.elapsed() < WIRELESS_PEER_TIMEOUT);
         if self.pending.len() == MAX_PENDING {

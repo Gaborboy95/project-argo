@@ -10,6 +10,8 @@ import '../../core/climate/climate_service.dart';
 import 'dashboard_geometry.dart';
 import '../../core/projection/projection_settings_service.dart';
 import 'dashboard_dock.dart';
+import 'dashboard_app_tray.dart';
+import 'dashboard_app_sheet.dart';
 import 'dashboard_floating_media.dart';
 import 'dashboard_climate.dart';
 import '../../core/audio/audio_service.dart';
@@ -19,7 +21,7 @@ import 'argo_background.dart';
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/settings/app_setting_keys.dart';
 import '../../core/projection/projection_service.dart';
@@ -31,6 +33,7 @@ import '../argo_environment.dart';
 import '../../features/projection/projection_input_scope.dart';
 import '../../features/projection/projection_presentation_scope.dart';
 import '../navigation/app_module.dart';
+import '../navigation/dashboard_navigation.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({
@@ -73,17 +76,74 @@ class _AppShellState extends State<AppShell> {
   bool _mediaVisible = true;
   String? _panel, _climateSide;
   double? _volume;
+  String? _backdropSession;
+  bool _editingDock = false;
+  late List<String> _favorites, _recents;
+
+  void _editDock(bool editing) {
+    if (_reverseOwnsPresentation) return;
+    setState(() {
+      _panel = 'apps';
+      _editingDock = editing;
+    });
+  }
+
+  void _pin(String id, String? at) {
+    if (!DashboardAppTray.canPin(id)) return;
+    final pinned = _favorites.contains(id);
+    final next = _favorites.where((v) => v != id).toList();
+    final index = at == null ? -1 : _favorites.indexOf(at);
+    if (!pinned && next.length >= AppSettingKeys.maxDockFavorites) {
+      next.removeAt(index < 0 ? next.length - 1 : index);
+    }
+    next.insert(index < 0 ? next.length : index.clamp(0, next.length), id);
+    _saveFavorites(next);
+  }
+
+  void _saveFavorites(List<String> next) {
+    setState(() => _favorites = List.unmodifiable(next));
+    unawaited(
+      _settings
+          .set(AppSettingKeys.dockFavorites, _favorites)
+          .catchError(_saveError),
+    );
+  }
+
+  void _saveError(Object error) {
+    if (mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Could not save dock preferences.')),
+      );
+    }
+  }
+
+  int _devicesRequest = 0;
+  void _openDevices() {
+    if (_reverseOwnsPresentation) return;
+    _devicesRequest++;
+    _openApp('settings');
+  }
+
+  void _openApp(String id) {
+    _dismissPanel();
+    _selectId(id);
+  }
+
   // Presentation priority: reverse > local modal > selected projection > page.
   bool get _reverseOwnsPresentation => _automaticOwner == 'reverse';
   bool get _modal => _panel != null;
   void _togglePanel(String panel) {
     if (_reverseOwnsPresentation) return;
-    setState(() => _panel = _panel == panel ? null : panel);
+    setState(() {
+      _panel = _panel == panel ? null : panel;
+      _editingDock = false;
+    });
   }
 
   void _dismissPanel() => setState(() {
     _panel = null;
     _climateSide = null;
+    _editingDock = false;
   });
   final _contentKey = GlobalKey();
 
@@ -94,6 +154,15 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     final modules = widget.environment.moduleRegistry.modules;
+    final available = modules.map((m) => m.id).toSet();
+    _favorites = _settings
+        .get(AppSettingKeys.dockFavorites)
+        .where((id) => available.contains(id) && DashboardAppTray.canPin(id))
+        .toList();
+    _recents = _settings
+        .get(AppSettingKeys.recentModules)
+        .where(available.contains)
+        .toList();
     final storedId =
         widget.initialModuleId ?? _settings.get(AppSettingKeys.lastModule);
     final storedIndex = modules.indexWhere(
@@ -226,6 +295,10 @@ class _AppShellState extends State<AppShell> {
         session.hostReturnRevision > previous.hostReturnRevision;
     // Phone Exit is explicit navigation intent even during a pending resume.
     // Presentation snapshots can lag the phone's focus request.
+    if (_backdropSession != null &&
+        (session?.id != _backdropSession || hostReturn)) {
+      _backdropSession = null;
+    }
     if (_home && hostReturn) {
       debugPrint(
         'Argo projection presentation: phone host-return revision=${session.hostReturnRevision}',
@@ -333,237 +406,267 @@ class _AppShellState extends State<AppShell> {
   @override
   Widget build(BuildContext context) {
     final modules = widget.environment.moduleRegistry.modules;
-
-    return ProjectionPresentationScope(
-      waiting: _waitingSession != null,
-      error: _activationError,
-      child: Scaffold(
-        body: ArgoBackground(
-          child: SafeArea(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final geometry = DashboardGeometry(constraints.biggest);
-                final scale = _settings.get(
-                  AppSettingKeys.appearanceControlSize,
-                );
-                final services = widget.environment.services;
-                if (services.contains<ProjectionSettingsService>() ||
-                    services.contains<CarPlaySettingsService>()) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) {
-                      if (services.contains<ProjectionSettingsService>()) {
-                        services.get<ProjectionSettingsService>().setViewport(
-                          constraints.maxWidth,
-                          geometry.dockTop,
-                          geometry.mediaSafeHeight,
-                        );
+    final byId = {for (final m in modules) m.id: m};
+    return DashboardNavigation(
+      openDevices: _openDevices,
+      devicesRequest: _devicesRequest,
+      child: ProjectionPresentationScope(
+        waiting: _waitingSession != null,
+        error: _activationError,
+        child: Scaffold(
+          body: ArgoBackground(
+            child: SafeArea(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final geometry = DashboardGeometry(constraints.biggest);
+                  final scale = _settings.get(
+                    AppSettingKeys.appearanceControlSize,
+                  );
+                  final services = widget.environment.services;
+                  if (services.contains<ProjectionSettingsService>() ||
+                      services.contains<CarPlaySettingsService>()) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) {
+                        if (services.contains<ProjectionSettingsService>()) {
+                          services.get<ProjectionSettingsService>().setViewport(
+                            constraints.maxWidth,
+                            geometry.dockTop,
+                            geometry.mediaSafeHeight,
+                          );
+                        }
+                        if (services.contains<CarPlaySettingsService>()) {
+                          services.get<CarPlaySettingsService>().setViewport(
+                            constraints.maxWidth,
+                            geometry.dockTop,
+                            geometry.mediaSafeHeight,
+                          );
+                        }
                       }
-                      if (services.contains<CarPlaySettingsService>()) {
-                        services.get<CarPlaySettingsService>().setViewport(
-                          constraints.maxWidth,
-                          geometry.dockTop,
-                          geometry.mediaSafeHeight,
-                        );
-                      }
-                    }
-                  });
-                }
+                    });
+                  }
 
-                final panel = _panel;
-                final sheetHeight = geometry.dockTop < 360
-                    ? geometry.dockTop
-                    : geometry.dockTop * .82;
-                return Stack(
-                  children: [
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      top: 0,
-                      height: geometry.dockTop,
-                      child: ProjectionPresentationScope(
-                        waiting: _waitingSession != null,
-                        error: _activationError,
-                        bottomOverlayHeight: geometry.mediaSafeHeight,
-                        child: _buildContent(modules),
-                      ),
-                    ),
-                    if (_modal)
+                  final panel = _panel;
+                  final sheetHeight = geometry.dockTop < 360
+                      ? geometry.dockTop
+                      : geometry.dockTop * .82;
+                  return Stack(
+                    children: [
                       Positioned(
                         left: 0,
                         right: 0,
                         top: 0,
-                        bottom: geometry.dockHeight,
-                        child: ModalBarrier(
-                          color: Colors.black45,
-                          dismissible: true,
-                          onDismiss: _dismissPanel,
+                        height: geometry.dockTop,
+                        child: ProjectionPresentationScope(
+                          waiting: _waitingSession != null,
+                          error: _activationError,
+                          bottomOverlayHeight: geometry.mediaSafeHeight,
+                          child: _buildContent(modules),
                         ),
                       ),
-                    if (_panel != null && _panel != 'media')
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: geometry.dockHeight,
-                        height: sheetHeight,
-                        child: DashboardPanel(
-                          key: ValueKey(_panel),
+                      if (_modal)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          top: 0,
+                          bottom: geometry.dockHeight,
+                          child: ModalBarrier(
+                            color: Colors.black45,
+                            dismissible: true,
+                            onDismiss: _dismissPanel,
+                          ),
+                        ),
+                      if (_panel != null && _panel != 'media')
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: geometry.dockHeight,
                           height: sheetHeight,
-                          label: _panel!,
-                          onDismiss: () {
-                            if (_panel == panel) _dismissPanel();
-                          },
-                          child: switch (_panel) {
-                            'climate' => DashboardClimate(
-                              onDismiss: _dismissPanel,
-                              compact: sheetHeight < 360,
-                              service: services.contains<ClimateService>()
-                                  ? services.get<ClimateService>()
-                                  : null,
-                            ),
-                            _ => _appsPanel(modules, scale),
-                          },
-                        ),
-                      ),
-                    Positioned(
-                      key: const ValueKey('floating-media-slot'),
-                      left: constraints.maxWidth * .025,
-                      right: constraints.maxWidth * .025,
-                      bottom:
-                          geometry.dockHeight + DashboardGeometry.mediaEdgeGap,
-                      child: Visibility(
-                        visible:
-                            !_reverseOwnsPresentation &&
-                            _mediaVisible &&
-                            (_panel == null || _panel == 'media'),
-                        maintainState: true,
-                        child: DashboardFloatingMedia(
-                          onDevices:
-                              services.contains<DeviceConnectionService>()
-                              ? () {
-                                  final settingsModule = widget
-                                      .environment
-                                      .moduleRegistry
-                                      .modules
-                                      .where((m) => m.id == 'settings')
-                                      .firstOrNull;
-                                  if (settingsModule != null) {
-                                    Navigator.of(context).push(
-                                      MaterialPageRoute<void>(
-                                        builder: (context) => settingsModule
-                                            .builder(context, services),
-                                      ),
-                                    );
-                                  }
-                                }
-                              : null,
-                          collapsedHeight: geometry.closedMediaHeight,
-                          expandedHeight:
-                              (sheetHeight - DashboardGeometry.mediaEdgeGap)
-                                  .clamp(
-                                    geometry.closedMediaHeight,
-                                    double.infinity,
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minWidth: panel == 'apps'
+                                    ? 0
+                                    : constraints.maxWidth,
+                                maxWidth: panel == 'apps'
+                                    ? 820
+                                    : constraints.maxWidth,
+                                minHeight: panel == 'apps' ? 0 : sheetHeight,
+                              ),
+                              child: DashboardPanel(
+                                key: ValueKey(_panel),
+                                height: sheetHeight,
+                                label: _panel!,
+                                onDismiss: () {
+                                  if (_panel == panel) _dismissPanel();
+                                },
+                                child: switch (_panel) {
+                                  'climate' => DashboardClimate(
+                                    onDismiss: _dismissPanel,
+                                    compact: sheetHeight < 360,
+                                    service: services.contains<ClimateService>()
+                                        ? services.get<ClimateService>()
+                                        : null,
                                   ),
-                          open: _panel == 'media',
-                          onOpen: () {
-                            if (!_reverseOwnsPresentation) {
-                              setState(() => _panel = 'media');
-                            }
-                          },
-                          onClose: () {
-                            if (_panel == 'media') {
-                              _dismissPanel();
-                            }
-                          },
-                          media: services.contains<MediaSessionService>()
-                              ? services.get<MediaSessionService>()
-                              : null,
-                          scale: scale,
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      key: const ValueKey('fixed-dashboard-dock'),
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      height: geometry.dockHeight,
-                      child: DashboardDock(
-                        key: const ValueKey('dashboard-dock'),
-                        scale: scale,
-                        home: _home,
-                        mediaVisible: _mediaVisible,
-                        onHome: () {
-                          _dismissPanel();
-                          _selectId('home');
-                        },
-                        onMedia: () => setState(() {
-                          _mediaVisible = !_mediaVisible;
-                          if (!_mediaVisible && _panel == 'media') {
-                            _panel = null;
-                          }
-                        }),
-                        onApps: () => _togglePanel('apps'),
-                        onSettings: () {
-                          _dismissPanel();
-                          _selectId('settings');
-                        },
-                        camera: _camera,
-                        onCamera: () {
-                          _dismissPanel();
-                          _selectId('camera');
-                        },
-                        climate: services.contains<ClimateService>()
-                            ? services.get<ClimateService>()
-                            : null,
-                        onClimate: (side) => setState(() {
-                          if (_reverseOwnsPresentation) return;
-                          _panel = _panel == 'climate' && _climateSide == side
-                              ? null
-                              : 'climate';
-                          _climateSide = side;
-                        }),
-                        audio: services.contains<AudioService>()
-                            ? services.get<AudioService>()
-                            : null,
-                        onVolume: (v) => setState(() => _volume = v),
-                      ),
-                    ),
-                    if (_volume != null)
-                      Positioned(
-                        right: 16,
-                        bottom: geometry.dockHeight + 12,
-                        child: IgnorePointer(
-                          child: Material(
-                            elevation: 8,
-                            borderRadius: BorderRadius.circular(24),
-                            child: SizedBox(
-                              width: 64,
-                              height: 160,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Text('${(_volume! * 100).round()}%'),
-                                  const SizedBox(height: 12),
-                                  SizedBox(
-                                    width: 8,
-                                    height: 90,
-                                    child: RotatedBox(
-                                      quarterTurns: 3,
-                                      child: LinearProgressIndicator(
-                                        value: _volume,
-                                        minHeight: 8,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                                  _ => _appsPanel(modules, scale),
+                                },
                               ),
                             ),
                           ),
                         ),
+                      Positioned(
+                        key: const ValueKey('floating-media-slot'),
+                        left: constraints.maxWidth * .025,
+                        right: constraints.maxWidth * .025,
+                        bottom:
+                            geometry.dockHeight +
+                            DashboardGeometry.mediaEdgeGap,
+                        child: Visibility(
+                          visible:
+                              !_reverseOwnsPresentation &&
+                              _mediaVisible &&
+                              ((_panel == null &&
+                                      (_home ||
+                                          modules[_selectedIndex].id ==
+                                              'camera')) ||
+                                  _panel == 'media'),
+                          maintainState: true,
+                          child: DashboardFloatingMedia(
+                            onDevices:
+                                services.contains<DeviceConnectionService>() &&
+                                    byId.containsKey('settings')
+                                ? _openDevices
+                                : null,
+                            collapsedHeight: geometry.closedMediaHeight,
+                            expandedHeight:
+                                (sheetHeight - DashboardGeometry.mediaEdgeGap)
+                                    .clamp(
+                                      geometry.closedMediaHeight,
+                                      double.infinity,
+                                    ),
+                            open: _panel == 'media',
+                            onOpen: () {
+                              if (!_reverseOwnsPresentation) {
+                                setState(() => _panel = 'media');
+                              }
+                            },
+                            onClose: () {
+                              if (_panel == 'media') {
+                                _dismissPanel();
+                              }
+                            },
+                            media: services.contains<MediaSessionService>()
+                                ? services.get<MediaSessionService>()
+                                : null,
+                            scale: scale,
+                          ),
+                        ),
                       ),
-                  ],
-                );
-              },
+                      Positioned(
+                        key: const ValueKey('fixed-dashboard-dock'),
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: geometry.dockHeight,
+                        child: DashboardDock(
+                          key: const ValueKey('dashboard-dock'),
+                          scale: scale,
+                          home: _home,
+                          mediaVisible: _mediaVisible,
+                          onHome: () {
+                            _dismissPanel();
+                            _selectId('home');
+                          },
+                          onMedia: () => setState(() {
+                            if (!_home &&
+                                modules[_selectedIndex].id != 'camera') {
+                              _mediaVisible = true;
+                              _panel = _panel == 'media' ? null : 'media';
+                              return;
+                            }
+                            _mediaVisible = !_mediaVisible;
+                            if (!_mediaVisible && _panel == 'media') {
+                              _panel = null;
+                            }
+                          }),
+                          onApps: () => _togglePanel('apps'),
+                          onSettings: () {
+                            _dismissPanel();
+                            _selectId(
+                              modules[_selectedIndex].id == 'settings'
+                                  ? 'home'
+                                  : 'settings',
+                            );
+                          },
+                          camera: _camera,
+                          editing: _editingDock && _panel == 'apps',
+                          favorites: [for (final id in _favorites) ?byId[id]],
+                          recent: [
+                            for (final id in _recents)
+                              if (!_favorites.contains(id) && byId[id] != null)
+                                byId[id]!,
+                          ],
+                          activeModule: modules[_selectedIndex].id,
+                          onOpenApp: _openApp,
+                          onOpenTray: () => _editDock(false),
+                          onEdit: () => _editDock(true),
+                          onPin: _pin,
+                          onRemove: (id) => _saveFavorites(
+                            _favorites.where((v) => v != id).toList(),
+                          ),
+                          climate: services.contains<ClimateService>()
+                              ? services.get<ClimateService>()
+                              : null,
+                          onClimate: (side) => setState(() {
+                            if (_reverseOwnsPresentation) return;
+                            _panel = _panel == 'climate' && _climateSide == side
+                                ? null
+                                : 'climate';
+                            _climateSide = side;
+                          }),
+                          audio: services.contains<AudioService>()
+                              ? services.get<AudioService>()
+                              : null,
+                          onVolume: (v) => setState(() => _volume = v),
+                        ),
+                      ),
+                      if (_volume != null)
+                        Positioned(
+                          right: 16,
+                          bottom: geometry.dockHeight + 12,
+                          child: IgnorePointer(
+                            child: Material(
+                              elevation: 8,
+                              borderRadius: BorderRadius.circular(24),
+                              child: SizedBox(
+                                width: 64,
+                                height: 160,
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text('${(_volume! * 100).round()}%'),
+                                    const SizedBox(height: 12),
+                                    SizedBox(
+                                      width: 8,
+                                      height: 90,
+                                      child: RotatedBox(
+                                        quarterTurns: 3,
+                                        child: LinearProgressIndicator(
+                                          value: _volume,
+                                          minHeight: 8,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         ),
@@ -571,104 +674,186 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  ProjectionSession? get _shortcutOwner {
+    final snapshot = _projection?.current;
+    final session = snapshot?.activeSession;
+    if (!_home ||
+        _reverseOwnsPresentation ||
+        _waitingSession != null ||
+        _activationError != null ||
+        snapshot?.backendAvailable != true ||
+        snapshot?.switchRecovery != null ||
+        !projectionVideoUsable(session)) {
+      return null;
+    }
+    return session;
+  }
+
+  Future<void> _sendShortcut(String id, ProjectionInputButton button) async {
+    final owner = _shortcutOwner;
+    if (_panel != 'apps' ||
+        owner?.id != id ||
+        owner?.metadata?.shortcuts.contains(button) != true) {
+      return;
+    }
+    final projection = _projection!;
+    _dismissPanel();
+    try {
+      await projection.sendButton(id, button, pressed: true);
+      await projection.sendButton(id, button, pressed: false);
+    } on Object {
+      if (!mounted || _shortcutOwner?.id != id) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not send the shortcut to the phone.'),
+        ),
+      );
+    }
+  }
+
   Widget _appsPanel(List<AppModule> modules, double scale) => LayoutBuilder(
     builder: (context, constraints) {
-      final compact = constraints.maxWidth < 400;
-      return Padding(
-        padding: EdgeInsets.all(compact ? 16 : 24),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Apps',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Close apps',
-                  onPressed: _dismissPanel,
-                  icon: const Icon(Icons.close),
-                ),
-              ],
+      final owner = _shortcutOwner;
+      final shortcuts =
+          [
+            if (owner?.device.protocol == ProjectionProtocol.androidAuto) ...[
+              (
+                ProjectionInputButton.openNavigation,
+                'Open navigation',
+                Icons.map_outlined,
+              ),
+              (
+                ProjectionInputButton.openMedia,
+                'Open phone media',
+                Icons.library_music_outlined,
+              ),
+            ],
+            if (owner?.device.protocol == ProjectionProtocol.carPlay)
+              (
+                ProjectionInputButton.navigationGuidance,
+                'Navigation guidance',
+                Icons.directions_outlined,
+              ),
+            (ProjectionInputButton.zoomIn, 'Zoom in', Icons.zoom_in),
+            (ProjectionInputButton.zoomOut, 'Zoom out', Icons.zoom_out),
+          ].where(
+            (action) => owner?.metadata?.shortcuts.contains(action.$1) == true,
+          );
+      return DashboardAppTray(
+        modules: modules,
+        scale: scale,
+        favorites: _favorites,
+
+        editing: _editingDock,
+        onEdit: _editDock,
+        onClose: _dismissPanel,
+        onOpen: _openApp,
+        onToggleFavorite: (id) {
+          if (_favorites.contains(id)) {
+            _saveFavorites(_favorites.where((v) => v != id).toList());
+          } else {
+            _pin(id, null);
+          }
+        },
+        shortcuts: [
+          for (final (button, label, icon) in shortcuts)
+            OutlinedButton.icon(
+              onPressed: () => _sendShortcut(owner!.id, button),
+              icon: Icon(icon),
+              label: Text(label),
             ),
-            SizedBox(height: compact ? 12 : 20),
-            LayoutBuilder(
-              builder: (context, c) {
-                final columns = (c.maxWidth / (180 * scale)).floor().clamp(
-                  c.maxWidth >= 220 ? 2 : 1,
-                  5,
-                );
-                final extent = c.maxWidth / columns;
-                return Wrap(
-                  alignment: WrapAlignment.center,
-                  runSpacing: compact ? 12 : 20,
-                  children: [
-                    for (var i = 0; i < modules.length; i++)
-                      SizedBox(
-                        width: extent,
-                        height: (compact ? 100 : 140) * scale,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(20),
-                          onTap: () {
-                            _dismissPanel();
-                            _selectModule(i);
-                          },
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                modules[i].icon,
-                                size: (compact ? 40 : 54) * scale,
-                              ),
-                              SizedBox(height: compact ? 8 : 16),
-                              Text(
-                                modules[i].label,
-                                textAlign: TextAlign.center,
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
+        ],
       );
     },
   );
 
   Widget _buildContent(List<AppModule> modules) {
-    return IndexedStack(
+    final home = modules.where((m) => m.id == 'home').firstOrNull;
+    final selected = modules[_selectedIndex];
+    final camera = selected.id == 'camera';
+    final hasBackdrop =
+        _backdropSession != null &&
+        _projection != null &&
+        _projection!.current.activeSession?.id == _backdropSession &&
+        projectionVideoUsable(_projection!.current.activeSession);
+    final sheet = !_home && !camera && home != null;
+    final pages = IndexedStack(
       key: _contentKey,
       index: _selectedIndex,
+      sizing: StackFit.expand,
       children: [
-        for (final module in modules)
+        for (final m in modules)
           ProjectionInputScope(
-            key: ValueKey(module.id),
-            active: module == modules[_selectedIndex],
+            key: ValueKey(m.id),
+            active: m == selected,
             blocked: _modal,
-            child: Builder(
-              builder: (context) => module.id == 'camera'
-                  ? CameraActivityScope(
-                      active: module == modules[_selectedIndex],
-                      onManualSelection: _manualCameraSelection,
-                      child: AbsorbPointer(
-                        absorbing: _reverseOwnsPresentation,
-                        child: module.builder(
-                          context,
-                          widget.environment.services,
-                        ),
-                      ),
-                    )
-                  : module.builder(context, widget.environment.services),
-            ),
+            child: m == home
+                ? const SizedBox.shrink()
+                : Builder(
+                    builder: (context) => m.id == 'camera'
+                        ? CameraActivityScope(
+                            active: m == selected,
+                            onManualSelection: _manualCameraSelection,
+                            child: AbsorbPointer(
+                              absorbing: _reverseOwnsPresentation,
+                              child: m.builder(
+                                context,
+                                widget.environment.services,
+                              ),
+                            ),
+                          )
+                        : m.builder(context, widget.environment.services),
+                  ),
           ),
       ],
+    );
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final top = sheet && hasBackdrop
+            ? bounds.maxHeight *
+                  (bounds.maxHeight > bounds.maxWidth ? .30 : .12)
+            : 0.0;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            if (home != null)
+              Offstage(
+                offstage: !_home && !hasBackdrop,
+                child: ProjectionInputScope(
+                  active: _home || hasBackdrop,
+                  blocked: _modal || !_home,
+                  child: Builder(
+                    builder: (context) =>
+                        home.builder(context, widget.environment.services),
+                  ),
+                ),
+              ),
+            if (sheet && hasBackdrop)
+              ModalBarrier(
+                color: Colors.black26,
+                dismissible: true,
+                onDismiss: () => _openApp('home'),
+              ),
+            Positioned(
+              top: top,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Offstage(
+                offstage: _home,
+                child: sheet
+                    ? DashboardAppSheet(
+                        key: ValueKey(selected.id),
+                        label: selected.label,
+                        onClose: () => _openApp('home'),
+                        child: pages,
+                      )
+                    : pages,
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -732,18 +917,33 @@ class _AppShellState extends State<AppShell> {
     if (modules[index].id == 'camera') {
       unawaited(_camera?.start(cameraRole));
     }
-    final oldStream = _home && _projection != null
+    final hadBackdrop =
+        _backdropSession != null &&
+        _projection?.current.activeSession?.id == _backdropSession;
+    final nextId = modules[index].id;
+    final keepBackdrop =
+        !automatic &&
+        !phoneRequested &&
+        nextId != 'camera' &&
+        nextId != 'home' &&
+        (_home || hadBackdrop) &&
+        _projection != null &&
+        projectionVideoUsable(_projection!.current.activeSession);
+    final oldStream = (_home || hadBackdrop) && _projection != null
         ? mainProjectionStream(selectedProjectionSession(_projection!.current))
         : null;
     final epoch = ++_navigationEpoch;
 
     setState(() {
+      _backdropSession = keepBackdrop
+          ? _projection!.current.activeSession?.id
+          : null;
       _selectedIndex = index;
       _waitingSession = null;
       _queuedHomeSession = null;
       _activationError = null;
     });
-    if (oldStream != null && !phoneRequested) {
+    if (oldStream != null && !phoneRequested && !keepBackdrop && !_home) {
       // Allow the ownership scope to cancel gestures first. A later Home action
       // invalidates this hide, so an old surface can never hide a resumed one.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -763,9 +963,27 @@ class _AppShellState extends State<AppShell> {
         );
       });
     }
-    if (_home && _projection != null) _resumeHome();
+    if (_home &&
+        _projection != null &&
+        !(hadBackdrop &&
+            projectionVideoUsable(_projection!.current.activeSession))) {
+      _resumeHome();
+    }
     if (automatic) return;
     final moduleId = widget.environment.moduleRegistry.modules[index].id;
+    if (!phoneRequested &&
+        DashboardAppTray.canPin(moduleId) &&
+        _recents.firstOrNull != moduleId) {
+      _recents = [
+        moduleId,
+        ..._recents.where((id) => id != moduleId),
+      ].take(6).toList();
+      unawaited(
+        _settings
+            .set(AppSettingKeys.recentModules, _recents)
+            .catchError(_saveError),
+      );
+    }
     unawaited(
       _settings.set(AppSettingKeys.lastModule, moduleId).catchError((
         Object error,

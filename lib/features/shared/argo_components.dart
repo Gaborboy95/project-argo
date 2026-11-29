@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Small product vocabulary layered on the user's Material color/scale choices.
 abstract final class ArgoSpacing {

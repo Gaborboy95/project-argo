@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../core/media/media_session_service.dart';
 import '../../../core/media/media_state.dart';
@@ -422,6 +422,7 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
           constraints.maxWidth / 3,
         ),
         filledPrimary: true,
+        showSeek: true,
         onCommand: (command) => _run(
           () => widget.media!.command(source.id, command),
           sourceId: source.id,

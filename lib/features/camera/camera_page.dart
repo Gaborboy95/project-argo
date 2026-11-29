@@ -6,7 +6,7 @@ import 'basic_camera_settings.dart';
 import 'camera_activity_scope.dart';
 export 'camera_activity_scope.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/camera/camera_service.dart';
 import 'ihs_camera_surface.dart';

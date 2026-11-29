@@ -1,12 +1,20 @@
 # LIVI reference and Argo integration review
 
-The current reference is [f-io/LIVI at
-bfbea31ee624ddce84bfa96ce49d4663e6cdeca7](https://github.com/f-io/LIVI/tree/bfbea31ee624ddce84bfa96ce49d4663e6cdeca7),
-the `main` revision reviewed on 2026-11-07. Its Rust workspace declares version
-`10.5.0` in development; the latest stable release is `10.4.0`. Repository
-metadata, the source tree and commit diffs were read through GitHub and an
-isolated source checkout. Argo vendors the standalone iAP2 link engine from this
-revision; the complete LIVI application is not a build dependency.
+The navigation and control integration targets [LIVI v10.5.0 at
+748ec942](https://github.com/f-io/LIVI/tree/748ec9420b719e5949b0d36a78d3f812738612e5).
+Argo consumes Android Auto text guidance and CarPlay iAP2 route updates in the
+active session and exposes supported inputs through its existing media and
+projection services. [CarPlay display and route settings](carplay.md#navigation-on-the-media-page)
+and [phone guidance on the Media page](media.md#phone-navigation-and-media-controls)
+describe the interface and verification scope.
+
+LIVI 10.5.0 also includes an optional file-backed accessory identity. Argo
+uses the same PKCS#7 / PKCS#8 formats for its selectable authentication
+provider. See [configuration and source provenance](carplay.md#file-backed-carplay-authentication).
+
+The earlier interoperability review used [LIVI at
+bfbea31ee624ddce84bfa96ce49d4663e6cdeca7](https://github.com/f-io/LIVI/tree/bfbea31ee624ddce84bfa96ce49d4663e6cdeca7)
+on 2026-11-07. The vendored standalone iAP2 link engine retains that revision.
 
 The original interoperability research used [LIVI 9.0.0 at
 a23dc0c5fcdb6d069c679eddfd73298e58f44783](https://github.com/f-io/LIVI/tree/a23dc0c5fcdb6d069c679eddfd73298e58f44783).

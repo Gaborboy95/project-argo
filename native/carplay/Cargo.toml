@@ -2,7 +2,7 @@
 name = "argo-carplay"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Argo native CarPlay interoperability and LIVI Link diagnostics"
 license = "GPL-3.0-or-later"
 publish = false
@@ -16,23 +16,23 @@ linux-usbmuxd = ["dep:plist", "dep:openssl", "dep:tokio-openssl"]
 
 [dependencies]
 iap2-link = { path = "vendor/livi-iap2-link" }
-zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+zbus = { version = "=6.5.0", default-features = false, features = ["tokio", "proxy", "service"] }
 argo-audio-ownership = { path = "../audio-ownership" }
 gstreamer = { version = "=0.24.5", optional = true }
 gstreamer-app = { version = "=0.24.5", optional = true }
-nusb = { version = "=0.2.7", features = ["tokio"], optional = true }
-tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+nusb = { version = "=0.2.9", features = ["tokio"], optional = true }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 libc = "0.2.189"
 socket2 = "0.6.5"
 # Exact version: bounded event parsing uses plist's explicitly unstable stream API.
-plist = { version = "=1.10.1", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"], optional = true }
+plist = { version = "=1.10.5", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"], optional = true }
 openssl = { version = "0.10.75", optional = true }
 tokio-openssl = { version = "0.6.5", optional = true }
 
 [dev-dependencies]
-tokio = { version = "1.53.1", features = ["test-util"] }
+tokio = { version = "1.54.1", features = ["test-util"] }
 
 [[bin]]
 name = "argo-carplayctl"

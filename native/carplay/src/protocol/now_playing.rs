@@ -60,6 +60,7 @@ pub enum Playback {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Metadata {
     pub media: Option<MediaInfo>,
+    pub route: super::route_guidance::Route,
     pub battery_percent: Option<u8>,
     /// External power is a reported fact, not proof that the battery is charging.
     pub external_power: Option<bool>,
@@ -181,6 +182,12 @@ fn parse(message: &Message) -> Result<Patch, Error> {
 }
 impl Metadata {
     fn update(&mut self, message: &Message, received_ms: u64) -> Result<bool, Error> {
+        if matches!(
+            message.id,
+            super::route_guidance::UPDATE | super::route_guidance::MANEUVER
+        ) {
+            return self.route.update(message);
+        }
         if message.id == POWER_UPDATE {
             let values = fields(&message.parameters)?;
             let battery = values
@@ -378,6 +385,13 @@ impl Updates {
     pub fn available(&self) -> bool {
         self.sender.is_some()
     }
+    /// Only advertise the optional display when the session actually consumes its updates.
+    pub fn with_guidance_display(&self, mut identity: Message) -> Result<Message, Error> {
+        if self.available() {
+            super::route_guidance::advertise(&mut identity)?;
+        }
+        Ok(identity)
+    }
     pub fn subscribe(&mut self, artwork: bool) -> Result<Vec<Message>, Error> {
         if self.sender.is_none() {
             return Ok(vec![]);
@@ -400,6 +414,7 @@ impl Updates {
                 id: POWER_START,
                 parameters: [4, 6].map(|id| Parameter::new(id, [])).into(),
             },
+            super::route_guidance::start(),
         ])
     }
     /// Each advertised update family includes its matching explicit stop.
@@ -409,10 +424,22 @@ impl Updates {
         }
         self.enabled = false;
         self.transfer = Transfer::default();
-        vec![Message::empty(STOP), Message::empty(POWER_STOP)]
+        vec![
+            Message::empty(STOP),
+            Message::empty(POWER_STOP),
+            super::route_guidance::stop(),
+        ]
     }
     pub fn observe(&mut self, message: &Message) -> bool {
-        if !self.enabled || ![UPDATE, POWER_UPDATE].contains(&message.id) {
+        if !self.enabled
+            || ![
+                UPDATE,
+                POWER_UPDATE,
+                super::route_guidance::UPDATE,
+                super::route_guidance::MANEUVER,
+            ]
+            .contains(&message.id)
+        {
             return false;
         }
         if let Some(sender) = &self.sender {
@@ -480,7 +507,7 @@ mod tests {
         let messages = updates.subscribe(false).unwrap();
         assert_eq!(
             messages.iter().map(|m| m.id).collect::<Vec<_>>(),
-            [START, POWER_START]
+            [START, POWER_START, crate::protocol::route_guidance::START]
         );
         let fields = csm::decode_parameters(messages[0].one(0).unwrap()).unwrap();
         assert!(fields.iter().any(|p| p.id == 0));
@@ -496,7 +523,7 @@ mod tests {
         let stops = updates.unsubscribe();
         assert_eq!(
             stops.iter().map(|m| m.id).collect::<Vec<_>>(),
-            [STOP, POWER_STOP]
+            [STOP, POWER_STOP, crate::protocol::route_guidance::STOP]
         );
         for message in stops {
             assert_eq!(

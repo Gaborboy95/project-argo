@@ -4,7 +4,7 @@ use std::{collections::HashMap, io::Read, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
 use zbus::{
     Connection, Proxy,
-    zvariant::{OwnedObjectPath, OwnedValue},
+    wire::{OwnedObjectPath, OwnedVariant},
 };
 #[derive(Default)]
 pub struct Cover {
@@ -78,9 +78,9 @@ async fn fetch(player: &str, local: &str, remote: &str) -> Result<Arc<Image>, St
     )
     .await
     .map_err(|e| e.to_string())?;
-    let args: HashMap<&str, OwnedValue> = HashMap::from([
-        ("Target", zbus::zvariant::Str::from("bip-avrcp").into()),
-        ("Source", zbus::zvariant::Str::from(local).into()),
+    let args: HashMap<&str, OwnedVariant> = HashMap::from([
+        ("Target", zbus::wire::Str::from("bip-avrcp").into()),
+        ("Source", zbus::wire::Str::from(local).into()),
         ("PSM", psm.into()),
     ]);
     let session: OwnedObjectPath = client
@@ -93,7 +93,7 @@ async fn fetch(player: &str, local: &str, remote: &str) -> Result<Arc<Image>, St
         let handle = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 let track = player
-                    .get_property::<HashMap<String, OwnedValue>>("Track")
+                    .get_property::<HashMap<String, OwnedVariant>>("Track")
                     .await
                     .map_err(|e| e.to_string())?;
                 if let Some(handle) = track
@@ -120,7 +120,7 @@ async fn fetch(player: &str, local: &str, remote: &str) -> Result<Arc<Image>, St
         // Random cache directory is private; a single job owns this download.
         let target =
             Download(artwork::directory()?.join(format!("bip-{}.download", artwork::random()?)));
-        let (transfer, _): (OwnedObjectPath, HashMap<String, OwnedValue>) = image
+        let (transfer, _): (OwnedObjectPath, HashMap<String, OwnedVariant>) = image
             .call(
                 "GetThumbnail",
                 &(target.0.to_string_lossy().as_ref(), handle),

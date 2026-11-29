@@ -69,8 +69,26 @@ def read(path):
     return json.loads(path.read_text())
 
 
+def release_files(bundle):
+    """Inventory a release without following links into external identity directories."""
+    files = set()
+    for path in bundle.rglob('*'):
+        if path.is_symlink():
+            raise ValueError('Unsafe release entry: symbolic link')
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise ValueError('Unsafe release entry: expected a regular file')
+        if path.suffix.lower() in {'.pem', '.key', '.crt', '.p12', '.pfx', '.pk8', '.p8', '.p7b'}:
+            raise ValueError('Identity files do not belong in a release')
+        if path != bundle / 'argo-release.json':
+            files.add(str(path.relative_to(bundle)))
+    return files
+
+
 def carplay_arguments(configuration, manifest):
-    allowed = {'enabled', 'width', 'height', 'width_mm', 'height_mm', 'audio_sink', 'audio_source', 'usb_lease'}
+    allowed = {'enabled', 'width', 'height', 'width_mm', 'height_mm', 'audio_sink',
+               'audio_source', 'usb_lease', 'mfi_identity_dir'}
     if not isinstance(configuration, dict) or set(configuration) - allowed:
         raise ValueError('Unknown CarPlay configuration option')
     if type(configuration.get('enabled', False)) is not bool:
@@ -96,6 +114,13 @@ def carplay_arguments(configuration, manifest):
         if 'audio_sink' not in configuration or not isinstance(source, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,256}', source):
             raise ValueError('CarPlay audio source requires an output and a valid source name')
         arguments.extend(['--microphone', source])
+    if 'mfi_identity_dir' in configuration:
+        if manifest.get('carplay_file_mfi') != 1:
+            raise ValueError('Selected CarPlay release does not support a file MFi identity')
+        directory = configuration['mfi_identity_dir']
+        if not isinstance(directory, str) or '\0' in directory or not Path(directory).is_absolute():
+            raise ValueError('CarPlay mfi_identity_dir must be an absolute directory path')
+        arguments.extend(['--mfi-dir', directory])
     if type(configuration.get('usb_lease', False)) is not bool:
         raise ValueError('CarPlay usb_lease must be boolean')
     if configuration.get('usb_lease', False):
@@ -154,12 +179,13 @@ class Deployment:
         return prefix, {file: digest(prefix / file) for file in IHS_FILES}
 
     def validate(self, bundle):
+        actual = release_files(bundle)
         manifest = read(bundle / 'argo-release.json')
         ipc = manifest.get('ipc')
-        if manifest.get('schema') != 1 or type(ipc) is not int or ipc not in (6, 7, 8) or manifest.get('managed_control') != 1:
-            raise ValueError('Release requires IPC6/IPC7/IPC8 and managed application control v1')
+        if manifest.get('schema') != 1 or type(ipc) is not int or ipc not in (6, 7, 8, 9, 10) or manifest.get('managed_control') != 1:
+            raise ValueError('Release requires IPC6/IPC7/IPC8/IPC9/IPC10 and managed application control v1')
         if ipc >= 7 and manifest.get('native_view_contract') != 1:
-            raise ValueError('IPC7/IPC8 require the matched ARVW native View Area contract v1')
+            raise ValueError('IPC7/IPC8/IPC9/IPC10 require the matched ARVW native View Area contract v1')
         carplay = [(bundle / f).is_file() for f in ('bin/argo-carplayd', 'bin/argo-carplayctl')]
         if any(carplay) or manifest.get('carplay_control') is not None:
             if not all(carplay) or manifest.get('carplay_control') != 1:
@@ -174,6 +200,14 @@ class Deployment:
                 manifest.get('carplay_wireless') != 1 or manifest.get('carplay_wired') != 1
                 or manifest.get('projection_media_contract') != 1):
             raise ValueError('Invalid wireless CarPlay release contract')
+        if 'carplay_file_mfi' in manifest and (
+                type(manifest['carplay_file_mfi']) is not int or manifest['carplay_file_mfi'] != 1
+                or manifest.get('carplay_wired') != 1):
+            raise ValueError('Invalid file MFi CarPlay release contract')
+        if 'carplay_host_wireless' in manifest and (
+                type(manifest['carplay_host_wireless']) is not int or manifest['carplay_host_wireless'] != 1
+                or manifest.get('carplay_wireless') != 1 or manifest.get('carplay_file_mfi') != 1):
+            raise ValueError('Host wireless CarPlay requires wireless and file MFi capability')
         if manifest.get('projection_media_contract') not in (None, 1):
             raise ValueError('Unsupported projection media contract')
         camera = [(bundle / f).is_file() for f in ('bin/argo-camerad', 'lib/libargo_camera_view.so')]
@@ -201,7 +235,6 @@ class Deployment:
         if manifest.get('ihs_sha256') != ihs:
             raise ValueError('Installed IHS differs from the recorded matched build')
         hashes = manifest['sha256']
-        actual = {str(f.relative_to(bundle)) for f in bundle.rglob('*') if f.is_file() and f.name != 'argo-release.json'}
         if actual != set(hashes):
             raise ValueError('Release contains unrecorded or missing files')
         for required in REQUIRED:
@@ -209,8 +242,6 @@ class Deployment:
                 raise ValueError('Release omits required file: ' + required)
         for relative, expected in hashes.items():
             file = bundle / relative
-            if file.suffix.lower() in {'.pem', '.key', '.crt', '.p12'}:
-                raise ValueError('Identity files do not belong in a release')
             if Path(relative).is_absolute() or '..' in Path(relative).parts or file.is_symlink():
                 raise ValueError('Unsafe release entry')
             if not file.is_file() or digest(file) != expected:
@@ -232,7 +263,7 @@ class Deployment:
             raise ValueError('Release already exists; loaded files are never overwritten')
         temporary = Path(tempfile.mkdtemp(prefix='.stage-', dir=self.releases))
         try:
-            shutil.copytree(source, temporary, dirs_exist_ok=True, symlinks=False)
+            shutil.copytree(source, temporary, dirs_exist_ok=True, symlinks=True)
             if daemon:
                 # Replacement metadata must come from the daemon build, not a guessed IPC.
                 build = read(Path(str(daemon) + '.json'))

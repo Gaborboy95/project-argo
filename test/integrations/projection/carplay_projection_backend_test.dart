@@ -54,7 +54,10 @@ void main() {
       ProjectionInputButton.playPause,
       pressed: true,
     );
-    expect(fixture.requests.last['action'], 'media');
+    expect(
+      fixture.requests.where((r) => r['action'] == 'media').last['command'],
+      'playPause',
+    );
     // The next physical session can apply the microphone normally.
     fixture.replaceSession(8);
     fixture.status['microphone_mode'] = 'device';
@@ -261,6 +264,39 @@ void main() {
     },
   );
 
+  test('CarPlay guidance sends one negotiated HID pulse and does not become a media transport command', () async {
+    final fixture = await _MediaFixture.create();
+    addTearDown(fixture.close);
+    fixture.status['media_commands'] = ['playPause', 'navigationGuidance'];
+    fixture.status['map_zoom'] = true;
+    final backend = fixture.backend;
+    await backend.start();
+    final session = backend.current.sessions.single;
+    expect(session.metadata!.shortcuts, {
+      ProjectionInputButton.navigationGuidance,
+      ProjectionInputButton.zoomIn,
+      ProjectionInputButton.zoomOut,
+    });
+    expect(session.metadata!.mediaCommands, ['playPause']);
+    for (final pressed in [true, false]) {
+      await backend.sendButton(
+        session.id,
+        ProjectionInputButton.navigationGuidance,
+        pressed: pressed,
+      );
+    }
+    expect(
+      fixture.requests.where((r) => r['command'] == 'navigationGuidance'),
+      hasLength(1),
+    );
+    for (final zoom in [ProjectionInputButton.zoomIn, ProjectionInputButton.zoomOut]) {
+      for (final pressed in [true, false]) {
+        await backend.sendButton(session.id, zoom, pressed: pressed);
+      }
+    }
+    expect(fixture.requests.where((r) => r['action'] == 'map_zoom').map((r) => r['zoom_in']), [true, false]);
+  });
+
   test('unsupported rotary and non-Siri buttons fail explicitly', () async {
     final backend = CarPlayProjectionBackend(
       socketPath: '/tmp/unused-carplay-control',
@@ -268,6 +304,9 @@ void main() {
     for (final button in ProjectionInputButton.values) {
       if ({
         ProjectionInputButton.voiceAssistant,
+        ProjectionInputButton.navigationGuidance,
+        ProjectionInputButton.zoomIn,
+        ProjectionInputButton.zoomOut,
         ProjectionInputButton.playPause,
         ProjectionInputButton.play,
         ProjectionInputButton.pause,
@@ -475,6 +514,60 @@ void main() {
       fixture.backend.current.sessions.single.metadata?.media?.title,
       'Song',
     );
+  });
+
+  test('CarPlay guidance updates independently of playback and clears for a new session', () async {
+    final fixture = await _MediaFixture.create();
+    addTearDown(fixture.close);
+    fixture.status['navigation'] = {
+      'instruction': 'Turn left',
+      'road': 'Current street',
+      'destination': 'Depot',
+      'distance_meters': 125,
+      'eta_unix_seconds': 1800000000,
+      'destination_offset_minutes': 120,
+    };
+    await fixture.backend.start();
+    ProjectionNavigation? current() =>
+        fixture.backend.current.sessions.single.metadata?.navigation;
+    expect(
+      current(),
+      const ProjectionNavigation(
+        instruction: 'Turn left',
+        road: 'Current street',
+        destination: 'Depot',
+        distanceMeters: 125,
+        eta: '10:00',
+      ),
+    );
+    fixture.status['navigation'] = {'distance_meters': -4};
+    fixture.status['phone'] = {'battery_percent': 27};
+    await fixture.waitUntil(
+      () =>
+          fixture
+              .backend
+              .current
+              .sessions
+              .single
+              .metadata
+              ?.phone
+              .batteryPercent ==
+          27,
+    );
+    expect(current()?.destination, 'Depot');
+    fixture.status['navigation'] = {'rerouting': true};
+    await fixture.waitUntil(() => current()?.rerouting == true);
+    expect(current()?.instruction, isNull);
+    fixture.status['navigation'] = null;
+    await fixture.waitUntil(() => current() == null);
+    fixture.status['navigation'] = {'road': 'Temporary road'};
+    await fixture.waitUntil(() => current()?.road == 'Temporary road');
+    fixture.status.remove('navigation');
+    fixture.replaceSession(99);
+    await fixture.waitUntil(
+      () => fixture.backend.current.sessions.singleOrNull?.id == '99',
+    );
+    expect(current(), isNull);
   });
 
   test('explicit clear, new track and replacement session never reuse old artwork or battery', () async {

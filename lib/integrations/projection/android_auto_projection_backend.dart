@@ -460,10 +460,22 @@ final class AndroidAutoProjectionBackend
         : ratingBits >= 0x80000000
         ? ratingBits - 0x100000000
         : ratingBits;
-    final commands = r.uint8();
-    if (commands & ~31 != 0) {
-      throw const FormatException('Invalid media commands');
+    final commands = r.uint16();
+    if (commands & ~2047 != 0) {
+      throw const FormatException('Invalid input capabilities');
     }
+    final navigation = switch (r.uint8()) {
+      0 => null,
+      1 => ProjectionNavigation(
+        instruction: text(),
+        road: text(),
+        destination: text(),
+        eta: text(),
+        distanceMeters: present() ? r.uint32() : null,
+      ),
+      2 => const ProjectionNavigation(rerouting: true),
+      _ => throw const FormatException('Invalid navigation status'),
+    };
     _requireDone(r);
     if ((battery > 100 && battery != 255) ||
         critical > 2 ||
@@ -481,15 +493,25 @@ final class AndroidAutoProjectionBackend
       videoStreams: session.videoStreams,
       audioStreams: session.audioStreams,
       failureMessage: session.failureMessage,
+      phoneDucking: session.phoneDucking,
       metadata: ProjectionSessionMetadata(
         revision: revision,
         updatedAtMs: timestamp,
+        navigation: navigation,
+        shortcuts: Set.unmodifiable({
+          if (commands & 32 != 0) ProjectionInputButton.openNavigation,
+          if (commands & 64 != 0) ProjectionInputButton.openMedia,
+          if (commands & 512 != 0) ProjectionInputButton.zoomIn,
+          if (commands & 1024 != 0) ProjectionInputButton.zoomOut,
+        }),
         mediaCommands: List.unmodifiable([
           if (commands & 1 != 0) 'previous',
           if (commands & 2 != 0) 'play',
           if (commands & 4 != 0) 'pause',
           if (commands & 8 != 0) 'next',
           if (commands & 16 != 0) 'playPause',
+          if (commands & 128 != 0) 'rewind',
+          if (commands & 256 != 0) 'fastForward',
         ]),
         media: received
             ? MediaDetails(
@@ -699,13 +721,35 @@ final class AndroidAutoProjectionBackend
     String sessionId,
     ProjectionInputButton button, {
     required bool pressed,
-  }) => _send(
-    ProjectionIpcKind.button,
-    ProjectionIpcWriter()
-      ..string(sessionId)
-      ..uint8(button.index)
-      ..uint8(pressed ? 1 : 0),
-  );
+  }) {
+    if (pressed &&
+        (button == ProjectionInputButton.openNavigation ||
+            button == ProjectionInputButton.openMedia ||
+            button == ProjectionInputButton.zoomIn ||
+            button == ProjectionInputButton.zoomOut)) {
+      final session = _sessions[sessionId];
+      if (session?.metadata?.shortcuts.contains(button) != true ||
+          session?.state != ProjectionSessionState.streaming ||
+          session?.videoStreams.any(
+                (stream) =>
+                    stream.role == ProjectionVideoRole.main &&
+                    stream.visible &&
+                    stream.focused,
+              ) !=
+              true) {
+        throw StateError(
+          'Android Auto does not own the requested screen shortcut.',
+        );
+      }
+    }
+    return _send(
+      ProjectionIpcKind.button,
+      ProjectionIpcWriter()
+        ..string(sessionId)
+        ..uint8(button.index)
+        ..uint8(pressed ? 1 : 0),
+    );
+  }
 
   @override
   Future<void> sendRotary(String sessionId, int detents) => _send(

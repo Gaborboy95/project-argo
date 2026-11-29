@@ -33,7 +33,7 @@ void main() {
   );
 
   test(
-    'IPC v8 connectivity is independent of AA readiness and closes truthfully',
+    'IPC v10 connectivity is independent of AA readiness and closes truthfully',
     () async {
       final transport = _FakeTransport();
       final backend = AndroidAutoProjectionBackend(
@@ -44,7 +44,7 @@ void main() {
       );
       await backend.start();
       transport.emit(const ProjectionIpcMessage(ProjectionIpcKind.hello));
-      final hex = File('test/fixtures/projection/ipc_v8_connectivity.hex')
+      final hex = File('test/fixtures/projection/ipc_v10_connectivity.hex')
           .readAsStringSync()
           .trim();
       transport.emit(
@@ -110,7 +110,7 @@ void main() {
       ),
     );
     session('aa-wired:device');
-    final hex = File('test/fixtures/projection/ipc_v8_metadata.hex')
+    final hex = File('test/fixtures/projection/ipc_v10_metadata.hex')
         .readAsStringSync()
         .trim();
     final packet = ProjectionIpcDecoder().add([
@@ -137,7 +137,7 @@ void main() {
     final subscription = media.changes.listen((_) => changes++);
     transport.emit(packet);
     expect(changes, 0);
-    final returnHex = File('test/fixtures/projection/ipc_v8_host_return.hex')
+    final returnHex = File('test/fixtures/projection/ipc_v10_host_return.hex')
         .readAsStringSync()
         .trim();
     transport.emit(
@@ -195,17 +195,24 @@ void main() {
       connectivity: backend,
     );
     expect(media.current.sources.single.commands, isEmpty);
-    final fixture = _fixture('ipc_v8_metadata.hex');
-    transport.emit(
-      ProjectionIpcMessage(fixture.kind, [...fixture.payload]..last = 31),
-    );
+    transport.emit(_mediaMetadata(commands: 511));
     final source = media.current.activeSource!;
     expect(source.sessionId, isNot('aa-wired:device'));
     expect(source.id, 'projection:${source.sessionId}:media');
-    expect(source.commands, ['previous', 'play', 'pause', 'next', 'playPause']);
+    expect(source.commands, [
+      'previous',
+      'play',
+      'pause',
+      'next',
+      'playPause',
+      'rewind',
+      'fastForward',
+    ]);
     expect(multiplex.current.sessions.single.videoStreams, isEmpty);
     transport.sent.clear();
     for (final entry in [
+      ('rewind', 18),
+      ('fastForward', 19),
       ('previous', 9),
       ('play', 13),
       ('pause', 14),
@@ -328,8 +335,53 @@ void main() {
     },
   );
 
-  test('malformed optional v8 extensions retain good media and keep the receiver available', () async {
-    for (final malformed in ['shuffle', 'rating', 'commands', 'truncated']) {
+  test(
+    'AA guidance and input shortcuts follow the current route and session',
+    () async {
+      final transport = _FakeTransport();
+      final backend = AndroidAutoProjectionBackend(
+        socketPath: '/tmp/test.sock',
+        preferences: preferences,
+        diagnostics: DiagnosticsService(),
+        transportFactory: (_) async => transport,
+      );
+      await backend.start();
+      addTearDown(backend.close);
+      transport.emit(const ProjectionIpcMessage(ProjectionIpcKind.hello));
+      transport.emit(_capabilities());
+      _announcePhone(transport);
+      transport.emit(_mediaMetadata(navigationStatus: 1, commands: 2047));
+      final metadata = backend.current.sessions.single.metadata!;
+      expect(metadata.navigation?.instruction, 'Take the next right');
+      expect(metadata.navigation?.road, 'Main Street');
+      expect(metadata.navigation?.distanceMeters, 350);
+      expect(metadata.navigation?.destination, 'Central station');
+      expect(metadata.navigation?.eta, '11:45');
+      expect(metadata.shortcuts, {
+        ProjectionInputButton.openNavigation,
+        ProjectionInputButton.openMedia,
+        ProjectionInputButton.zoomIn,
+        ProjectionInputButton.zoomOut,
+      });
+      transport.emit(_mediaMetadata(revision: 4, navigationStatus: 2));
+      final rerouting = backend.current.sessions.single.metadata!.navigation!;
+      expect(rerouting.rerouting, isTrue);
+      expect(rerouting.road, isNull);
+      transport.emit(_mediaMetadata(revision: 5));
+      expect(backend.current.sessions.single.metadata!.navigation, isNull);
+      transport.emit(_mediaMetadata(revision: 3, navigationStatus: 1));
+      expect(backend.current.sessions.single.metadata!.navigation, isNull);
+    },
+  );
+
+  test('malformed optional metadata retain good media and keep the receiver available', () async {
+    for (final malformed in [
+      'shuffle',
+      'rating',
+      'commands',
+      'navStatus',
+      'truncated',
+    ]) {
       final transport = _FakeTransport();
       final backend = AndroidAutoProjectionBackend(
         socketPath: '/tmp/test.sock',
@@ -573,7 +625,7 @@ final class _FakeTransport implements ProjectionControlTransport {
 }
 
 ProjectionIpcMessage _capabilities() {
-  final hex = File('test/fixtures/projection/ipc_v8_capabilities.hex')
+  final hex = File('test/fixtures/projection/ipc_v10_capabilities.hex')
       .readAsStringSync()
       .trim();
   final bytes = [
@@ -647,14 +699,6 @@ final class _AbsentCarPlay implements ProjectionBackend {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-ProjectionIpcMessage _fixture(String name) {
-  final hex = File('test/fixtures/projection/$name').readAsStringSync().trim();
-  return ProjectionIpcDecoder().add([
-    for (var i = 0; i < hex.length; i += 2)
-      int.parse(hex.substring(i, i + 2), radix: 16),
-  ]).single;
-}
-
 void _announcePhone(
   _FakeTransport transport, {
   ProjectionSessionState state = ProjectionSessionState.ready,
@@ -687,6 +731,7 @@ void _announcePhone(
 ProjectionIpcMessage _mediaMetadata({
   int revision = 3,
   int commands = 31,
+  int navigationStatus = 0,
   bool received = true,
   String? malformed,
 }) {
@@ -745,7 +790,17 @@ ProjectionIpcMessage _mediaMetadata({
           : 0,
     );
   if (received) writer.uint32(0xffffffff);
-  writer.uint8(malformed == 'commands' ? 32 : commands);
+  writer.uint16(malformed == 'commands' ? 2048 : commands);
+  writer.uint8(malformed == 'navStatus' ? 3 : navigationStatus);
+  if (navigationStatus == 1) {
+    text('Take the next right');
+    text('Main Street');
+    text('Central station');
+    text('11:45');
+    writer
+      ..uint8(1)
+      ..uint32(350);
+  }
   var bytes = writer.takeBytes();
   if (malformed == 'truncated') bytes = bytes.sublist(0, bytes.length - 1);
   return ProjectionIpcMessage(ProjectionIpcKind.metadata, bytes);

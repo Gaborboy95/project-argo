@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/camera/basic_camera_control.dart';
 import '../../core/camera/camera_presentation_policy.dart';

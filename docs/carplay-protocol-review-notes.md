@@ -91,8 +91,8 @@ route is usable.
 
 The adapter bounds plist bodies and retained expanded event data to 256 KiB,
 expanded events to 4096 and nesting to 16. Repeated binary-plist references count
-toward the expanded data limit. Each open has a 20-second total deadline;
-inventory has five seconds.
+toward the expanded data limit. Inventory and each CarKit connection step have independent five-second deadlines.
+A timeout identifies the step and preserves the system trust record.
 It uses OpenSSL with TLS 1.2 or later and pins the phone's leaf certificate to
 the existing local trust record. The carkit service follows its lockdown-provided
 TLS requirement. Plaintext service transport is accepted only when that

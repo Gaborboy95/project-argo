@@ -13,7 +13,7 @@ import 'package:argo/core/services/service_registry.dart';
 import 'package:argo/core/settings/app_setting_keys.dart';
 import 'package:argo/core/settings/settings_service.dart';
 import 'package:argo/features/camera/camera_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../core/camera/camera_test.dart' show MemoryCameraSettings;

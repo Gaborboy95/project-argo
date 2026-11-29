@@ -3,7 +3,7 @@ import 'package:argo/app/shell/dashboard_temperature.dart';
 import 'package:argo/core/climate/climate_service.dart';
 import 'package:argo/core/diagnostics/diagnostics_service.dart';
 import 'package:argo/integrations/veloce/veloce_vehicle_data_service.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veloce_lua_core/veloce_lua_core.dart';
 

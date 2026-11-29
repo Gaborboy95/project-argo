@@ -227,7 +227,7 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
             let message = control.message().await?;
             let action = auth.receive(&message, started.elapsed())?;
             let reply = match action {
-                csm::AuthenticationAction::ReadRealCertificate => {
+                csm::AuthenticationAction::ReadCertificate => {
                     state.send_replace(wired::State::ReadingCertificate);
                     auth.certificate(
                         link.authentication_certificate()
@@ -236,7 +236,7 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
                         started.elapsed(),
                     )?
                 }
-                csm::AuthenticationAction::SignWithRealCoprocessor(challenge) => {
+                csm::AuthenticationAction::SignChallenge(challenge) => {
                     state.send_replace(wired::State::SigningChallenge);
                     let reply = auth.signature(
                         link.sign(&challenge).await.map_err(wired::Error::Mfi)?,
@@ -267,7 +267,9 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     let csm::SessionTransport::Wireless { ssid, .. } = &config.start_session.transport else {
         return Err(ProtocolError::Unsupported.into());
     };
-    let identity = config.identity.wireless_message(controller, ssid)?;
+    let identity = control
+        .updates
+        .with_guidance_display(config.identity.wireless_message(controller, ssid)?)?;
     let start = config.start_session.message()?;
     let wifi = config.start_session.wifi_configuration()?;
     authenticate(control, link, identity, state).await?;
@@ -518,13 +520,10 @@ async fn tunnel_session<S: AsyncRead + AsyncWrite + Unpin>(
     else {
         return Err(ProtocolError::Unsupported.into());
     };
-    authenticate(
-        control,
-        link,
-        configuration.identity.wireless_message(controller, ssid)?,
-        state,
-    )
-    .await?;
+    let identity = control
+        .updates
+        .with_guidance_display(configuration.identity.wireless_message(controller, ssid)?)?;
+    authenticate(control, link, identity, state).await?;
     let artwork = control
         .engine
         .lsp

@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:argo/core/connectivity/connectivity_service.dart';
 import 'package:argo/features/calls/calls_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Voice implements ConnectivityService {

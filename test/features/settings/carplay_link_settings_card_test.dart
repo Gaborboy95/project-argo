@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:argo/core/projection/carplay_link_diagnostics.dart';
 import 'package:argo/features/settings/carplay_link_settings_card.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -47,6 +47,17 @@ void main() {
       expect(find.text('192.0.2.20'), findsNothing);
       expect(find.text('Certificate and protocol query ready'), findsNothing);
       expect(find.text('LIVI Link diagnostics unavailable.'), findsOneWidget);
+      service.emit(
+        const CarPlayLinkHealth(
+          serviceAvailable: true,
+          mfiBackend: CarPlayMfiBackend.files,
+          mfi: CarPlayMfiHealth.ready,
+          protocolMajor: 3,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('MFi identity files'), findsOneWidget);
+      expect(find.text('Certificate and private key match'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );

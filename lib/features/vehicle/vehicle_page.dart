@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/power/head_unit_power_service.dart';
 import '../../core/power/head_unit_power_snapshot.dart';
@@ -84,7 +84,7 @@ class _VehiclePageState extends State<VehiclePage> {
   Widget build(BuildContext context) {
     final rpm = _engineRpm?.value;
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::time::{sleep, timeout};
 use zbus::Connection;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::wire::OwnedObjectPath;
 
 const AVAHI: &str = "org.freedesktop.Avahi";
 const SERVER: &str = "org.freedesktop.Avahi.Server";
@@ -27,7 +27,7 @@ const MONITOR_INTERVAL: Duration = Duration::from_secs(1);
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_TXT_BYTES: usize = 512;
 
-/// One `_airplay._tcp` EntryGroup on the selected Link IPv4 interface.
+/// One `_airplay._tcp` EntryGroup on the selected projection interface.
 ///
 /// Publishing includes a bounded wait for Avahi's established state. This is discovery
 /// publication, not proof that a phone has accepted or can reach the receiver.
@@ -41,24 +41,25 @@ pub struct Advertisement {
 impl Advertisement {
     /// Publish the receiver's existing identity, without SSID/password or other credentials.
     ///
-    /// `interface_index` must identify the Link NCM interface, never a wildcard. The caller
+    /// `interface_index` must identify the projection interface, never a wildcard. The caller
     /// must supply the same Bluetooth MAC and pairing identity used by StartSession/AirPlay.
     pub async fn publish(
         name: &str,
         interface_index: u32,
-        port: u16,
+        endpoint: std::net::SocketAddr,
         device_id: &str,
         identity_id: &str,
         public_key: &[u8; 32],
     ) -> io::Result<Self> {
-        let record = ServiceRecord::new(
+        let mut record = ServiceRecord::new(
             name,
             interface_index,
-            port,
+            endpoint.port(),
             device_id,
             identity_id,
             public_key,
         )?;
+        record.ipv6 = endpoint.is_ipv6();
         let connection = within(CONNECT_TIMEOUT, "connect to system bus", async {
             Connection::system()
                 .await
@@ -408,6 +409,7 @@ type AddServiceArguments<'a> = (
 struct ServiceRecord {
     name: String,
     interface: i32,
+    ipv6: bool,
     port: u16,
     txt: Vec<Vec<u8>>,
 }
@@ -469,6 +471,7 @@ impl ServiceRecord {
         Ok(Self {
             name: name.into(),
             interface: interface_index as i32,
+            ipv6: false,
             port,
             txt,
         })
@@ -477,8 +480,8 @@ impl ServiceRecord {
     fn arguments(&self) -> AddServiceArguments<'_> {
         (
             self.interface,
-            0, // AVAHI_PROTO_INET: never advertise on IPv6 or another interface.
-            0, // Avahi's normal service and associated address publication.
+            i32::from(self.ipv6), // Avahi INET = 0, INET6 = 1.
+            0,                    // Avahi's normal service and associated address publication.
             &self.name,
             AIRPLAY_SERVICE,
             "", // Default domain.
@@ -513,6 +516,14 @@ mod tests {
     }
 
     #[test]
+    fn host_service_uses_ipv6_on_one_interface() {
+        let mut service = record();
+        service.ipv6 = true;
+        let args = service.arguments();
+        assert_eq!((args.0, args.1, args.7), (7, 1, 7000));
+    }
+
+    #[test]
     fn txt_and_add_service_match_airplay_wire_contract() {
         let record = record();
         let txt = record
@@ -534,12 +545,11 @@ mod tests {
             ]
         );
         let message = zbus::Message::method_call("/test", "AddService")
-            .unwrap()
             .build(&record.arguments())
             .unwrap();
         assert_eq!(
             message.body().signature(),
-            &zbus::zvariant::Signature::try_from("iiussssqaay").unwrap()
+            &zbus::wire::Signature::try_from("iiussssqaay").unwrap()
         );
         let body = message
             .body()
@@ -724,7 +734,6 @@ mod tests {
             ("org.freedesktop.DBus.Error.NoReply", false),
         ] {
             let message = zbus::Message::method_call("/test", "Free")
-                .unwrap()
                 .build(&())
                 .unwrap();
             let error = zbus::Error::MethodError(name.try_into().unwrap(), None, message);

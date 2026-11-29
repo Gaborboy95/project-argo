@@ -67,7 +67,18 @@ final class ParkingModelService {
     };
   }
 
-  Future<void> start(String cameraId) async {
+  Future<void> start(String? cameraId) async {
+    final selection = await request('status');
+    if (selection['selected'] == 'omnidet') {
+      await control.command('perception', {
+        'action': 'start',
+        'provider': 'omnidet',
+      }, true);
+      return;
+    }
+    if (cameraId == null) {
+      throw StateError('Select a camera before starting parking perception');
+    }
     final optics = await camera(cameraId);
     final state = await request('status', camera: optics);
     final id = state['selected'] as String?;

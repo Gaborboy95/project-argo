@@ -6,7 +6,7 @@ import 'package:argo/core/projection/projection_service.dart';
 import 'package:argo/core/projection/projection_types.dart';
 import 'package:argo/core/diagnostics/service_failure.dart';
 import 'package:argo/features/settings/carplay_settings_card.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -172,6 +172,37 @@ void main() {
     },
   );
 
+  testWidgets(
+    'CarPlay map appearance configures the next session independently',
+    (tester) async {
+      final service = _Settings();
+      addTearDown(service.close);
+      final settings = service.current['settings'] as Map;
+      settings['appearance'] = {'ui': 'night', 'map': 'phone'};
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: CarPlaySettingsCard(service: service),
+            ),
+          ),
+        ),
+      );
+      final map = find.byKey(const ValueKey('carplay-map-phone'));
+      await tester.ensureVisible(map);
+      await tester.tap(map);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Day').last);
+      await tester.pumpAndSettle();
+      expect(service.requests.single, {
+        'appearance': {'map': 'day'},
+      });
+      expect(find.byKey(const ValueKey('carplay-ui-night')), findsOneWidget);
+      expect(find.byKey(const ValueKey('carplay-map-day')), findsOneWidget);
+      expect((service.connects, service.disconnects), (0, 0));
+    },
+  );
+
   testWidgets('connection method selects the native wireless transport', (
     tester,
   ) async {
@@ -249,7 +280,12 @@ class _Settings extends CarPlaySettingsService {
   @override
   Future<void> configure(Map<String, Object?> settings) async {
     requests.add(settings);
-    (current['settings'] as Map).addAll(settings);
+    final saved = current['settings'] as Map;
+    if (settings['appearance'] case final Map change) {
+      (saved['appearance'] as Map).addAll(change);
+    } else {
+      saved.addAll(settings);
+    }
     events.add(null);
   }
 
