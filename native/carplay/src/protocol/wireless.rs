@@ -1,9 +1,9 @@
 //! Bluetooth iAP2 bring-up using LIVI's reliable link engine. The RFCOMM
 //! descriptor and AirPlay/AP resources belong to the caller, not this module.
-//! Wire research and vendored engine: f-io/LIVI bfbea31e; see vendor notices.
+//! Wire research and vendored engine: f-io/LIVI 60e2d657; see vendor notices.
 use super::{Error as ProtocolError, csm, now_playing, wired};
 use crate::link::LinkClient;
-use iap2_link::{CONTROL_SESSION_ID, Event, LinkConfig, LinkEngine, LinkState};
+use iap2_link::{CONTROL_SESSION_ID, Event, LinkConfig, LinkEngine, LinkError, LinkState};
 use std::{collections::VecDeque, io, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -31,14 +31,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Control<S> {
         tunnel: bool,
     ) -> Self {
         let updates = now_playing::Updates::new(updates);
-        let mut engine = LinkEngine::new(LinkConfig {
-            max_outgoing: 4,
+        // Retain the Bluetooth timings negotiated by the deployed receiver.
+        let config = LinkConfig {
+            retransmit_timeout_ms: 4000,
+            ack_timeout_ms: 500,
+            max_retransmits: 4,
+            max_cumulative_acks: 3,
             control_version: 2,
             zero_ack: tunnel,
             ..LinkConfig::default()
-        });
+        };
         // Only implemented sessions are advertised. Artwork remains optional.
-        engine.lsp.sessions.retain(|s| {
+        let mut engine = LinkEngine::with_sessions(config, |s| {
             s.id == CONTROL_SESSION_ID
                 || updates.available() && s.id == now_playing::FILE_TRANSFER_SESSION
         });
@@ -67,14 +71,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Control<S> {
     }
 
     async fn send(&mut self, message: csm::Message) -> Result<(), wired::Error> {
-        let maximum = usize::from(self.engine.lsp.max_len);
-        if maximum < 64 {
+        if self.engine.link_params().max_packet_len < 64 {
             return Err(ProtocolError::Bounds.into());
         }
-        for part in message.encode()?.chunks(maximum - 10) {
-            self.engine
-                .send(CONTROL_SESSION_ID, part.to_vec(), self.now());
-        }
+        self.engine
+            .send(CONTROL_SESSION_ID, message.encode()?, self.now());
         self.flush().await
     }
 
@@ -121,10 +122,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Control<S> {
                 _ = tokio::time::sleep(delay) => {}
             }
             self.engine.advance_time(self.now());
+            let params = self.engine.link_params();
             if self.engine.state() == LinkState::Normal
-                && (self.engine.lsp.max_len < 64
-                    || !(1..=127).contains(&self.engine.lsp.max_outgoing)
-                    || !self.engine.lsp.sessions.iter().any(|s| {
+                && (params.max_packet_len < 64
+                    || !params.sessions.iter().any(|s| {
                         s.id == CONTROL_SESSION_ID && s.kind == 0 && (1..=2).contains(&s.version)
                     }))
             {
@@ -132,10 +133,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Control<S> {
                 // material, certificate, or network credentials.
                 eprintln!(
                     "CarPlay unsupported Bluetooth link parameters: frame={}, window={}, session_count={}, sessions={:?}",
-                    self.engine.lsp.max_len,
-                    self.engine.lsp.max_outgoing,
-                    self.engine.lsp.sessions.len(),
-                    &self.engine.lsp.sessions[..self.engine.lsp.sessions.len().min(8)],
+                    params.max_packet_len,
+                    params.max_outstanding,
+                    params.sessions.len(),
+                    &params.sessions[..params.sessions.len().min(8)],
                 );
                 return Err(ProtocolError::Unsupported.into());
             }
@@ -143,10 +144,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Control<S> {
                 self.negotiated = true;
                 eprintln!(
                     "CarPlay Bluetooth link ready: frame={}, window={}, session_count={}, sessions={:?}",
-                    self.engine.lsp.max_len,
-                    self.engine.lsp.max_outgoing,
-                    self.engine.lsp.sessions.len(),
-                    &self.engine.lsp.sessions[..self.engine.lsp.sessions.len().min(8)],
+                    params.max_packet_len,
+                    params.max_outstanding,
+                    params.sessions.len(),
+                    &params.sessions[..params.sessions.len().min(8)],
                 );
             }
             while let Some(event) = self.engine.poll_event() {
@@ -183,7 +184,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Control<S> {
                     Event::FileTransfer(bytes)
                         if self
                             .engine
-                            .lsp
+                            .link_params()
                             .sessions
                             .iter()
                             .any(|s| s.id == now_playing::FILE_TRANSFER_SESSION && s.kind == 1) =>
@@ -193,6 +194,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Control<S> {
                                 .send(now_playing::FILE_TRANSFER_SESSION, reply, self.now());
                         }
                     }
+                    Event::Dead {
+                        reason: Some(LinkError::InvalidWindow),
+                    } => return Err(ProtocolError::Unsupported.into()),
                     Event::Dead { .. } => return Err(ProtocolError::Rejected.into()),
                     _ => {}
                 }
@@ -275,7 +279,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     authenticate(control, link, identity, state).await?;
     let artwork = control
         .engine
-        .lsp
+        .link_params()
         .sessions
         .iter()
         .any(|s| s.id == now_playing::FILE_TRANSFER_SESSION && s.kind == 1 && s.version == 2);
@@ -526,7 +530,7 @@ async fn tunnel_session<S: AsyncRead + AsyncWrite + Unpin>(
     authenticate(control, link, identity, state).await?;
     let artwork = control
         .engine
-        .lsp
+        .link_params()
         .sessions
         .iter()
         .any(|s| s.id == now_playing::FILE_TRANSFER_SESSION && s.kind == 1 && s.version == 2);
@@ -660,7 +664,7 @@ mod handover_tests {
         assert!(
             initial
                 .windows(6)
-                .any(|bytes| bytes == iap2_link::IAP2_MARKER)
+                .any(|bytes| bytes == iap2_link::DETECT_MARKER)
         );
         for _ in 0..4 {
             tokio::task::yield_now().await;

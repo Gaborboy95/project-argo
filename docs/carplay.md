@@ -619,7 +619,7 @@ socket cleanup and managed clean markers. None establishes iPhone/panel acceptan
 
 Heavily informed by **f-io / Lasse Heitgres — LIVI**. Initial protocol research
 used `a23dc0c5fcdb6d069c679eddfd73298e58f44783` (9.0.0); the vendored reliable
-iAP2 engine is from `bfbea31ee624ddce84bfa96ce49d4663e6cdeca7`.
+iAP2 engine is adapted from LIVI 10.6.0 at `60e2d6572e775d81e6529cbef2a08e85c17b4ce3`.
 See [CREDITS.md](../CREDITS.md) and the [architecture/license review](carplay-livi-review.md).
 Its GPL license, attribution notice and corresponding source accompany native
 distribution. No upstream endorsement is implied.

@@ -14,7 +14,8 @@ provider. See [configuration and source provenance](carplay.md#file-backed-carpl
 
 The earlier interoperability review used [LIVI at
 bfbea31ee624ddce84bfa96ce49d4663e6cdeca7](https://github.com/f-io/LIVI/tree/bfbea31ee624ddce84bfa96ce49d4663e6cdeca7)
-on 2026-11-07. The vendored standalone iAP2 link engine retains that revision.
+on 2026-11-07. The vendored iAP2 link engine was updated on 2026-11-29 to
+[LIVI 10.6.0](https://github.com/f-io/LIVI/tree/60e2d6572e775d81e6529cbef2a08e85c17b4ce3/native/crates/iap2-link).
 
 The original interoperability research used [LIVI 9.0.0 at
 a23dc0c5fcdb6d069c679eddfd73298e58f44783](https://github.com/f-io/LIVI/tree/a23dc0c5fcdb6d069c679eddfd73298e58f44783).
@@ -61,7 +62,7 @@ integration with existing focus/capture policy, not new Dart media paths.
 | Stalled wired startup | [recovery fix `ab133cd`](https://github.com/f-io/LIVI/commit/ab133cdaf73e2434682d319844709a79459befb0), current `livi-cp/src/manager.rs` | Upstream waits for main video before showing projection, limits start retries and resets a stuck phone's USB once. Argo already retains connection UI until video is ready and has bounded startup deadlines. A physical USB reset is not adopted: it needs integration with Argo's separate privileged USB lease and cleanup ownership. |
 | UI input ownership | [focus fix `c33e4fb`](https://github.com/f-io/LIVI/commit/c33e4fb3a8ae3e59c6eacc2e74817bbeb120647d), `livi-ui/src/main.rs` | Navigation and modals must explicitly transfer input ownership. Existing Argo gesture cancellation and stable native view ownership remain the integration boundary. |
 | Wireless Link topology | [dongle accessory removal `c85b50f`](https://github.com/f-io/LIVI/commit/c85b50f80ce503fedfee1728f17756358c839c8a), `livi-helper/src/bluez.rs`, `livi-runtime/src/bt.rs` | Current Linux wireless CarPlay uses HCI on TCP5002, a host VHCI adapter and BlueZ iAP2 profiles. The old TCP5004/5005 handoff services have been removed; production startup must not depend on them. |
-| Reliable Bluetooth iAP2 | [`iap2-link/src/lib.rs`](https://github.com/f-io/LIVI/blob/bfbea31ee624ddce84bfa96ce49d4663e6cdeca7/native/crates/iap2-link/src/lib.rs), `livi-runtime/src/livi_sock.rs` | Bluetooth uses acknowledgement windows, retries and sequence recovery. Argo vendors this engine and uses it for wireless bring-up; its wired zero-ACK control path stays separate. |
+| Reliable Bluetooth iAP2 | [`iap2-link/src/lib.rs`](https://github.com/f-io/LIVI/blob/60e2d6572e775d81e6529cbef2a08e85c17b4ce3/native/crates/iap2-link/src/lib.rs), `livi-runtime/src/livi_sock.rs` | Bluetooth uses acknowledgement windows, retries and sequence recovery. Argo vendors this engine and uses it for wireless bring-up; its wired zero-ACK control path stays separate. |
 | HCI loss detection | [tunnel sharing `2562d3d`](https://github.com/f-io/LIVI/commit/2562d3d52a5e7996d67edff2d9cc7e6dccbcaba7), `livi-net/src/tunnel.rs` | Argo's HCI tunnel enables short TCP keepalive and a three-second TCP user timeout so a vanished Link can release its virtual controller. No host-wide Bluetooth restart is required. |
 
 The CarPlay geometry wire contract is `displays[].viewAreas[]` with
@@ -208,14 +209,14 @@ repository-wide license declaration; the existing projection Cargo workspace
 declares MIT for that workspace, which does not establish a whole-repository
 license. This work does not choose a license for the rest of Argo.
 
-`native/carplay/vendor/livi-iap2-link` contains the unchanged upstream
-`native/crates/iap2-link/src/lib.rs` and `tests/engine.rs` from `bfbea31`, with
+`native/carplay/vendor/livi-iap2-link` contains the upstream iAP2 `src/lib.rs`,
+`src/frame.rs` and `tests/engine.rs` from `60e2d657`, with
 their SPDX notices and full `LICENSE`/`NOTICE`. Its local README records the full
-revision and the small Cargo manifest adaptation. The `argo-carplay` package now
+revision, local session selection and window validation, and its standalone Cargo manifest. The `argo-carplay` package now
 declares GPL-3.0-or-later and includes those license/notice texts. Argo's other
 wireless adapters use the researched protocol and synthetic fixtures. The physical
 Link compatibility service in `native/link-mfid` additionally adapts upstream
-`iap2-mfi` and `livi-net` from the same revision. It includes GPL/NOTICE, patch
+`iap2-mfi` and `livi-net` from the earlier `bfbea31` revision. It includes GPL/NOTICE, patch
 provenance and a complete source archive in the custom firmware; the unused file
 authentication backend and its synthetic key/certificate fixtures are omitted.
 No phone

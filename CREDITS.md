@@ -10,8 +10,8 @@ and LIVI Link interoperability. Thank you to f-io and the LIVI contributors for
 making this work available to the community.
 
 Upstream project: [f-io/LIVI](https://github.com/f-io/LIVI).
-Vendored Link/iAP2 reference revision: `bfbea31ee624ddce84bfa96ce49d4663e6cdeca7`
-(`10.5.0-dev`, Rust; reviewed 2026-11-07). Original protocol research:
+Vendored iAP2 link engine: `60e2d6572e775d81e6529cbef2a08e85c17b4ce3`
+(LIVI 10.6.0, reviewed 2026-11-29). Original protocol research:
 `a23dc0c5fcdb6d069c679eddfd73298e58f44783` (`9.0.0`).
 LIVI is GPL-3.0-or-later, copyright 2025–2026 Lasse Heitgres, with the attribution
 term recorded in its `NOTICE`.
@@ -19,7 +19,7 @@ term recorded in its `NOTICE`.
 **Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)**
 
 The wireless CarPlay integration includes the upstream `iap2-link` engine and
-its tests at the exact revision above, under
+its tests from that revision, with local session selection and sequence-window checks, under
 [`native/carplay/vendor/livi-iap2-link`](native/carplay/vendor/livi-iap2-link).
 Its copyright, full GPL license, additional notice and file provenance are
 retained. The native `argo-carplay` component is GPL-3.0-or-later; distributions
