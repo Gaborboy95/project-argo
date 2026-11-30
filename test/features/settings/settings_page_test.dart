@@ -1,3 +1,4 @@
+import 'package:argo/app/shell/dashboard_app_sheet.dart';
 import 'package:argo/core/projection/carplay_settings_service.dart';
 
 import 'dart:async';
@@ -20,6 +21,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Audio extends Fake implements AudioService {
+  double? committedVolume;
+  @override
+  Future<void> setMasterVolume(double value) async {
+    committedVolume = value;
+  }
+
   @override
   Stream<AudioSnapshot> get changes => const Stream.empty();
   @override
@@ -60,6 +67,117 @@ class _Connectivity extends Fake implements ConnectivityService {
 }
 
 void main() {
+  Future<SettingsService> openSheet(
+    WidgetTester tester, {
+    required VoidCallback onClose,
+    required _Audio audio,
+    double splitFraction = 0,
+  }) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 500);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final settings = await SettingsService.load(
+      schema: AppSettingKeys.createSchema(),
+      store: _Store(),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DashboardAppSheet(
+            label: 'Settings',
+            splitFraction: splitFraction,
+            onClose: onClose,
+            child: SettingsPage(
+              audio: audio,
+              settings: settings,
+              camera: UnavailableCameraService('No capture device'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return settings;
+  }
+
+  for (final fromMargin in [true, false]) {
+    final surface = fromMargin ? 'outer margin' : 'empty Camera content';
+    testWidgets('pulling the Settings $surface closes the sheet', (
+      tester,
+    ) async {
+      var closes = 0;
+      final settings = await openSheet(
+        tester,
+        onClose: () => closes++,
+        audio: _Audio(),
+        splitFraction: fromMargin ? 0 : .3,
+      );
+      await tester.tap(find.text('Camera'));
+      await tester.pumpAndSettle();
+      final toggle = find.widgetWithText(
+        SwitchListTile,
+        'Show rear camera in reverse',
+      );
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(settings.get(AppSettingKeys.showCameraInReverse), isFalse);
+      expect(closes, 0);
+
+      final content = tester.getRect(
+        find.byKey(const PageStorageKey(('settings-section-scroll', 'Camera'))),
+      );
+      final origin = fromMargin
+          ? tester.getRect(find.byType(SettingsPage)).topLeft +
+                const Offset(5, 100)
+          : Offset(content.center.dx, tester.getRect(toggle).bottom + 24);
+      if (!fromMargin) expect(content.contains(origin), isTrue);
+      await tester.dragFrom(origin, const Offset(0, 110));
+      await tester.pumpAndSettle();
+      expect(closes, 1);
+      await tester.pumpWidget(const SizedBox());
+      await settings.close();
+    });
+  }
+
+  testWidgets('Settings scrolling and horizontal volume drag retain control', (
+    tester,
+  ) async {
+    var closes = 0;
+    final audio = _Audio();
+    final settings = await openSheet(
+      tester,
+      onClose: () => closes++,
+      audio: audio,
+    );
+    final slider = find.byType(Slider).first;
+    await tester.ensureVisible(slider);
+    await tester.drag(slider, const Offset(80, 0));
+    await tester.pumpAndSettle();
+    expect(audio.committedVolume, greaterThan(.44));
+
+    await tester.tap(find.text('Appearance'));
+    await tester.pumpAndSettle();
+    final section = find.byKey(
+      const PageStorageKey(('settings-section-scroll', 'Appearance')),
+    );
+    final scrollable = find
+        .descendant(of: section, matching: find.byType(Scrollable))
+        .first;
+    final position = tester.state<ScrollableState>(scrollable).position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    await tester.drag(section, const Offset(0, -120));
+    await tester.pumpAndSettle();
+    final afterUp = position.pixels;
+    expect(afterUp, greaterThan(0));
+    await tester.drag(section, const Offset(0, 90));
+    await tester.pumpAndSettle();
+    expect(position.pixels, lessThan(afterUp));
+    expect(closes, 0);
+    await tester.pumpWidget(const SizedBox());
+    await settings.close();
+  });
+
   testWidgets('Camera settings can disable automatic reverse', (tester) async {
     final settings = await SettingsService.load(
       schema: AppSettingKeys.createSchema(),

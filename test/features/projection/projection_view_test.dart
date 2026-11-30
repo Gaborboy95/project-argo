@@ -89,8 +89,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byTooltip('Expand media'), findsNothing);
       expect(cue, findsOneWidget);
-      await tester.tap(find.byTooltip('Settings'));
+      final car = find.byTooltip('Settings');
+      final handle = find.byKey(const ValueKey('app-handle-settings'));
+      bool homeInputBlocked() => tester
+          .widget<ProjectionInputScope>(
+            find
+                .ancestor(
+                  of: find.text('home content'),
+                  matching: find.byType(ProjectionInputScope),
+                )
+                .first,
+          )
+          .blocked;
+      expect(homeInputBlocked(), isFalse);
+      final pull = await tester.startGesture(tester.getCenter(car));
+      await pull.moveBy(const Offset(0, -95));
+      await tester.pump();
+      expect(homeInputBlocked(), isTrue);
+      expect(tester.getTopLeft(handle).dy, closeTo(dock.top - 95, 1));
+      await pull.cancel();
       await tester.pumpAndSettle();
+      expect(homeInputBlocked(), isFalse);
+      expect(handle, findsNothing);
+      await tester.drag(car, const Offset(0, -130));
+      await tester.pumpAndSettle();
+      final draggedTop = tester.getTopLeft(handle).dy;
+      expect(draggedTop, greaterThan(0));
+      expect(homeInputBlocked(), isTrue);
+      expect(service.visibility, isEmpty);
+      await tester.tap(car);
+      await tester.pumpAndSettle();
+      await tester.tap(car);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(handle).dy, draggedTop);
       expect(find.text('settings content'), findsOneWidget);
       expect(cue, findsOneWidget);
       expect(tester.getRect(cue).bottom, lessThan(dock.top));
@@ -217,7 +248,11 @@ void main() {
     service.buttonHold = Completer<void>();
     await tester.tap(find.text('Open navigation'));
     await tester.pumpAndSettle();
-    await showPhone('iphone', cp, {nav, guidance, ProjectionInputButton.zoomOut});
+    await showPhone('iphone', cp, {
+      nav,
+      guidance,
+      ProjectionInputButton.zoomOut,
+    });
     service.buttonHold!.complete();
     await tester.pumpAndSettle();
     expect(service.buttonEvents.last, ('android', nav, false));
@@ -232,7 +267,11 @@ void main() {
     await openApps();
     await tester.tap(find.text('Zoom out'));
     await tester.pumpAndSettle();
-    expect(service.buttonEvents.last, ('iphone', ProjectionInputButton.zoomOut, false));
+    expect(service.buttonEvents.last, (
+      'iphone',
+      ProjectionInputButton.zoomOut,
+      false,
+    ));
     await openApps();
     await tester.tap(find.text('Media'));
     await tester.pumpAndSettle();
@@ -940,7 +979,10 @@ void main() {
       await tester.pumpAndSettle();
       final handle = find.byKey(const ValueKey('app-handle-Media'));
       expect(handle, findsOneWidget);
-      expect(tester.layers.whereType<PlatformViewLayer>().single.viewId, nativeId);
+      expect(
+        tester.layers.whereType<PlatformViewLayer>().single.viewId,
+        nativeId,
+      );
       expect(tester.getRect(find.byType(PlatformViewSurface)), beforeRect);
       expect(tester.getTopLeft(handle).dy, greaterThan(initialClient.top));
       final touchesBeforeSheet = backend.touches.length;
@@ -956,7 +998,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(handle, findsNothing);
       expect(backend.touches.length, touchesBeforeSheet);
-      expect(tester.layers.whereType<PlatformViewLayer>().single.viewId, nativeId);
+      expect(
+        tester.layers.whereType<PlatformViewLayer>().single.viewId,
+        nativeId,
+      );
       expect(service.visibility, beforeVisibility);
       expect(service.activations, ['session']);
       final heldModal = await tester.startGesture(

@@ -7,6 +7,27 @@ abstract final class ArgoSpacing {
   static const transition = Duration(milliseconds: 180);
 }
 
+/// Optional sheet gesture surface behind otherwise unclaimed page space.
+class SheetDragBackground extends InheritedWidget {
+  const SheetDragBackground({
+    super.key,
+    required this.region,
+    required super.child,
+  });
+  final Widget region;
+
+  static Widget behind(BuildContext context, Widget foreground) {
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<SheetDragBackground>();
+    if (scope == null) return foreground;
+    return Stack(fit: StackFit.expand, children: [scope.region, foreground]);
+  }
+
+  @override
+  bool updateShouldNotify(SheetDragBackground oldWidget) =>
+      region != oldWidget.region;
+}
+
 class ArgoPage extends StatelessWidget {
   const ArgoPage({
     super.key,

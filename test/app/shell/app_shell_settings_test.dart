@@ -49,6 +49,72 @@ void main() {
     expect(DashboardGeometry(const Size(1000, 900)).closedMediaHeight, 96);
   });
 
+  testWidgets('car icon pulls the same settings page in step with the finger', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final harness = await _createHarness();
+    await tester.pumpWidget(harness.widget);
+    await tester.pumpAndSettle();
+    final car = find.byTooltip('Settings');
+    final handle = find.byKey(const ValueKey('app-handle-settings'));
+    final dockTop = tester
+        .getTopLeft(find.byKey(const ValueKey('fixed-dashboard-dock')))
+        .dy;
+    final pull = await tester.startGesture(tester.getCenter(car));
+    await pull.moveBy(const Offset(0, -40));
+    await tester.pump();
+    expect(tester.getTopLeft(handle).dy, closeTo(dockTop - 40, 1));
+    await pull.moveBy(const Offset(0, -75));
+    await tester.pump();
+    expect(tester.getTopLeft(handle).dy, closeTo(dockTop - 115, 1));
+    await pull.moveBy(const Offset(0, 32));
+    await tester.pump();
+    expect(tester.getTopLeft(handle).dy, closeTo(dockTop - 83, 1));
+    expect(harness.settings.get(AppSettingKeys.lastModule), isNot('settings'));
+    await pull.up();
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(handle).dy, 0);
+    expect(find.text('settings page'), findsOneWidget);
+    expect(harness.settings.get(AppSettingKeys.lastModule), 'settings');
+    await tester.tap(car);
+    await tester.pumpAndSettle();
+    expect(find.text('home page'), findsOneWidget);
+    await tester.tap(car);
+    await tester.pumpAndSettle();
+    expect(find.text('settings page'), findsOneWidget);
+    expect(tester.getTopLeft(handle).dy, 0);
+    await tester.pumpWidget(const SizedBox());
+    await harness.settings.close();
+  });
+
+  testWidgets(
+    'canceled car pull preserves the previous module and stored route',
+    (tester) async {
+      final harness = await _createHarness(storedModuleId: 'climate');
+      await tester.pumpWidget(harness.widget);
+      await tester.pumpAndSettle();
+      final car = find.byTooltip('Settings');
+      final pull = await tester.startGesture(tester.getCenter(car));
+      await pull.moveBy(const Offset(0, -109));
+      await tester.pump();
+      expect(find.text('climate page'), findsOneWidget);
+      expect(find.text('settings page'), findsOneWidget);
+      await pull.cancel();
+      await tester.pumpAndSettle();
+      expect(find.text('settings page'), findsNothing);
+      expect(find.text('climate page'), findsOneWidget);
+      await tester.drag(car, const Offset(0, 38));
+      await tester.pumpAndSettle();
+      expect(harness.settings.get(AppSettingKeys.lastModule), 'climate');
+      expect(harness.store.writeCount, 0);
+      await tester.pumpWidget(const SizedBox());
+      await harness.settings.close();
+    },
+  );
   testWidgets(
     'portrait keeps essential dock actions visible inside safe area',
     (tester) async {
@@ -489,7 +555,8 @@ Future<_Harness> _createHarness({
   final modules = AppModuleRegistry()
     ..register(_module('home'))
     ..register(_module('climate'))
-    ..register(_module('camera'));
+    ..register(_module('camera'))
+    ..register(_module('settings'));
   final environment = ArgoEnvironment(
     services: services,
     moduleRegistry: modules,

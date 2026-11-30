@@ -3,11 +3,11 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import 'dashboard_panel.dart';
+import '../../features/shared/argo_components.dart';
 
 enum _SheetStop { full, split, closed }
 
-/// Local app gestures begin on the handle, leaving the page's own controls
-/// and the native projection surface with their respective touch owners.
+/// Local app sheets can be dragged by their handle and opted-in background areas.
 class DashboardAppSheet extends StatefulWidget {
   const DashboardAppSheet({
     super.key,
@@ -69,7 +69,7 @@ class _DashboardAppSheetState extends State<DashboardAppSheet>
         });
   }
 
-  void _end(double velocity, double height) {
+  void _end(double velocity, double height, {required bool background}) {
     final start = _dragStart;
     _dragStart = null;
     if (start == null) return;
@@ -83,6 +83,7 @@ class _DashboardAppSheetState extends State<DashboardAppSheet>
         : 0;
     if (direction > 0) {
       final returnToSplit =
+          !background &&
           _stop == _SheetStop.full &&
           splitHeight > 0 &&
           _position.value * height < splitHeight + 64;
@@ -91,6 +92,30 @@ class _DashboardAppSheetState extends State<DashboardAppSheet>
       _settle(direction < 0 ? _SheetStop.full : _stop);
     }
   }
+
+  Widget _region(Widget child, {Key? key, bool background = false}) =>
+      PanelDragRegion(
+        key: key,
+        onStart: () {
+          if (_stop == _SheetStop.closed) return;
+          _position.stop();
+          _dragStart = _position.value;
+        },
+        onUpdate: (delta) {
+          final height = context.size?.height ?? 0;
+          if (_dragStart != null && height > 0) {
+            _position.value += delta / height;
+          }
+        },
+        onEnd: (velocity) =>
+            _end(velocity, context.size!.height, background: background),
+        onCancel: () {
+          if (_dragStart == null) return;
+          _dragStart = null;
+          _settle(_stop);
+        },
+        child: child,
+      );
 
   @override
   void dispose() {
@@ -131,26 +156,9 @@ class _DashboardAppSheetState extends State<DashboardAppSheet>
           clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
-              PanelDragRegion(
+              _region(
                 key: ValueKey('app-handle-${widget.label}'),
-                onStart: () {
-                  if (_stop == _SheetStop.closed) return;
-                  _position.stop();
-                  _dragStart = _position.value;
-                },
-                onUpdate: (delta) {
-                  if (_dragStart != null && box.maxHeight > 0) {
-                    _position.value += delta / box.maxHeight;
-                  }
-                },
-                onEnd: (velocity) => _end(velocity, box.maxHeight),
-                onCancel: () {
-                  if (_dragStart != null) {
-                    _dragStart = null;
-                    _settle(_stop);
-                  }
-                },
-                child: SizedBox(
+                SizedBox(
                   height: 48,
                   child: Stack(
                     alignment: Alignment.center,
@@ -195,7 +203,12 @@ class _DashboardAppSheetState extends State<DashboardAppSheet>
                   ),
                 ),
               ),
-              Expanded(child: widget.child),
+              Expanded(
+                child: SheetDragBackground(
+                  region: _region(const SizedBox.expand(), background: true),
+                  child: widget.child,
+                ),
+              ),
             ],
           ),
         ),

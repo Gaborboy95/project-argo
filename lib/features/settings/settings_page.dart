@@ -298,6 +298,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 width: (constraints.maxWidth * .25).clamp(156.0, 220.0),
                 child: ListView(
                   key: const PageStorageKey('settings-navigation-scroll'),
+                  hitTestBehavior: HitTestBehavior.deferToChild,
                   children: [
                     for (var i = 0; i < sections.length; i++) destination(i),
                   ],
@@ -363,53 +364,62 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(24),
-              child: ListView(
-                key: PageStorageKey((
-                  'settings-section-scroll',
-                  sections[index].$1,
-                )),
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                children: [
-                  if (sections[index].$1 == 'Application')
-                    Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: sections[index].$3,
-                    )
-                  else
-                    sections[index].$3,
-                ],
+              child: SheetDragBackground.behind(
+                context,
+                ListView(
+                  hitTestBehavior: HitTestBehavior.deferToChild,
+                  key: PageStorageKey((
+                    'settings-section-scroll',
+                    sections[index].$1,
+                  )),
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  children: [
+                    if (sections[index].$1 == 'Application')
+                      Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: sections[index].$3,
+                      )
+                    else
+                      sections[index].$3,
+                  ],
+                ),
               ),
             ),
           ),
         );
-        return Padding(
-          padding: EdgeInsets.all(padding),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(left: 6, bottom: 10),
-                child: Text(
-                  'Settings',
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    fontWeight: FontWeight.w500,
+        return SheetDragBackground.behind(
+          context,
+          Padding(
+            padding: EdgeInsets.all(padding),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 6, bottom: 10),
+                  child: IgnorePointer(
+                    child: Text(
+                      'Settings',
+                      style: theme.textTheme.headlineMedium?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-              if (!wide) ...[navigation, const SizedBox(height: 12)],
-              Expanded(
-                child: wide
-                    ? Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          navigation,
-                          const VerticalDivider(width: 16),
-                          Expanded(child: content),
-                        ],
-                      )
-                    : content,
-              ),
-            ],
+                if (!wide) ...[navigation, const SizedBox(height: 12)],
+                Expanded(
+                  child: wide
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            navigation,
+                            const VerticalDivider(width: 16),
+                            Expanded(child: content),
+                          ],
+                        )
+                      : content,
+                ),
+              ],
+            ),
           ),
         );
       },

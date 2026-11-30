@@ -11,6 +11,7 @@ import '../../core/settings/app_setting_keys.dart';
 import 'dashboard_app_tray.dart';
 import 'dashboard_volume.dart';
 import 'dashboard_temperature.dart';
+import 'dashboard_panel.dart';
 
 class DashboardDock extends StatelessWidget {
   const DashboardDock({
@@ -23,6 +24,9 @@ class DashboardDock extends StatelessWidget {
     required this.onMedia,
     required this.onApps,
     required this.onSettings,
+    required this.onSettingsPull,
+    required this.onSettingsRelease,
+    required this.onSettingsCancel,
     required this.onClimate,
     this.climate,
     this.camera,
@@ -49,6 +53,8 @@ class DashboardDock extends StatelessWidget {
   final ClimateService? climate;
   final bool home, mediaVisible, appsVisible;
   final VoidCallback onHome, onMedia, onApps, onSettings;
+  final ValueChanged<double> onSettingsPull, onSettingsRelease;
+  final VoidCallback onSettingsCancel;
   final ValueChanged<String> onClimate;
   final AudioService? audio;
   final ValueChanged<double?> onVolume;
@@ -86,14 +92,7 @@ class DashboardDock extends StatelessWidget {
                 height: 60,
                 child: Row(
                   children: [
-                    Expanded(
-                      child: _button(
-                        'Settings',
-                        Icons.directions_car_outlined,
-                        onSettings,
-                        selected: activeModule == 'settings',
-                      ),
-                    ),
+                    Expanded(child: _settingsButton()),
                     Expanded(flex: 4, child: _navigation()),
                   ],
                 ),
@@ -109,12 +108,7 @@ class DashboardDock extends StatelessWidget {
             child: Row(
               children: [
                 SizedBox(width: 20 * scale),
-                _button(
-                  'Settings',
-                  Icons.directions_car_outlined,
-                  onSettings,
-                  selected: activeModule == 'settings',
-                ),
+                _settingsButton(),
                 Expanded(child: _temperature('Left', 'front_left')),
                 const VerticalDivider(width: 1, indent: 22, endIndent: 22),
                 SizedBox(width: 320 * scale, child: _navigation()),
@@ -131,6 +125,17 @@ class DashboardDock extends StatelessWidget {
           ),
         );
       },
+    ),
+  );
+  Widget _settingsButton() => PanelDragRegion(
+    onUpdate: onSettingsPull,
+    onEnd: onSettingsRelease,
+    onCancel: onSettingsCancel,
+    child: _button(
+      'Settings',
+      Icons.directions_car_outlined,
+      onSettings,
+      selected: activeModule == 'settings',
     ),
   );
   Widget _volume() =>

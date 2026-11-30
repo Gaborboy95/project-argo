@@ -54,7 +54,8 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell>
+    with SingleTickerProviderStateMixin {
   late int _selectedIndex;
   ProjectionService? _projection;
   StreamSubscription<ProjectionSnapshot>? _projectionSubscription;
@@ -149,6 +150,66 @@ class _AppShellState extends State<AppShell> {
     _editingDock = false;
   });
   final _contentKey = GlobalKey();
+  final _settingsPageKey = GlobalKey();
+  late final _settingsReveal = AnimationController.unbounded(vsync: this);
+  double? _settingsTravel;
+
+  void _pullSettings(double delta, Size viewport) {
+    if (_reverseOwnsPresentation) return;
+    if (_settingsTravel == null) {
+      if (delta >= 0 ||
+          !widget.environment.moduleRegistry.modules.any(
+            (m) => m.id == 'settings',
+          ) ||
+          widget.environment.moduleRegistry.modules[_selectedIndex].id ==
+              'settings') {
+        return;
+      }
+      final split = _canKeepBackdrop ? _split(viewport) : 0.0;
+      _settingsReveal.value = 0;
+      setState(() {
+        _settingsTravel = viewport.height * (1 - split);
+        _panel = null;
+        _editingDock = false;
+      });
+    }
+    _settingsReveal.value = (_settingsReveal.value - delta).clamp(
+      0.0,
+      _settingsTravel!,
+    );
+  }
+
+  bool get _canKeepBackdrop =>
+      (_home || _hasBackdrop) &&
+      projectionVideoUsable(_projection?.current.activeSession);
+  bool get _hasBackdrop =>
+      _backdropSession != null &&
+      _projection?.current.activeSession?.id == _backdropSession &&
+      projectionVideoUsable(_projection?.current.activeSession);
+  double _split(Size viewport) => viewport.height > viewport.width ? .30 : .12;
+
+  void _releaseSettings(double velocity, {bool cancel = false}) {
+    final travel = _settingsTravel;
+    if (travel == null) return;
+    final open =
+        !cancel &&
+        (velocity < -600 ||
+            velocity <= 600 &&
+                _settingsReveal.value >= travel.clamp(0.0, 64.0));
+    _settingsReveal
+        .animateTo(
+          open ? travel : 0,
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 190),
+          curve: Curves.easeOutCubic,
+        )
+        .then((_) {
+          if (!mounted || _settingsTravel == null) return;
+          setState(() => _settingsTravel = null);
+          if (open) _openApp('settings');
+        });
+  }
 
   SettingsService get _settings =>
       widget.environment.services.get<SettingsService>();
@@ -403,6 +464,7 @@ class _AppShellState extends State<AppShell> {
 
   @override
   void dispose() {
+    _settingsReveal.dispose();
     _vehicleInput?.detach(_handleVehicleInput);
     unawaited(_camera?.stop());
     unawaited(_automaticSubscription?.cancel());
@@ -526,7 +588,8 @@ class _AppShellState extends State<AppShell> {
                             ),
                           ),
                         ),
-                      if (_home &&
+                      if (_settingsTravel == null &&
+                          _home &&
                           !_mediaVisible &&
                           !_reverseOwnsPresentation &&
                           panel == null &&
@@ -549,6 +612,7 @@ class _AppShellState extends State<AppShell> {
                             DashboardGeometry.mediaEdgeGap,
                         child: Visibility(
                           visible:
+                              _settingsTravel == null &&
                               !_reverseOwnsPresentation &&
                               _mediaVisible &&
                               ((_panel == null &&
@@ -603,6 +667,7 @@ class _AppShellState extends State<AppShell> {
                           home: _home && !_modal,
                           appsVisible: _panel == 'apps',
                           mediaVisible:
+                              _settingsTravel == null &&
                               !_reverseOwnsPresentation &&
                               _mediaVisible &&
                               (_panel == 'media' ||
@@ -627,14 +692,18 @@ class _AppShellState extends State<AppShell> {
                             }
                           }),
                           onApps: () => _togglePanel('apps'),
-                          onSettings: () {
-                            _dismissPanel();
-                            _selectId(
-                              modules[_selectedIndex].id == 'settings'
-                                  ? 'home'
-                                  : 'settings',
-                            );
-                          },
+                          onSettingsPull: (delta) => _pullSettings(
+                            delta,
+                            Size(constraints.maxWidth, geometry.dockTop),
+                          ),
+                          onSettingsRelease: _releaseSettings,
+                          onSettingsCancel: () =>
+                              _releaseSettings(0, cancel: true),
+                          onSettings: () => _openApp(
+                            modules[_selectedIndex].id == 'settings'
+                                ? 'home'
+                                : 'settings',
+                          ),
                           camera: _camera,
                           editing: _editingDock && _panel == 'apps',
                           favorites: [for (final id in _favorites) ?byId[id]],
@@ -905,12 +974,18 @@ class _AppShellState extends State<AppShell> {
     final home = modules.where((m) => m.id == 'home').firstOrNull;
     final selected = modules[_selectedIndex];
     final camera = selected.id == 'camera';
-    final hasBackdrop =
-        _backdropSession != null &&
-        _projection != null &&
-        _projection!.current.activeSession?.id == _backdropSession &&
-        projectionVideoUsable(_projection!.current.activeSession);
+    final hasBackdrop = _hasBackdrop;
     final sheet = !_home && !camera && home != null;
+    final settings = modules.where((m) => m.id == 'settings').firstOrNull;
+    final pull = _settingsTravel;
+    final settingsSheet = pull != null || (selected == settings && sheet);
+    final settingsPage = settings == null
+        ? null
+        : Builder(
+            key: _settingsPageKey,
+            builder: (context) =>
+                settings.builder(context, widget.environment.services),
+          );
     final pages = IndexedStack(
       key: _contentKey,
       index: _selectedIndex,
@@ -920,9 +995,11 @@ class _AppShellState extends State<AppShell> {
           ProjectionInputScope(
             key: ValueKey(m.id),
             active: m == selected,
-            blocked: _modal,
-            child: m == home
+            blocked: _modal || pull != null,
+            child: m == home || (m == settings && settingsSheet)
                 ? const SizedBox.shrink()
+                : m == settings
+                ? settingsPage!
                 : Builder(
                     builder: (context) => m.id == 'camera'
                         ? CameraActivityScope(
@@ -943,12 +1020,29 @@ class _AppShellState extends State<AppShell> {
     );
     return LayoutBuilder(
       builder: (context, bounds) {
-        final splitGuidance = hasBackdrop && selected.id != 'media'
-            ? activeNavigation(_projection?.current)?.$2
-            : null;
-        final splitFraction = hasBackdrop
-            ? (bounds.maxHeight > bounds.maxWidth ? .30 : .12)
-            : 0.0;
+        final splitFraction = hasBackdrop ? _split(bounds.biggest) : 0.0;
+        Widget appSheet(AppModule module, double split, Widget page) {
+          final guidance = split > 0 && module.id != 'media'
+              ? activeNavigation(_projection?.current)?.$2
+              : null;
+          return DashboardAppSheet(
+            key: ValueKey(module.id),
+            label: module.label,
+            splitFraction: split,
+            onClose: () => _openApp('home'),
+            child: Column(
+              children: [
+                if (guidance != null)
+                  SizedBox(
+                    height: 48,
+                    child: DashboardNavigationCard(guidance, singleLine: true),
+                  ),
+                Expanded(child: page),
+              ],
+            ),
+          );
+        }
+
         return Stack(
           fit: StackFit.expand,
           children: [
@@ -957,9 +1051,9 @@ class _AppShellState extends State<AppShell> {
                 offstage: !_home && !hasBackdrop,
                 child: ProjectionInputScope(
                   active: _home || hasBackdrop,
-                  blocked: _modal || !_home,
+                  blocked: _modal || !_home || pull != null,
                   child: ExcludeFocus(
-                    excluding: !_home,
+                    excluding: !_home || pull != null,
                     child: Builder(
                       builder: (context) =>
                           home.builder(context, widget.environment.services),
@@ -975,30 +1069,33 @@ class _AppShellState extends State<AppShell> {
               ),
             Positioned.fill(
               child: Offstage(
-                offstage: _home,
-                child: sheet
-                    ? DashboardAppSheet(
-                        key: ValueKey(selected.id),
-                        label: selected.label,
-                        splitFraction: splitFraction,
-                        onClose: () => _openApp('home'),
-                        child: Column(
-                          children: [
-                            if (splitGuidance != null)
-                              SizedBox(
-                                height: 48,
-                                child: DashboardNavigationCard(
-                                  splitGuidance,
-                                  singleLine: true,
-                                ),
-                              ),
-                            Expanded(child: pages),
-                          ],
-                        ),
-                      )
+                offstage: _home || (sheet && selected == settings),
+                child: sheet && selected != settings
+                    ? appSheet(selected, splitFraction, pages)
                     : pages,
               ),
             ),
+            if (settingsSheet && settingsPage != null)
+              AnimatedBuilder(
+                animation: _settingsReveal,
+                builder: (context, child) => Transform.translate(
+                  offset: Offset(
+                    0,
+                    pull == null ? 0 : pull - _settingsReveal.value,
+                  ),
+                  child: child,
+                ),
+                child: AbsorbPointer(
+                  absorbing: pull != null,
+                  child: appSheet(
+                    settings!,
+                    pull != null && _canKeepBackdrop
+                        ? _split(bounds.biggest)
+                        : splitFraction,
+                    settingsPage,
+                  ),
+                ),
+              ),
           ],
         );
       },
@@ -1027,6 +1124,10 @@ class _AppShellState extends State<AppShell> {
     bool automatic = false,
     CameraRole cameraRole = CameraRole.rear,
   }) {
+    if (_settingsTravel != null) {
+      _settingsReveal.stop();
+      setState(() => _settingsTravel = null);
+    }
     if (_projection case final ProjectionRecovery recovery) {
       recovery.invalidateRecovery();
     }
@@ -1074,9 +1175,7 @@ class _AppShellState extends State<AppShell> {
         !phoneRequested &&
         nextId != 'camera' &&
         nextId != 'home' &&
-        (_home || hadBackdrop) &&
-        _projection != null &&
-        projectionVideoUsable(_projection!.current.activeSession);
+        _canKeepBackdrop;
     final oldStream = (_home || hadBackdrop) && _projection != null
         ? mainProjectionStream(selectedProjectionSession(_projection!.current))
         : null;

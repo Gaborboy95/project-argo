@@ -30,6 +30,8 @@ subscriptions/controllers local to their presentation.
 [AppModuleRegistry](../lib/app/navigation/app_module_registry.dart) and
 [app_modules.dart](../lib/app/navigation/app_modules.dart) define Home, Vehicle,
 Parking, Media, Calls, Camera and Settings. Climate is a dock sheet, not a destination. The shell retains pages in an IndexedStack.
+Tap the car icon or pull it up to open Settings. Drag down on its title, side margins or unused list space to close it. Settings controls and scrollable lists handle their own gestures.
+
 Navigation away is not disposal. ProjectionInputScope explicitly communicates
 input ownership; hiding projection, replacing a session/stream and changing
 presentation geometry cancel accepted gestures. Stable `home` composes
