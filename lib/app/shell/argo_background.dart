@@ -8,5 +8,5 @@ class ArgoBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
-      ColoredBox(color: Theme.of(context).colorScheme.surface, child: child);
+      Material(color: Theme.of(context).colorScheme.surface, child: child);
 }

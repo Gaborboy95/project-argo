@@ -110,7 +110,7 @@ abstract final class AppSettingKeys {
   /// Opaque seed colour serialized as a six-digit RGB hex string.
   static final appearanceSeedColor = SettingKey<String>(
     id: 'appearance.seedColor',
-    defaultValue: '#6750A4',
+    defaultValue: '#005AC1',
     serialize: _serializeString,
     deserialize: (value) {
       if (value is String && RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(value)) {

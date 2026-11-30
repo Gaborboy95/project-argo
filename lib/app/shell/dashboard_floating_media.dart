@@ -34,33 +34,79 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
   );
   final _scroll = ScrollController();
   bool _dragging = false;
-  double get _travel => (widget.expandedHeight - widget.collapsedHeight).clamp(
-    1,
-    double.infinity,
-  );
+  late double _settled = widget.open ? 1 : 0;
+  double get _travel => widget.expandedHeight - widget.collapsedHeight;
+  bool get _hasMiddleStop => _travel >= 360;
 
-  void _snap(bool open) {
+  void _animate(double stop) {
+    _settled = stop;
     _extent.animateTo(
-      open ? 1 : 0,
-      duration: const Duration(milliseconds: 220),
+      stop,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
     );
-    if (open) {
+    if (stop == 0 && _scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  void _snap(double stop) {
+    _animate(stop);
+    if (stop > 0 && !widget.open) {
       widget.onOpen();
-    } else {
+    } else if (stop == 0 && widget.open) {
       widget.onClose();
     }
+  }
+
+  void _drag(double delta) {
+    if (delta > 0 && _scroll.hasClients && _scroll.offset > 0) {
+      final consumed = delta.clamp(0.0, _scroll.offset);
+      _scroll.jumpTo(_scroll.offset - consumed);
+      delta -= consumed;
+    }
+    if (delta == 0 || _travel <= 0) return;
+    final before = _extent.value;
+    _extent.value = (before - delta / _travel).clamp(0, 1);
+    if (_extent.value > 0 && !widget.open) widget.onOpen();
+    if (delta < 0 && _extent.value == 1 && _scroll.hasClients) {
+      final consumed = (_extent.value - before) * _travel;
+      _scroll.jumpTo(
+        (_scroll.offset - delta - consumed).clamp(
+          0,
+          _scroll.position.maxScrollExtent,
+        ),
+      );
+    }
+  }
+
+  void _release(double velocity) {
+    _dragging = false;
+    // A drag that only scrolls the expanded player cannot dismiss it.
+    if (_extent.value == 1 || _extent.value == 0) {
+      _snap(_extent.value);
+      return;
+    }
+    if (velocity.abs() >= 650) {
+      _snap(velocity < 0 ? 1 : 0);
+      return;
+    }
+    final stop = _hasMiddleStop
+        ? (_extent.value * 2).round() / 2
+        : _extent.value.roundToDouble();
+    _snap(stop);
   }
 
   @override
   void didUpdateWidget(covariant DashboardFloatingMedia oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.open != widget.open && !_dragging) {
-      _extent.animateTo(
-        widget.open ? 1 : 0,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-      );
+    if (oldWidget.open && !widget.open) {
+      _dragging = false;
+      _animate(0);
+    } else if (!_dragging &&
+        widget.open &&
+        (_settled == 0 || _settled == .5 && !_hasMiddleStop)) {
+      _animate(1);
     }
   }
 
@@ -76,7 +122,8 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
     animation: _extent,
     builder: (context, _) {
       final height = widget.collapsedHeight + _extent.value * _travel;
-      final blend = ((_extent.value - .15) / .55).clamp(0.0, 1.0);
+      final blend = ((_extent.value - .1) / .36).clamp(0.0, 1.0);
+      final colors = Theme.of(context).colorScheme;
       return SizedBox(
         key: const ValueKey('floating-media-surface'),
         height: height,
@@ -85,33 +132,21 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
             _dragging = true;
             _extent.stop();
           },
-          onUpdate: (dy) {
-            if (dy < 0 && _extent.value == 1 && _scroll.hasClients) {
-              _scroll.jumpTo(
-                (_scroll.offset - dy).clamp(
-                  0,
-                  _scroll.position.maxScrollExtent,
-                ),
-              );
-              return;
-            }
-            _extent.value = (_extent.value - dy / _travel).clamp(0, 1);
-            if (_extent.value > 0 && !widget.open) widget.onOpen();
-          },
-          onEnd: (velocity) {
-            _dragging = false;
-            _snap(velocity < -500 || (velocity < 500 && _extent.value > .4));
-          },
+          onUpdate: _drag,
+          onEnd: _release,
           onCancel: () {
             if (_dragging) {
               _dragging = false;
-              _snap(widget.open);
+              _snap(_settled);
             }
           },
           child: Material(
-            elevation: 6,
-            color: Theme.of(context).colorScheme.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(22),
+            elevation: 4,
+            color: colors.surfaceContainerHigh,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: colors.outlineVariant, width: .5),
+            ),
             clipBehavior: Clip.antiAlias,
             child: Stack(
               fit: StackFit.expand,
@@ -128,7 +163,7 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
                           child: DashboardMediaStrip(
                             media: widget.media,
                             scale: widget.scale,
-                            onOpen: () => _snap(true),
+                            onOpen: () => _snap(1),
                             dragEnabled: false,
                           ),
                         ),
@@ -148,7 +183,26 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
                           scale: widget.scale,
                           expanded: true,
                           onDevices: widget.onDevices,
-                          onDismiss: () => _snap(false),
+                          onDismiss: () => _snap(0),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (height >= 62)
+                  Positioned(
+                    top: 4,
+                    left: 0,
+                    right: 0,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: colors.onSurfaceVariant.withValues(
+                              alpha: .45,
+                            ),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                          child: const SizedBox(width: 34, height: 3),
                         ),
                       ),
                     ),

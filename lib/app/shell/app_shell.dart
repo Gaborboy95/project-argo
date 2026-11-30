@@ -571,8 +571,16 @@ class _AppShellState extends State<AppShell> {
                         child: DashboardDock(
                           key: const ValueKey('dashboard-dock'),
                           scale: scale,
-                          home: _home,
-                          mediaVisible: _mediaVisible,
+                          home: _home && !_modal,
+                          appsVisible: _panel == 'apps',
+                          mediaVisible:
+                              !_reverseOwnsPresentation &&
+                              _mediaVisible &&
+                              (_panel == 'media' ||
+                                  _panel == null &&
+                                      (_home ||
+                                          modules[_selectedIndex].id ==
+                                              'camera')),
                           onHome: () {
                             _dismissPanel();
                             _selectId('home');
@@ -606,7 +614,9 @@ class _AppShellState extends State<AppShell> {
                               if (!_favorites.contains(id) && byId[id] != null)
                                 byId[id]!,
                           ],
-                          activeModule: modules[_selectedIndex].id,
+                          activeModule: _modal
+                              ? ''
+                              : modules[_selectedIndex].id,
                           onOpenApp: _openApp,
                           onOpenTray: () => _editDock(false),
                           onEdit: () => _editDock(true),
@@ -809,9 +819,8 @@ class _AppShellState extends State<AppShell> {
     );
     return LayoutBuilder(
       builder: (context, bounds) {
-        final top = sheet && hasBackdrop
-            ? bounds.maxHeight *
-                  (bounds.maxHeight > bounds.maxWidth ? .30 : .12)
+        final splitFraction = hasBackdrop
+            ? (bounds.maxHeight > bounds.maxWidth ? .30 : .12)
             : 0.0;
         return Stack(
           fit: StackFit.expand,
@@ -834,17 +843,14 @@ class _AppShellState extends State<AppShell> {
                 dismissible: true,
                 onDismiss: () => _openApp('home'),
               ),
-            Positioned(
-              top: top,
-              left: 0,
-              right: 0,
-              bottom: 0,
+            Positioned.fill(
               child: Offstage(
                 offstage: _home,
                 child: sheet
                     ? DashboardAppSheet(
                         key: ValueKey(selected.id),
                         label: selected.label,
+                        splitFraction: splitFraction,
                         onClose: () => _openApp('home'),
                         child: pages,
                       )

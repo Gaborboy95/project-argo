@@ -18,6 +18,7 @@ class DashboardDock extends StatelessWidget {
     required this.scale,
     required this.home,
     required this.mediaVisible,
+    required this.appsVisible,
     required this.onHome,
     required this.onMedia,
     required this.onApps,
@@ -46,14 +47,18 @@ class DashboardDock extends StatelessWidget {
   final VoidCallback onEdit, onOpenTray;
   final void Function(String id, String? at) onPin;
   final ClimateService? climate;
-  final bool home, mediaVisible;
+  final bool home, mediaVisible, appsVisible;
   final VoidCallback onHome, onMedia, onApps, onSettings;
   final ValueChanged<String> onClimate;
   final AudioService? audio;
   final ValueChanged<double?> onVolume;
   @override
   Widget build(BuildContext context) => Material(
-    color: Theme.of(context).colorScheme.surfaceContainer,
+    color: Theme.of(context).colorScheme.surfaceContainerLowest,
+    shape: Border(
+      top: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+    ),
+
     child: LayoutBuilder(
       builder: (context, c) {
         if (c.maxWidth < 740 * scale && c.maxHeight >= 128) {
@@ -86,6 +91,7 @@ class DashboardDock extends StatelessWidget {
                         'Settings',
                         Icons.directions_car_outlined,
                         onSettings,
+                        selected: activeModule == 'settings',
                       ),
                     ),
                     Expanded(flex: 4, child: _navigation()),
@@ -103,7 +109,12 @@ class DashboardDock extends StatelessWidget {
             child: Row(
               children: [
                 SizedBox(width: 20 * scale),
-                _button('Settings', Icons.directions_car_outlined, onSettings),
+                _button(
+                  'Settings',
+                  Icons.directions_car_outlined,
+                  onSettings,
+                  selected: activeModule == 'settings',
+                ),
                 Expanded(child: _temperature('Left', 'front_left')),
                 const VerticalDivider(width: 1, indent: 22, endIndent: 22),
                 SizedBox(width: 320 * scale, child: _navigation()),
@@ -201,6 +212,10 @@ class DashboardDock extends StatelessWidget {
                     button(snapshot.data?.rearUsable == true),
               )
             : button(true);
+        final marked = _DockSelection(
+          selected: activeModule == m.id && !editing,
+          child: child,
+        );
         return slot(
           favorite
               ? target(
@@ -209,15 +224,18 @@ class DashboardDock extends StatelessWidget {
                     module: m,
                     fromDock: true,
                     onStart: onEdit,
-                    child: child,
+                    child: marked,
                   ),
                 )
-              : child,
+              : marked,
         );
       }
 
       final launcher = slot(
-        _DockLauncher(onTap: onApps, onOpen: onOpenTray, scale: scale),
+        _DockSelection(
+          selected: appsVisible,
+          child: _DockLauncher(onTap: onApps, onOpen: onOpenTray, scale: scale),
+        ),
       );
       return Row(
         children: [
@@ -230,9 +248,12 @@ class DashboardDock extends StatelessWidget {
                   slot(
                     _button(
                       'Media strip',
-                      Icons.music_note_outlined,
+                      mediaVisible
+                          ? Icons.music_note
+                          : Icons.music_note_outlined,
                       onMedia,
                       selected: mediaVisible,
+                      underline: false,
                     ),
                   ),
                   for (final m in favorites) shortcut(m, favorite: true),
@@ -274,20 +295,52 @@ class DashboardDock extends StatelessWidget {
     IconData icon,
     VoidCallback? tap, {
     bool selected = false,
+    bool underline = true,
   }) => SizedBox(
     width: 80 * scale,
     height: double.infinity,
     child: LayoutBuilder(
-      builder: (context, c) => IconButton(
-        tooltip: label,
-        isSelected: selected,
-        onPressed: tap,
-        icon: Icon(
-          icon,
-          size: math.min(36 * scale, math.min(c.maxWidth, c.maxHeight) * .65),
+      builder: (context, c) => _DockSelection(
+        selected: selected && underline,
+        child: IconButton(
+          tooltip: label,
+          isSelected: selected,
+          onPressed: tap,
+          icon: Icon(
+            icon,
+            size: math.min(32 * scale, math.min(c.maxWidth, c.maxHeight) * .65),
+          ),
         ),
       ),
     ),
+  );
+}
+
+class _DockSelection extends StatelessWidget {
+  const _DockSelection({required this.selected, required this.child});
+  final bool selected;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      child,
+      if (selected)
+        IgnorePointer(
+          child: Align(
+            alignment: const Alignment(0, .85),
+            child: Container(
+              width: 18,
+              height: 3,
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.primary,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        ),
+    ],
   );
 }
 

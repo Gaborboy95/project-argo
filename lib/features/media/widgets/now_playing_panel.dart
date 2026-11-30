@@ -7,6 +7,7 @@ import '../../../core/media/media_state.dart';
 import '../../../core/projection/projection_models.dart';
 import '../../../core/projection/projection_types.dart';
 import '../media_artwork.dart';
+import 'media_track_gestures.dart';
 import 'media_transport_controls.dart';
 
 String mediaKindLabel(MediaSourceKind kind) => switch (kind) {
@@ -151,7 +152,16 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
                   _controls(source, available),
                   const SizedBox(height: 20),
                 ],
-                _track(source, narrow),
+                MediaTrackGestures(
+                  key: ValueKey((source.id, source.sessionId, source.deviceId)),
+                  onNext: available && source.commands.contains('next')
+                      ? () => _command(source, 'next')
+                      : null,
+                  onPrevious: available && source.commands.contains('previous')
+                      ? () => _command(source, 'previous')
+                      : null,
+                  child: _track(source, narrow),
+                ),
                 const SizedBox(height: 20),
                 _progress(source.details),
                 if (!controlsFirst) ...[
@@ -390,15 +400,13 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (meaningful && position != null) ...[
-          Semantics(
-            label: 'Reported playback position',
-            value: '${mediaTime(position)} of ${mediaTime(duration)}',
-            child: LinearProgressIndicator(
-              key: const ValueKey('media-reported-progress'),
-              value: (position / duration).clamp(0, 1),
-              minHeight: 4,
-              borderRadius: BorderRadius.circular(2),
-            ),
+          LinearProgressIndicator(
+            key: const ValueKey('media-reported-progress'),
+            semanticsLabel:
+                'Playback position ${mediaTime(position)} of ${mediaTime(duration)}',
+            value: (position / duration).clamp(0, 1),
+            minHeight: 4,
+            borderRadius: BorderRadius.circular(2),
           ),
           const SizedBox(height: 8),
         ],
@@ -423,12 +431,14 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
         ),
         filledPrimary: true,
         showSeek: true,
-        onCommand: (command) => _run(
-          () => widget.media!.command(source.id, command),
-          sourceId: source.id,
-        ),
+        onCommand: (command) => _command(source, command),
       ),
     ),
+  );
+
+  Future<void> _command(MediaSourceState source, String command) => _run(
+    () => widget.media!.command(source.id, command),
+    sourceId: source.id,
   );
 
   Widget _phone(MediaSourceState source) {

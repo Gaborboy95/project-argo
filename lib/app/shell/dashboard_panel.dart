@@ -27,8 +27,13 @@ class PanelDragRegion extends StatelessWidget {
               recognizer.dragStartBehavior = DragStartBehavior.down;
               recognizer.onStart = (_) => onStart?.call();
               recognizer.onUpdate = (details) => onUpdate(details.delta.dy);
-              recognizer.onEnd = (details) =>
+              recognizer.onEnd = (details) {
+                if (recognizer.pointerCanceled) {
+                  onCancel?.call();
+                } else {
                   onEnd(details.primaryVelocity ?? 0);
+                }
+              };
               recognizer.onCancel = onCancel;
             },
           ),
@@ -39,6 +44,7 @@ class PanelDragRegion extends StatelessWidget {
 
 class _PanelVerticalDrag extends VerticalDragGestureRecognizer {
   Offset _origin = Offset.zero, _distance = Offset.zero;
+  bool pointerCanceled = false;
   @override
   void addAllowedPointer(PointerDownEvent event) {
     _origin = event.position;
@@ -48,6 +54,8 @@ class _PanelVerticalDrag extends VerticalDragGestureRecognizer {
 
   @override
   void handleEvent(PointerEvent event) {
+    // Flutter delivers onEnd even for an accepted drag's PointerCancelEvent.
+    pointerCanceled = event is PointerCancelEvent;
     if (event is PointerMoveEvent) _distance = event.position - _origin;
     super.handleEvent(event);
   }

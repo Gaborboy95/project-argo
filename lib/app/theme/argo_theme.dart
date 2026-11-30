@@ -16,23 +16,47 @@ abstract final class ArgoTheme {
 
   static ThemeData build(SettingsService settings, Brightness brightness) {
     final seed = settings.get(AppSettingKeys.appearanceSeedColor);
-    final base = seed == AppSettingKeys.appearanceSeedColor.defaultValue
-        ? ThemeData(brightness: brightness, useMaterial3: true)
-        : ThemeData(
-            brightness: brightness,
-            useMaterial3: true,
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: Color(
-                0xff000000 | int.parse(seed.substring(1), radix: 16),
-              ),
-              brightness: brightness,
-            ),
-          );
+    final dark = brightness == Brightness.dark;
+    final scheme =
+        ColorScheme.fromSeed(
+          seedColor: Color(
+            0xff000000 | int.parse(seed.substring(1), radix: 16),
+          ),
+          brightness: brightness,
+        ).copyWith(
+          surface: dark ? const Color(0xff17191c) : const Color(0xfff2f3f4),
+          surfaceContainerLowest: dark ? const Color(0xff101113) : Colors.white,
+          surfaceContainerLow: dark
+              ? const Color(0xff1e2023)
+              : const Color(0xfffafafa),
+          surfaceContainer: dark
+              ? const Color(0xff242629)
+              : const Color(0xffedeef0),
+          surfaceContainerHigh: dark
+              ? const Color(0xff2b2e32)
+              : const Color(0xffe5e7e9),
+          surfaceContainerHighest: dark
+              ? const Color(0xff34383d)
+              : const Color(0xffdcdfe2),
+          onSurface: dark ? const Color(0xfff1f3f5) : const Color(0xff202327),
+          onSurfaceVariant: dark
+              ? const Color(0xffb6bbc2)
+              : const Color(0xff545a62),
+          outlineVariant: dark
+              ? const Color(0xff43484f)
+              : const Color(0xffc7cbcf),
+        );
+    final base = ThemeData(colorScheme: scheme, useMaterial3: true);
     final size = settings.get(AppSettingKeys.appearanceControlSize);
     return base.copyWith(
       cardTheme: CardThemeData(
+        elevation: 0,
+        color: dark
+            ? scheme.surfaceContainerLow
+            : scheme.surfaceContainerLowest,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(ArgoSpacing.radius),
+          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: .48)),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(

@@ -205,7 +205,7 @@ void main() {
         find.byKey(const ValueKey('waiting-viewport')),
       );
       expect(
-        tester.getRect(find.text('No device')).bottom,
+        tester.getRect(find.text('Connect Android Auto or CarPlay')).bottom,
         lessThan(viewport.bottom - reserve),
       );
       expect(tester.takeException(), isNull);
@@ -873,6 +873,14 @@ void main() {
       expect(tester.getRect(find.byType(PlatformViewSurface)), beforeRect);
       expect(tester.getTopLeft(handle).dy, greaterThan(initialClient.top));
       final touchesBeforeSheet = backend.touches.length;
+      final splitTop = tester.getTopLeft(handle).dy;
+      await tester.fling(handle, const Offset(0, -52), 800);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(handle).dy, initialClient.top);
+      expect(tester.getRect(find.byType(PlatformViewSurface)), beforeRect);
+      await tester.fling(handle, const Offset(0, 52), 800);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(handle).dy, splitTop);
       await tester.fling(handle, const Offset(0, 150), 800);
       await tester.pumpAndSettle();
       expect(handle, findsNothing);
@@ -1063,7 +1071,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Back to Argo'), findsNothing);
       expect(find.byTooltip('Home'), findsOneWidget);
-      expect(find.text('No device'), findsOneWidget);
+      expect(find.text('Connect Android Auto or CarPlay'), findsOneWidget);
       expect(tester.layers.whereType<PlatformViewLayer>(), isEmpty);
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();

@@ -9,9 +9,9 @@ class AppearanceSettingsCard extends StatelessWidget {
   final SettingsService settings;
 
   static const _accents = {
-    '#6750A4': 'Purple (default)',
+    '#005AC1': 'Blue (default)',
+    '#6750A4': 'Purple',
     '#006A6A': 'Teal',
-    '#005AC1': 'Blue',
     '#895100': 'Amber',
   };
 

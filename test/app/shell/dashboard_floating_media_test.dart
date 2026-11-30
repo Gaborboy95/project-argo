@@ -6,6 +6,53 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets(
+    'a tall player rests halfway and restores its settled height on drag cancel',
+    (tester) async {
+      var open = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => Align(
+                alignment: Alignment.bottomCenter,
+                child: DashboardFloatingMedia(
+                  collapsedHeight: 80,
+                  expandedHeight: 560,
+                  open: open,
+                  onOpen: () => setState(() => open = true),
+                  onClose: () => setState(() => open = false),
+                  media: null,
+                  scale: 1,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final surface = find.byKey(const ValueKey('floating-media-surface'));
+      final drag = await tester.startGesture(tester.getCenter(surface));
+      await drag.moveBy(const Offset(0, -210));
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(tester.getSize(surface).height, 320);
+      expect(open, isTrue);
+      final cancel = await tester.startGesture(tester.getCenter(surface));
+      await cancel.moveBy(const Offset(0, 174));
+      await tester.pump();
+      await cancel.cancel();
+      await tester.pumpAndSettle();
+      expect(tester.getSize(surface).height, 320);
+      await tester.fling(surface, const Offset(0, -85), 950);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(surface).height, 560);
+      await tester.tap(find.byTooltip('Close media'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(surface).height, 80);
+      expect(open, isFalse);
+    },
+  );
+  testWidgets(
     'the same floating surface follows the finger before release and preserves tolerant controls',
     (tester) async {
       final media = CachedMediaSessionService();

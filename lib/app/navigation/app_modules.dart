@@ -36,7 +36,12 @@ void registerBuiltInAppModules(AppModuleRegistry registry) {
         id: 'home',
         label: 'Home',
         icon: Icons.home_outlined,
-        builder: (_, services) => ProjectionPage(
+        builder: (context, services) => ProjectionPage(
+          onDevices:
+              services.contains<DeviceConnectionService>() ||
+                  services.contains<ConnectivityService>()
+              ? DashboardNavigation.of(context)?.openDevices
+              : null,
           projection: services.get<ProjectionService>(),
           geometryDiagnostics:
               services.contains<ProjectionPresentationOptions>() &&

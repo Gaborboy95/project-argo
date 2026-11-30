@@ -12,8 +12,11 @@ ivi-homescreen compositor. Media bytes stay outside Dart control IPC. Veloce hos
 Lua plugins, normalized vehicle signals, events, storage and optional SocketCAN.
 
 The Home dashboard extends projection to the stationary dock, with a floating media strip
-above the dock. Host control size is adjustable independently of
-projection resolution and DPI. Climate uses optional vehicle-integration capabilities and confirmed feedback,
+above the dock. Drag the player up or down to change its size. Swipe left or
+right on the artwork or title to skip tracks when the source supports it.
+During projection, drag a host app's handle up for full height, or down to
+restore the split view and return to the phone. Host control size is adjustable
+independently of projection resolution and DPI. Climate uses optional vehicle-integration capabilities and confirmed feedback,
 with a separately labelled simulation mode. Basic Rear Camera uses an isolated V4L2 daemon
 and native IHS surface, with stable device assignment and stale-frame blanking.
 

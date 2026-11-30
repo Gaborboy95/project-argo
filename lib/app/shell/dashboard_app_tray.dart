@@ -16,11 +16,13 @@ class DashboardAppGlyph extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = switch (module.id) {
-      'calls' => const Color(0xff276948),
-      'media' => const Color(0xffa4344b),
-      'home' || 'parking' => const Color(0xff265e88),
+      'calls' => const Color(0xff278356),
+      'media' => const Color(0xffac3d53),
+      'home' => const Color(0xff306993),
+      'parking' => const Color(0xff3051a0),
       'vehicle' => const Color(0xff37586e),
-      'camera' || 'settings' => const Color(0xff495363),
+      'camera' => const Color(0xff5d6974),
+      'settings' => const Color(0xff454a50),
       _ => Theme.of(context).colorScheme.secondaryContainer,
     };
     return Container(
@@ -28,8 +30,13 @@ class DashboardAppGlyph extends StatelessWidget {
       height: size,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(size * .24),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color.lerp(color, Colors.white, .12)!, color],
+        ),
+        border: Border.all(color: Colors.white.withValues(alpha: .18)),
+        borderRadius: BorderRadius.circular(size * .23),
       ),
       child: Icon(
         module.icon,
@@ -197,7 +204,7 @@ class DashboardAppTray extends StatelessWidget {
                 Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    DashboardAppGlyph(module, 44 * scale),
+                    DashboardAppGlyph(module, 48 * scale),
                     if (editing && editable)
                       Positioned(
                         right: -4,

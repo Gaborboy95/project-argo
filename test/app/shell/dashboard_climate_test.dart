@@ -49,6 +49,16 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pump(const Duration(seconds: 4));
       expect(tester.takeException(), isNull);
+      await tester.drag(
+        find.byKey(const ValueKey('temperature-Left')),
+        const Offset(96, 0),
+      );
+      await tester.pump();
+      expect(opens, 1);
+      expect(
+        service.current.temperatures['front_left']!.displayed,
+        greaterThan(23),
+      );
       service.invalidate();
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('temperature-Left')));

@@ -17,12 +17,13 @@ class DashboardTemperature extends StatefulWidget {
     this.pending = false,
     this.failure,
     this.onImmediate,
+    this.compact = false,
   });
   final String side;
   final double? value;
   final double scale;
   final ClimateTemperatureRange? range;
-  final bool pending;
+  final bool pending, compact;
   final String? failure;
   final ValueChanged<double>? onImmediate;
   final ValueChanged<double>? onChange;
@@ -61,79 +62,113 @@ class _DashboardTemperatureState extends State<DashboardTemperature> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, c) {
-      final row = (c.maxHeight - 6).clamp(0.0, double.infinity).toDouble() / 3;
+      final row = widget.compact
+          ? c.maxHeight
+          : (c.maxHeight - 6).clamp(0.0, double.infinity) / 3;
       final icon = (30 * widget.scale).clamp(0.0, row).toDouble();
-      return Column(
+      return Stack(
         children: [
-          SizedBox(
-            height: row,
-            width: double.infinity,
-            child: IconButton(
-              padding: EdgeInsets.zero,
-              tooltip: '${widget.side} warmer',
-              onPressed: _enabled
-                  ? () => _change(_value + widget.range!.stepC, immediate: true)
-                  : null,
-              icon: Icon(Icons.arrow_drop_up, size: icon),
-            ),
-          ),
-          SizedBox(
-            height: row,
-            width: double.infinity,
-            child: GestureDetector(
-              key: ValueKey('temperature-${widget.side}'),
-              behavior: HitTestBehavior.opaque,
-              onTap: widget.onTap,
-              onHorizontalDragStart: !_enabled
-                  ? null
-                  : (_) {
-                      _start = _value;
-                      _distance = 0;
-                    },
-              onHorizontalDragUpdate: !_enabled
-                  ? null
-                  : (e) {
-                      _distance += e.delta.dx;
-                      _change(_start + _distance / 32);
-                    },
-              child: Semantics(
-                button: true,
-                label:
-                    '${widget.side} temperature${widget.pending ? ', pending' : ''}${widget.failure != null ? ', request failed' : ''}',
-                value: widget.value == null
-                    ? 'Unknown'
-                    : '${widget.value!.toStringAsFixed(1)} degrees',
-                onTap: widget.onTap,
-                child: Center(
-                  child: Text(
-                    widget.value == null
-                        ? '--'
-                        : '${widget.value!.toStringAsFixed(1)}°',
-                    maxLines: 1,
-                    style: TextStyle(
-                      fontSize: (36 * widget.scale)
-                          .clamp(0.0, row * .85)
-                          .toDouble(),
-                      fontWeight: FontWeight.w500,
+          Column(
+            children: [
+              if (!widget.compact)
+                SizedBox(
+                  height: row,
+                  width: double.infinity,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    tooltip: '${widget.side} warmer',
+                    onPressed: _enabled
+                        ? () => _change(
+                            _value + widget.range!.stepC,
+                            immediate: true,
+                          )
+                        : null,
+                    icon: Icon(Icons.arrow_drop_up, size: icon),
+                  ),
+                ),
+              SizedBox(
+                height: row,
+                width: double.infinity,
+                child: GestureDetector(
+                  key: ValueKey('temperature-${widget.side}'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onTap,
+                  onHorizontalDragStart: !_enabled
+                      ? null
+                      : (_) {
+                          _start = _value;
+                          _distance = 0;
+                        },
+                  onHorizontalDragUpdate: !_enabled
+                      ? null
+                      : (e) {
+                          _distance += e.delta.dx;
+                          _change(_start + _distance / 32);
+                        },
+                  child: Semantics(
+                    button: true,
+                    enabled: _enabled || widget.onTap != null,
+                    label:
+                        '${widget.side} temperature${widget.pending ? ', pending' : ''}${widget.failure != null ? ', request failed' : ''}',
+                    value: widget.value == null
+                        ? 'Unknown'
+                        : '${widget.value!.toStringAsFixed(1)} degrees',
+                    onTap: widget.onTap,
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (widget.compact)
+                              Text(
+                                widget.side,
+                                style: Theme.of(context).textTheme.labelMedium,
+                              ),
+                            Text(
+                              widget.value == null
+                                  ? '--'
+                                  : '${widget.value!.toStringAsFixed(1)}°',
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize:
+                                    ((widget.compact ? 24 : 36) * widget.scale)
+                                        .clamp(0.0, row * .85),
+                                fontWeight: FontWeight.w500,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
+              if (!widget.compact)
+                SizedBox(
+                  height: row,
+                  width: double.infinity,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    tooltip: '${widget.side} cooler',
+                    onPressed: _enabled
+                        ? () => _change(
+                            _value - widget.range!.stepC,
+                            immediate: true,
+                          )
+                        : null,
+                    icon: Icon(Icons.arrow_drop_down, size: icon),
+                  ),
+                ),
+            ],
           ),
-          SizedBox(
-            height: row,
-            width: double.infinity,
-            child: IconButton(
-              padding: EdgeInsets.zero,
-              tooltip: '${widget.side} cooler',
-              onPressed: _enabled
-                  ? () => _change(_value - widget.range!.stepC, immediate: true)
-                  : null,
-              icon: Icon(Icons.arrow_drop_down, size: icon),
-            ),
-          ),
-          SizedBox(
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
             height: 6,
             child: _adjusting && _enabled
                 ? LayoutBuilder(
@@ -201,8 +236,7 @@ class ClimateTemperatureControl extends StatelessWidget {
   final double scale;
   final VoidCallback? onTap;
 
-  /// Compact docks open the full climate panel instead of shrinking three
-  /// separate adjustment targets into one short row.
+  /// Compact docks use a single tap and horizontal adjustment target per zone.
   final bool compact;
   @override
   Widget build(BuildContext context) => StreamBuilder<ClimateSnapshot>(
@@ -220,72 +254,23 @@ class ClimateTemperatureControl extends StatelessWidget {
               style: TextStyle(fontSize: 9, letterSpacing: 1),
             ),
           Expanded(
-            child: compact
-                ? Semantics(
-                    button: true,
-                    enabled: range != null && onTap != null,
-                    label: '$side temperature',
-                    value: value.displayed == null
-                        ? 'Unknown'
-                        : '${value.displayed!.toStringAsFixed(1)} degrees',
-                    child: InkWell(
-                      key: ValueKey('temperature-$side'),
-                      onTap: range == null ? null : onTap,
-                      child: Center(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                value.displayed == null
-                                    ? '--'
-                                    : '${value.displayed!.toStringAsFixed(1)}°',
-                                maxLines: 1,
-                                style: TextStyle(
-                                  fontSize: 24 * scale,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                              if (value.pending)
-                                const SizedBox(
-                                  width: 48,
-                                  child: LinearProgressIndicator(minHeight: 2),
-                                ),
-                              if (value.failure != null)
-                                Tooltip(
-                                  message: value.failure!,
-                                  child: Icon(
-                                    Icons.error_outline,
-                                    size: 16,
-                                    color: Theme.of(context).colorScheme.error,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  )
-                : DashboardTemperature(
-                    side: side,
-                    value: value.displayed,
-                    range: range,
-                    pending: value.pending,
-                    failure: value.failure,
-                    onChange: range == null
-                        ? null
-                        : (v) => service!.requestTemperature(zone, v),
-                    onImmediate: range == null
-                        ? null
-                        : (v) => service!.requestTemperature(
-                            zone,
-                            v,
-                            immediate: true,
-                          ),
-                    onTap: range == null ? null : onTap,
-                    scale: scale,
-                  ),
+            child: DashboardTemperature(
+              compact: compact,
+              side: side,
+              value: value.displayed,
+              range: range,
+              pending: value.pending,
+              failure: value.failure,
+              onChange: range == null
+                  ? null
+                  : (v) => service!.requestTemperature(zone, v),
+              onImmediate: range == null
+                  ? null
+                  : (v) =>
+                        service!.requestTemperature(zone, v, immediate: true),
+              onTap: range == null ? null : onTap,
+              scale: scale,
+            ),
           ),
         ],
       );

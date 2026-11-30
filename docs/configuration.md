@@ -258,12 +258,11 @@ additional settings file is used.
 |---|---|---|
 | `appearance.themeMode` | `dark` | String: `light`, `dark`, `system` |
 | `appearance.controlSize` | `1.0` | Number: `1.0` (Standard), `1.15` (Large), `1.3` (Extra large); live host sizing only |
-| `appearance.seedColor` | `#6750A4` | Opaque six-digit RGB string `#RRGGBB`; case-insensitive input, normalized uppercase in memory |
+| `appearance.seedColor` | `#005AC1` | Opaque six-digit RGB string `#RRGGBB`; case-insensitive input, normalized uppercase in memory |
 
-The default accent retains Flutter's existing Material 3 palette. Other seeds
-produce light/dark Material ColorSchemes. The UI offers Purple (default), Teal
-(`#006A6A`), Blue (`#005AC1`) and Amber (`#895100`). Seed colours are not exact
-foreground colours: Material derives readable surface/foreground pairs.
+Day and night modes use neutral dashboard surfaces. The accent highlights controls
+and selections. The UI offers Blue (default), Purple (`#6750A4`), Teal
+(`#006A6A`) and Amber (`#895100`). Existing saved accents stay selected.
 Malformed stored values produce the existing settings diagnostic and fall back
 to the corresponding default. Reset appearance removes only these three overrides;
 audio, projection preferences and the selected module remain intact.

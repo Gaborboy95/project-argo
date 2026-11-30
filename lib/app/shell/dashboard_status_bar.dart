@@ -66,6 +66,16 @@ class DashboardStatusBar extends StatelessWidget {
   });
 
   static const height = 48.0;
+  static const _batteryLevels = [
+    Icons.battery_0_bar,
+    Icons.battery_1_bar,
+    Icons.battery_2_bar,
+    Icons.battery_3_bar,
+    Icons.battery_4_bar,
+    Icons.battery_5_bar,
+    Icons.battery_6_bar,
+    Icons.battery_full,
+  ];
   final ConnectivityService? connectivity;
   final ProjectionService? projection;
   final AudioService? audio;
@@ -138,12 +148,38 @@ class DashboardStatusBar extends StatelessWidget {
                             ProjectionSessionState.suspended => 'Suspended',
                             _ => 'Connected',
                           };
-                          return _Indicator(
-                            icon: wireless ? Icons.wifi : Icons.usb_rounded,
-                            label: labels ? name : null,
-                            description:
-                                '$name · ${wireless ? 'Wireless' : 'USB'} · $state',
-                            active: state == 'Connected',
+                          final phone =
+                              snapshot.requireData.activeSessionId ==
+                                      session.id &&
+                                  (session.state ==
+                                          ProjectionSessionState.ready ||
+                                      session.state ==
+                                          ProjectionSessionState.streaming)
+                              ? session.metadata?.phone
+                              : null;
+                          final charging = phone?.charging == true;
+                          return Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _Indicator(
+                                icon: wireless ? Icons.wifi : Icons.usb_rounded,
+                                label: labels ? name : null,
+                                description:
+                                    '$name · ${wireless ? 'Wireless' : 'USB'} · $state',
+                                active: state == 'Connected',
+                              ),
+                              if (phone?.batteryPercent case final int level
+                                  when level >= 0 && level <= 100)
+                                _Indicator(
+                                  icon: charging
+                                      ? Icons.battery_charging_full
+                                      : _batteryLevels[(level * 7 / 100)
+                                            .round()],
+                                  label: labels ? 'Phone $level%' : null,
+                                  description:
+                                      'Phone battery · $level%${charging ? ' · Charging' : ''}',
+                                ),
+                            ],
                           );
                         },
                       ),

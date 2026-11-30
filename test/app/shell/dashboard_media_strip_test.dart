@@ -6,6 +6,103 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets(
+    'track swipes follow the active phone capabilities and expire with its session',
+    (tester) async {
+      final media = CachedMediaSessionService();
+      final provider = media.register('phone');
+      final commands = <String>[];
+      media.execute = (_, command) async => commands.add(command);
+      void publish(String session, List<String> commands, int revision) {
+        provider.publish(revision, [
+          MediaSourceState(
+            id: 'phone',
+            deviceId: 'device',
+            sessionId: session,
+            kind: MediaSourceKind.carPlay,
+            details: const MediaDetails(
+              title: 'Track',
+              application: 'Music',
+              durationMs: 120000,
+              positionMs: 30000,
+            ),
+            commands: commands,
+            revision: revision,
+            updatedAtMs: revision,
+          ),
+        ]);
+        media.reflectSelection('phone');
+      }
+
+      publish('first', ['next', 'previous'], 1);
+      var opens = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 600,
+                height: 96,
+                child: DashboardMediaStrip(
+                  media: media,
+                  scale: 1,
+                  onOpen: () => opens++,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Music'), findsOneWidget);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        .25,
+      );
+      expect(
+        find.bySemanticsLabel('Playback position 0:30 of 2:00'),
+        findsOneWidget,
+      );
+      final title = find.text('Track');
+      await tester.tap(title);
+      await tester.pump();
+      expect(opens, 1);
+      await tester.drag(title, const Offset(-80, 2));
+      await tester.pumpAndSettle();
+      await tester.drag(title, const Offset(80, 0));
+      await tester.pumpAndSettle();
+      await tester.drag(title, const Offset(-27, 0));
+      await tester.pumpAndSettle();
+      final cancel = await tester.startGesture(tester.getCenter(title));
+      await cancel.moveBy(const Offset(-74, 0));
+      await tester.pump();
+      await cancel.cancel();
+      await tester.pumpAndSettle();
+      expect(commands, ['next', 'previous']);
+      publish('first', ['next'], 2);
+      await tester.pump();
+      await tester.drag(title, const Offset(90, 1));
+      await tester.pumpAndSettle();
+      final stale = await tester.startGesture(tester.getCenter(title));
+      await stale.moveBy(const Offset(-74, 0));
+      await tester.pump();
+      publish('replacement', ['next'], 3);
+      await tester.pump();
+      await stale.up();
+      await tester.pumpAndSettle();
+      expect(commands, ['next', 'previous']);
+      expect(opens, 1);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      provider.close();
+      await tester.runAsync(media.close);
+    },
+    semanticsEnabled: true,
+  );
+
+  testWidgets(
     'compact hardware play-pause remains a toggle until fresh phone state arrives',
     (tester) async {
       final media = CachedMediaSessionService();

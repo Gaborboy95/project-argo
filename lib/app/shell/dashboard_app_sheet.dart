@@ -1,41 +1,95 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'dashboard_panel.dart';
 
-/// A host app has its own grab handle; a drag on a map or a child control
-/// never becomes a shell navigation gesture.
+enum _SheetStop { full, split, closed }
+
+/// Local app gestures begin on the handle, leaving the page's own controls
+/// and the native projection surface with their respective touch owners.
 class DashboardAppSheet extends StatefulWidget {
   const DashboardAppSheet({
     super.key,
     required this.label,
+    required this.splitFraction,
     required this.onClose,
     required this.child,
-  });
+  }) : assert(splitFraction >= 0 && splitFraction < 1);
+
   final String label;
+  final double splitFraction;
   final VoidCallback onClose;
   final Widget child;
+
   @override
   State<DashboardAppSheet> createState() => _DashboardAppSheetState();
 }
 
 class _DashboardAppSheetState extends State<DashboardAppSheet>
     with SingleTickerProviderStateMixin {
-  late final _position = AnimationController.unbounded(vsync: this);
-  bool _closing = false;
+  late final _position = AnimationController(
+    vsync: this,
+    value: widget.splitFraction,
+  );
+  late _SheetStop _stop = widget.splitFraction > 0
+      ? _SheetStop.split
+      : _SheetStop.full;
+  double? _dragStart;
 
-  void _settle(bool dismiss) {
-    if (_closing) return;
-    final height = context.size?.height ?? 0;
-    _closing = dismiss;
+  @override
+  void didUpdateWidget(DashboardAppSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.splitFraction != oldWidget.splitFraction &&
+        _stop != _SheetStop.closed) {
+      _dragStart = null;
+      if (widget.splitFraction == 0) _stop = _SheetStop.full;
+      _position.value = _stop == _SheetStop.split ? widget.splitFraction : 0;
+    }
+  }
+
+  void _settle(_SheetStop target) {
+    if (_stop == _SheetStop.closed) return;
+    setState(() => _stop = target);
+    final position = switch (target) {
+      _SheetStop.full => 0.0,
+      _SheetStop.split => widget.splitFraction,
+      _SheetStop.closed => 1.0,
+    };
     _position
         .animateTo(
-          dismiss ? height : 0,
-          duration: const Duration(milliseconds: 180),
+          position,
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 190),
           curve: Curves.easeOutCubic,
         )
-        .whenComplete(() {
-          if (mounted && dismiss) widget.onClose();
+        .then((_) {
+          if (mounted && target == _SheetStop.closed) widget.onClose();
         });
+  }
+
+  void _end(double velocity, double height) {
+    final start = _dragStart;
+    _dragStart = null;
+    if (start == null) return;
+    final travel = (_position.value - start) * height;
+    final splitHeight = widget.splitFraction * height;
+    final threshold = splitHeight > 0 ? (splitHeight / 2).clamp(24, 64) : 64;
+    final direction = velocity.abs() > 600
+        ? velocity.sign
+        : travel.abs() >= threshold
+        ? travel.sign
+        : 0;
+    if (direction > 0) {
+      final returnToSplit =
+          _stop == _SheetStop.full &&
+          splitHeight > 0 &&
+          _position.value * height < splitHeight + 64;
+      _settle(returnToSplit ? _SheetStop.split : _SheetStop.closed);
+    } else {
+      _settle(direction < 0 ? _SheetStop.full : _stop);
+    }
   }
 
   @override
@@ -47,13 +101,29 @@ class _DashboardAppSheetState extends State<DashboardAppSheet>
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return ClipRect(
-      child: AnimatedBuilder(
+    return LayoutBuilder(
+      builder: (context, box) => AnimatedBuilder(
         animation: _position,
-        builder: (context, child) => Transform.translate(
-          offset: Offset(0, _position.value),
-          child: child,
-        ),
+        builder: (context, child) {
+          final inset = _position.value * box.maxHeight;
+          // Below its split position the whole sheet slides away. Its content
+          // keeps a usable height, even on the last frame before dismissal.
+          final contentTop = math.min(
+            inset,
+            widget.splitFraction * box.maxHeight,
+          );
+          return Stack(
+            children: [
+              Positioned(
+                top: inset,
+                left: 0,
+                right: 0,
+                height: box.maxHeight - contentTop,
+                child: child!,
+              ),
+            ],
+          );
+        },
         child: Material(
           color: colors.surface,
           elevation: 6,
@@ -64,25 +134,47 @@ class _DashboardAppSheetState extends State<DashboardAppSheet>
               PanelDragRegion(
                 key: ValueKey('app-handle-${widget.label}'),
                 onStart: () {
-                  if (!_closing) _position.stop();
+                  if (_stop == _SheetStop.closed) return;
+                  _position.stop();
+                  _dragStart = _position.value;
                 },
                 onUpdate: (delta) {
-                  if (!_closing) {
-                    _position.value = (_position.value + delta).clamp(
-                      0,
-                      context.size?.height ?? 0,
-                    );
+                  if (_dragStart != null && box.maxHeight > 0) {
+                    _position.value += delta / box.maxHeight;
                   }
                 },
-                onEnd: (velocity) => _settle(
-                  velocity > 600 || _position.value > 64 && velocity > -350,
-                ),
-                onCancel: () => _settle(false),
+                onEnd: (velocity) => _end(velocity, box.maxHeight),
+                onCancel: () {
+                  if (_dragStart != null) {
+                    _dragStart = null;
+                    _settle(_stop);
+                  }
+                },
                 child: SizedBox(
                   height: 48,
                   child: Stack(
                     alignment: Alignment.center,
                     children: [
+                      if (widget.splitFraction > 0)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: IconButton(
+                            tooltip: _stop == _SheetStop.split
+                                ? 'Expand ${widget.label}'
+                                : 'Show split view',
+                            onPressed: () => _settle(
+                              _stop == _SheetStop.split
+                                  ? _SheetStop.full
+                                  : _SheetStop.split,
+                            ),
+                            icon: Icon(
+                              _stop == _SheetStop.split
+                                  ? Icons.open_in_full
+                                  : Icons.close_fullscreen,
+                              size: 20,
+                            ),
+                          ),
+                        ),
                       Container(
                         width: 46,
                         height: 4,

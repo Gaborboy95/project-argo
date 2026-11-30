@@ -32,7 +32,7 @@ void main() {
       );
       expect(diagnostics, hasLength(2));
       expect(settings.get(AppSettingKeys.appearanceThemeMode), 'dark');
-      expect(settings.get(AppSettingKeys.appearanceSeedColor), '#6750A4');
+      expect(settings.get(AppSettingKeys.appearanceSeedColor), '#005AC1');
       await settings.set(AppSettingKeys.appearanceThemeMode, 'light');
       await settings.set(AppSettingKeys.appearanceSeedColor, '#006a6a');
       await settings.close();
@@ -50,7 +50,7 @@ void main() {
       await tester.tap(find.text('Reset appearance to defaults'));
       await tester.pumpAndSettle();
       expect(settings.get(AppSettingKeys.appearanceThemeMode), 'dark');
-      expect(settings.get(AppSettingKeys.appearanceSeedColor), '#6750A4');
+      expect(settings.get(AppSettingKeys.appearanceSeedColor), '#005AC1');
       expect(settings.get(AppSettingKeys.audioMasterVolume), 0.7);
       expect(settings.get(AppSettingKeys.projectionDisplayDpi), 180);
       expect(settings.get(AppSettingKeys.lastModule), 'media');
@@ -85,10 +85,7 @@ void main() {
       ThemeData theme() =>
           Theme.of(tester.element(find.byType(AppearanceSettingsCard)));
       expect(theme().brightness, Brightness.dark);
-      expect(
-        theme().colorScheme,
-        ThemeData(brightness: Brightness.dark, useMaterial3: true).colorScheme,
-      );
+      expect(theme().colorScheme.surface, const Color(0xff17191c));
       // Exercise the actual settings control, not just ThemeData construction.
       await tester.tap(find.text('Dark'));
       await tester.pumpAndSettle();
@@ -97,9 +94,11 @@ void main() {
       expect(settings.get(AppSettingKeys.appearanceThemeMode), 'light');
       expect(theme().brightness, Brightness.light);
       final primary = theme().colorScheme.primary;
+      final daySurface = theme().colorScheme.surface;
       await settings.set(AppSettingKeys.appearanceSeedColor, '#006A6A');
       await tester.pumpAndSettle();
       expect(theme().colorScheme.primary, isNot(primary));
+      expect(theme().colorScheme.surface, daySurface);
       await settings.set(AppSettingKeys.appearanceThemeMode, 'system');
       await tester.pumpAndSettle();
       expect(theme().brightness, Brightness.light);

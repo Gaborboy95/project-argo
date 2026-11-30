@@ -16,11 +16,13 @@ class ProjectionPage extends StatelessWidget {
   const ProjectionPage({
     super.key,
     required this.projection,
+    this.onDevices,
     this.rendererTest = false,
     this.geometryDiagnostics = false,
     this.inputDiagnostics = false,
   });
   final ProjectionService projection;
+  final VoidCallback? onDevices;
   final bool rendererTest, geometryDiagnostics, inputDiagnostics;
 
   @override
@@ -80,46 +82,12 @@ class ProjectionPage extends StatelessWidget {
             if (!usable)
               Positioned.fill(
                 bottom: presentation?.bottomOverlayHeight ?? 0,
-                child: LayoutBuilder(
-                  builder: (context, constraints) => SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minHeight: (constraints.maxHeight - 48).clamp(
-                          0,
-                          double.infinity,
-                        ),
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.screen_share_outlined, size: 64),
-                          const SizedBox(height: 16),
-                          if (snapshot.switchRecovery case final recovery?)
-                            ProjectionRecoveryPanel(
-                              service: projection,
-                              decision: recovery,
-                            ),
-                          if (snapshot.failure case final failure?)
-                            ArgoStatusPanel(
-                              status: ArgoStatus.failed,
-                              summary: failure.summary,
-                              failure: failure,
-                            ),
-                          Text(
-                            presentation?.error ??
-                                snapshot.failureMessage ??
-                                projectionConnectionStatus(
-                                  snapshot,
-                                  session ?? snapshot.sessions.firstOrNull,
-                                ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+                child: _ProjectionStandby(
+                  projection: projection,
+                  snapshot: snapshot,
+                  session: session,
+                  error: presentation?.error,
+                  onDevices: onDevices,
                 ),
               ),
           ],
@@ -127,6 +95,134 @@ class ProjectionPage extends StatelessWidget {
       );
     },
   );
+}
+
+class _ProjectionStandby extends StatelessWidget {
+  const _ProjectionStandby({
+    required this.projection,
+    required this.snapshot,
+    required this.session,
+    required this.error,
+    required this.onDevices,
+  });
+  final ProjectionService projection;
+  final ProjectionSnapshot snapshot;
+  final ProjectionSession? session;
+  final String? error;
+  final VoidCallback? onDevices;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final failure = snapshot.failure;
+    final recovery = snapshot.switchRecovery;
+    final status =
+        error ??
+        snapshot.failureMessage ??
+        projectionConnectionStatus(
+          snapshot,
+          session ?? snapshot.sessions.firstOrNull,
+        );
+    final showCar =
+        recovery == null &&
+        failure == null &&
+        error == null &&
+        snapshot.failureMessage == null &&
+        session == null;
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final sideBySide =
+            showCar &&
+            bounds.maxWidth >= 640 &&
+            bounds.maxWidth > bounds.maxHeight * 1.25;
+        final showArt = showCar && bounds.maxHeight >= (sideBySide ? 170 : 280);
+        final phone = session?.device.displayName;
+        final details = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: sideBySide
+              ? CrossAxisAlignment.start
+              : CrossAxisAlignment.center,
+          children: [
+            if (recovery != null)
+              ProjectionRecoveryPanel(service: projection, decision: recovery),
+            if (failure != null)
+              ArgoStatusPanel(
+                status: ArgoStatus.failed,
+                summary: failure.summary,
+                failure: failure,
+              ),
+            if (phone != null && phone.isNotEmpty) ...[
+              Text(
+                phone,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 6),
+            ],
+            if (status != failure?.summary)
+              Text(
+                status,
+                textAlign: sideBySide ? TextAlign.start : TextAlign.center,
+                style:
+                    (showCar
+                            ? theme.textTheme.headlineSmall
+                            : theme.textTheme.titleMedium)
+                        ?.copyWith(fontWeight: FontWeight.w600),
+              ),
+            if (onDevices != null) ...[
+              const SizedBox(height: 16),
+              FilledButton.tonalIcon(
+                key: const ValueKey('home-open-devices'),
+                onPressed: onDevices,
+                icon: const Icon(Icons.devices_outlined, size: 20),
+                label: const Text('Devices'),
+              ),
+            ],
+          ],
+        );
+        final art = Image.asset(
+          'assets/dashboard/sedan.webp',
+          excludeFromSemantics: true,
+          fit: BoxFit.contain,
+          height: (bounds.maxHeight * .46).clamp(80.0, 275.0),
+          width: 490,
+        );
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (bounds.maxHeight - 48).clamp(0, double.infinity),
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 960),
+                child: sideBySide && showArt
+                    ? Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Spacer(),
+                          Expanded(flex: 6, child: details),
+                          const SizedBox(width: 18),
+                          Expanded(flex: 9, child: art),
+                          const Spacer(),
+                        ],
+                      )
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (showArt) ...[art, const SizedBox(height: 24)],
+                          details,
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 ProjectionSession? selectedProjectionSession(ProjectionSnapshot snapshot) {
@@ -164,6 +260,6 @@ String projectionConnectionStatus(
     session?.failureMessage ?? 'Projection failed',
   ProjectionSessionState.disconnected => 'Device disconnected',
   null when !snapshot.backendAvailable => 'Projection is disabled',
-  null when snapshot.devices.isEmpty => 'No device',
+  null when snapshot.devices.isEmpty => 'Connect Android Auto or CarPlay',
   null => 'Device discovered — waiting for connection…',
 };

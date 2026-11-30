@@ -5,6 +5,7 @@ import 'package:argo/core/audio/audio_service.dart';
 import 'package:argo/core/audio/audio_snapshot.dart';
 import 'package:argo/core/audio/audio_types.dart';
 import 'package:argo/core/connectivity/connectivity_service.dart';
+import 'package:argo/core/media/media_state.dart';
 import 'package:argo/core/projection/projection_models.dart';
 import 'package:argo/core/projection/projection_service.dart';
 import 'package:argo/core/projection/projection_types.dart';
@@ -220,6 +221,65 @@ void main() {
   );
 
   testWidgets(
+    'battery follows the active phone and its reported charging state',
+    (tester) async {
+      final projection = _Projection();
+      await tester.pumpWidget(
+        _page(bar: DashboardStatusBar(projection: projection)),
+      );
+      Future<void> publish(
+        PhoneDetails phone, {
+        bool active = true,
+        ProjectionSessionState state = ProjectionSessionState.streaming,
+        ProjectionProtocol protocol = ProjectionProtocol.carPlay,
+      }) async {
+        projection.publish(
+          protocol: protocol,
+          state: state,
+          phone: phone,
+          active: active,
+        );
+        await tester.pump();
+      }
+
+      const plugged = PhoneDetails(batteryPercent: 0, externalPower: true);
+      await publish(plugged);
+      expect(find.text('Phone 0%'), findsOneWidget);
+      expect(_statusTooltip('Phone battery · 0%'), findsOneWidget);
+      expect(find.byIcon(Icons.battery_charging_full), findsNothing);
+      await publish(
+        const PhoneDetails(batteryPercent: 100, charging: true),
+        protocol: ProjectionProtocol.androidAuto,
+        state: ProjectionSessionState.ready,
+      );
+      expect(find.text('Phone 0%'), findsNothing);
+      expect(find.text('Phone 100%'), findsOneWidget);
+      expect(_statusTooltip('Phone battery · 100% · Charging'), findsOneWidget);
+      expect(find.byIcon(Icons.battery_charging_full), findsOneWidget);
+
+      for (final level in [null, -1, 101]) {
+        await publish(PhoneDetails(batteryPercent: level, charging: true));
+        expect(find.byIcon(Icons.battery_charging_full), findsNothing);
+        expect(find.textContaining('%'), findsNothing);
+      }
+      await publish(plugged, active: false);
+      expect(find.text('Phone 0%'), findsNothing);
+      for (final state in [
+        ProjectionSessionState.connecting,
+        ProjectionSessionState.suspended,
+        ProjectionSessionState.failed,
+        ProjectionSessionState.disconnected,
+      ]) {
+        await publish(plugged, state: state);
+        expect(find.text('Phone 0%'), findsNothing);
+      }
+      expect(projection.commands, 0);
+      await tester.pumpWidget(const SizedBox());
+      await projection.dispose();
+    },
+  );
+
+  testWidgets(
     'status bar stays within portrait and short viewports at large text scale',
     (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -232,6 +292,7 @@ void main() {
           protocol: ProjectionProtocol.carPlay,
           transport: ProjectionTransport.wifi,
           state: ProjectionSessionState.streaming,
+          phone: const PhoneDetails(batteryPercent: 73),
         );
       final audio = _Audio()..publish(muted: true);
       final now = DateTime(2026, 11, 8, 13, 24);
@@ -254,6 +315,8 @@ void main() {
           ),
         );
         await tester.pump();
+        expect(_statusTooltip('Phone battery · 73%'), findsOneWidget);
+        expect(find.text('Phone 73%'), findsNothing);
         final rect = tester.getRect(find.byType(DashboardStatusBar));
         expect(rect.left, 0);
         expect(rect.right, size.width);
@@ -358,6 +421,8 @@ class _Projection implements ProjectionService {
     ProjectionProtocol protocol = ProjectionProtocol.carPlay,
     ProjectionTransport transport = ProjectionTransport.wifi,
     ProjectionSessionState? state,
+    PhoneDetails? phone,
+    bool active = true,
   }) {
     const id = 'phone-session';
     _value = ProjectionSnapshot(
@@ -374,9 +439,16 @@ class _Projection implements ProjectionService {
                   transport: transport,
                 ),
                 state: state,
+                metadata: phone == null
+                    ? null
+                    : ProjectionSessionMetadata(
+                        revision: 1,
+                        updatedAtMs: 1,
+                        phone: phone,
+                      ),
               ),
             ],
-      activeSessionId: state == null ? null : id,
+      activeSessionId: state == null || !active ? null : id,
     );
     events.add(_value);
   }
