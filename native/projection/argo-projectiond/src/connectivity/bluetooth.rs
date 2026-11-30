@@ -249,6 +249,7 @@ fn repeat_service_allowed(paired: bool, service: &str) -> bool {
             "0000110a-0000-1000-8000-00805f9b34fb" | // audio source
         "0000110b-0000-1000-8000-00805f9b34fb" | // audio sink
         "0000110c-0000-1000-8000-00805f9b34fb" | // AVRCP target
+        "0000110d-0000-1000-8000-00805f9b34fb" | // BlueZ authorizes incoming A2DP using the profile UUID
         "0000110e-0000-1000-8000-00805f9b34fb" | // AVRCP
         "0000110f-0000-1000-8000-00805f9b34fb" | // AVRCP controller
         "00001108-0000-1000-8000-00805f9b34fb" | // headset
@@ -410,6 +411,16 @@ mod tests {
         ] {
             assert!(device_reference(reference).is_err(), "{reference}");
         }
+    }
+
+    #[test]
+    fn bluez_can_reopen_a2dp_for_an_existing_pairing() {
+        // BlueZ's AVDTP listener requests Advanced Audio Distribution, even
+        // when the phone's advertised endpoint role is Audio Source (110a).
+        let advanced_audio = "0000110d-0000-1000-8000-00805f9b34fb";
+        assert!(repeat_service_allowed(true, advanced_audio));
+        assert!(!repeat_service_allowed(false, advanced_audio));
+        assert!(!audio_source([advanced_audio.to_owned()]));
     }
 
     #[test]
