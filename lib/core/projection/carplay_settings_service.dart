@@ -244,6 +244,18 @@ class CarPlaySettingsService {
   Future<void> connect() => _change({'action': 'connect'});
   Future<void> connectDevice(String address) =>
       _change({'action': 'connect', 'target': address});
+  Future<void> connectLinkedPhone({
+    required String address,
+    required List<String> usbIds,
+    String adapter = '',
+    String interface = '',
+  }) => _change({
+    'action': 'connect',
+    'target': address,
+    'linked_usb_ids': usbIds,
+    if (adapter.isNotEmpty) 'bluetooth': adapter,
+    if (interface.isNotEmpty) 'wifi': interface,
+  });
   Future<void> connectHost({
     String? address,
     required String adapter,

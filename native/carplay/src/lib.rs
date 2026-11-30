@@ -1,7 +1,11 @@
 //! Native CarPlay work informed by f-io / Lasse Heitgres and LIVI at
 //! a23dc0c5fcdb6d069c679eddfd73298e58f44783. See CREDITS.md and
 //! docs/carplay-livi-review.md. Protocol interoperability using the configured accessory identity.
+#[path = "../../shared/artwork.rs"]
 pub mod artwork;
+#[cfg(feature = "airplay")]
+#[path = "../../shared/cluster_video.rs"]
+mod cluster_video;
 pub mod diagnostic;
 pub mod discovery;
 pub mod dongle_iap;

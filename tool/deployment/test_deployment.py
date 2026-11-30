@@ -530,6 +530,27 @@ class DeploymentTest(unittest.TestCase):
                 self.assertEqual(execute.call_args.args[2].get('WAYLAND_DISPLAY'), None)
                 self.assertEqual(a.read(self.d.marker(role))['result'], 'running')
 
+    def test_cluster_streams_require_explicit_deployment_opt_in(self):
+        a.save(self.d.config / 'daemon.json', {})
+        self.d.select(self.carplay_bundle())
+        config_file = self.d.config / 'deployment.json'
+        config = a.read(config_file)
+        sockets = {'daemon': 'ARGO_AA_CLUSTER_SOCKET', 'carplay': 'ARGO_CARPLAY_CLUSTER_SOCKET'}
+        ambient = {key: '/old/cluster.sock' for key in sockets.values()}
+        ambient.update(ARGO_CLUSTER_DISPLAY='1', XDG_RUNTIME_DIR=str(self.d.home))
+        with patch.dict(a.os.environ, ambient), patch.object(a.os, 'execve') as execute:
+            for enabled in (False, True):
+                config['environment'] = {'ARGO_CLUSTER_DISPLAY': '1'} if enabled else {}
+                a.save(config_file, config)
+                for role, key in sockets.items():
+                    with self.subTest(role=role, enabled=enabled):
+                        self.d.launch(role, managed=False)
+                        env = execute.call_args.args[2]
+                        self.assertEqual(env.get('ARGO_CLUSTER_DISPLAY'), '1' if enabled else None)
+                        paths = {k: env[k] for k in sockets.values() if k in env}
+                        filename = 'aa-cluster.sock' if role == 'daemon' else 'carplay-cluster.sock'
+                        self.assertEqual(paths, {key: str(self.d.runtime() / filename)} if enabled else {})
+
     def test_graphical_boot_admits_each_current_role_while_the_session_target_is_activating(self):
         a.save(self.d.config / 'daemon.json', {})
         self.d.select(self.carplay_bundle())

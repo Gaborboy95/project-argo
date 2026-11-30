@@ -6,6 +6,7 @@ import '../../core/projection/projection_backend.dart';
 import '../../core/projection/projection_backend_type.dart';
 import '../../core/projection/projection_preferences.dart';
 import '../../core/projection/projection_render_test.dart';
+import '../../core/projection/projection_vehicle_telemetry.dart';
 import 'projection_endpoints.dart';
 import 'android_auto_projection_backend.dart';
 import 'projection_ipc.dart';
@@ -14,6 +15,7 @@ Future<ProjectionBackend> selectProjectionBackend({
   required Map<String, String> environment,
   required ProjectionPreferences preferences,
   required DiagnosticsService diagnostics,
+  ProjectionVehicleTelemetry Function()? vehicleTelemetry,
   bool? isLinux,
   ProjectionControlTransportFactory? transportFactory,
 }) async {
@@ -38,5 +40,6 @@ Future<ProjectionBackend> selectProjectionBackend({
     preferences: preferences,
     diagnostics: diagnostics,
     transportFactory: transportFactory,
+    vehicleTelemetry: vehicleTelemetry,
   );
 }

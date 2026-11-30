@@ -27,7 +27,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Control<S> {
     }
     fn new_transport(
         stream: S,
-        updates: Option<watch::Sender<now_playing::Metadata>>,
+        updates: impl Into<now_playing::SessionChannels>,
         tunnel: bool,
     ) -> Self {
         let updates = now_playing::Updates::new(updates);
@@ -119,6 +119,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Control<S> {
                     if size == 0 { return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()); }
                     self.engine.feed(&input[..size], self.now());
                 }
+                next = self.updates.vehicle.changed() => {
+                    if let Some(message) = next { self.send(message).await?; }
+                }
                 _ = tokio::time::sleep(delay) => {}
             }
             self.engine.advance_time(self.now());
@@ -208,7 +211,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Control<S> {
 async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
     control: &mut Control<S>,
     link: &LinkClient,
-    identity: csm::Message,
+    mut identity: csm::Message,
     state: &watch::Sender<wired::State>,
 ) -> Result<(), wired::Error> {
     timeout(Duration::from_secs(30), async {
@@ -217,8 +220,21 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
             return Err(ProtocolError::State.into());
         }
         state.send_replace(wired::State::Identifying);
-        control.send(identity).await?;
-        csm::identification_accepted(&control.message().await?)?;
+        loop {
+            control.send(identity.clone()).await?;
+            let response = control.message().await?;
+            if !control
+                .updates
+                .vehicle
+                .withdraw_if_rejected(&response, &mut identity)
+            {
+                csm::identification_accepted(&response)?;
+                break;
+            }
+            if control.message().await? != csm::Message::empty(csm::START_IDENTIFICATION) {
+                return Err(ProtocolError::State.into());
+            }
+        }
         Ok::<_, wired::Error>(())
     })
     .await
@@ -387,7 +403,7 @@ pub async fn run_with_handover<S, D>(
     controller: [u8; 6],
     mut stop: watch::Receiver<bool>,
     state: watch::Sender<wired::State>,
-    updates: watch::Sender<now_playing::Metadata>,
+    updates: impl Into<now_playing::SessionChannels>,
     handover: super::handover::ControlSide,
     disconnect: D,
 ) -> Result<(), wired::Error>
@@ -395,6 +411,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
     D: std::future::Future<Output = std::result::Result<(), String>>,
 {
+    let updates = updates.into();
     let super::handover::ControlSide {
         recorded,
         mut disable,
@@ -407,7 +424,7 @@ where
     let bt_configuration = configuration.clone();
     let bt_updates = updates.clone();
     let mut bluetooth = Some(Box::pin(async {
-        let mut control = Control::new_with_updates(stream, Some(bt_updates));
+        let mut control = Control::new_transport(stream, bt_updates, false);
         session(&mut control, link, bt_configuration, controller, &state).await
     }));
     let mut wifi = Some(Box::pin(wifi_control(
@@ -467,7 +484,7 @@ async fn wifi_control(
     link: &LinkClient,
     configuration: wired::Configuration,
     controller: [u8; 6],
-    updates: watch::Sender<now_playing::Metadata>,
+    updates: now_playing::SessionChannels,
 ) -> Result<(), wired::Error> {
     recorded
         .wait_for(|value| *value)
@@ -503,7 +520,7 @@ async fn wifi_control(
         Ok::<(), wired::Error>(())
     };
     let (quiet_state, _) = watch::channel(wired::State::Synchronizing);
-    let mut control = Control::new_transport(stream, Some(updates), true);
+    let mut control = Control::new_transport(stream, updates, true);
     eprintln!("CarPlay Wi-Fi iAP control: negotiating zero-ACK link");
     tokio::select! {
         result=tunnel_session(&mut control,link,configuration,controller,&quiet_state)=>result,

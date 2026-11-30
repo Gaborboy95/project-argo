@@ -18,6 +18,64 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets(
+    'wireless preference survives busy Wi-Fi and can be set while waiting',
+    (tester) async {
+      final service = _Connectivity();
+      ConnectivitySnapshot radio(
+        bool free,
+        bool disabled, {
+        bool projection = true,
+      }) => ConnectivitySnapshot(
+        available: true,
+        projectionEnabled: projection,
+        wirelessAvailable: free,
+        wirelessDisabled: disabled,
+        enabled: projection && free && !disabled,
+      );
+      service.state = radio(true, false);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ConnectivitySettingsCard(
+                service: service,
+                mode: ConnectivitySettingsMode.androidAuto,
+              ),
+            ),
+          ),
+        ),
+      );
+      final toggle = find.widgetWithText(
+        SwitchListTile,
+        'Wireless Android Auto',
+      );
+      for (final free in [false, true, false]) {
+        service.state = radio(free, false);
+        service.changes.add(service.state);
+        await tester.pump();
+        expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+        expect(
+          find.text('Waiting for a free projection Wi-Fi interface.'),
+          free ? findsNothing : findsOneWidget,
+        );
+      }
+      service.state = radio(false, true);
+      service.changes.add(service.state);
+      await tester.pump();
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(service.decisions, [('enable', 0, true)]);
+      service.state = radio(true, false, projection: false);
+      service.changes.add(service.state);
+      await tester.pump();
+      expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+      await tester.pumpWidget(const SizedBox());
+      await service.changes.close();
+    },
+  );
+
+  testWidgets(
     'Devices wrapper delegates the inventory and configuration links without connection commands',
     (tester) async {
       final service = _Connectivity()
@@ -262,6 +320,8 @@ class _Hub extends Fake implements DeviceConnectionService {
   String? get error => null;
   @override
   String get selectedId => '';
+  @override
+  bool get showAllBluetoothDevices => false;
   @override
   bool get autoConnect => true;
   @override

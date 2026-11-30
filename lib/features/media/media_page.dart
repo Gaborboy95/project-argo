@@ -7,6 +7,7 @@ import '../../core/projection/projection_models.dart';
 import '../../core/projection/projection_service.dart';
 import '../../core/projection/projection_types.dart';
 import '../shared/argo_components.dart';
+import '../projection/projection_guidance.dart';
 import 'widgets/now_playing_panel.dart';
 
 /// Playback lives here; device connections are owned by the Devices hub.
@@ -51,10 +52,14 @@ class MediaPage extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (_navigation(snapshot) case (
-                      final protocol,
-                      final guidance,
-                    ))
+                    if (activeNavigation(
+                          snapshot.hasError ||
+                                  snapshot.connectionState ==
+                                      ConnectionState.done
+                              ? null
+                              : snapshot.data,
+                        )
+                        case (final protocol, final guidance))
                       _NavigationDirections(protocol, guidance),
                     NowPlayingPanel(
                       media: media,
@@ -71,28 +76,6 @@ class MediaPage extends StatelessWidget {
       ),
     ),
   );
-
-  (ProjectionProtocol, ProjectionNavigation)? _navigation(
-    AsyncSnapshot<ProjectionSnapshot> update,
-  ) {
-    final snapshot = update.data;
-    final session = snapshot?.activeSession;
-    if (update.connectionState == ConnectionState.done ||
-        update.hasError ||
-        snapshot?.backendAvailable != true ||
-        snapshot?.switchRecovery != null ||
-        session == null) {
-      return null;
-    }
-    final guidance = session.metadata?.navigation;
-    if (guidance == null ||
-        session.state == ProjectionSessionState.connecting ||
-        session.state == ProjectionSessionState.failed ||
-        session.state == ProjectionSessionState.disconnected) {
-      return null;
-    }
-    return (session.device.protocol, guidance);
-  }
 }
 
 class _NavigationDirections extends StatelessWidget {
@@ -103,25 +86,11 @@ class _NavigationDirections extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
-    final meters = guidance.distanceMeters;
-    final step = [
-      if (meters != null && meters >= 0)
-        if (meters < 1000)
-          '$meters m'
-        else
-          '${(meters / 1000).toStringAsFixed(meters % 1000 == 0 ? 0 : 1)} km',
-      ?guidance.instruction,
-    ];
+    final step = navigationStep(guidance);
     final destination = [
       if (guidance.destination case final name?) 'To $name',
       if (guidance.eta case final eta?) 'ETA $eta',
     ];
-    if (!guidance.rerouting &&
-        step.isEmpty &&
-        guidance.road == null &&
-        destination.isEmpty) {
-      return const SizedBox.shrink();
-    }
     return ArgoSection(
       title: switch (protocol) {
         ProjectionProtocol.androidAuto => 'Android Auto navigation',
@@ -131,8 +100,9 @@ class _NavigationDirections extends StatelessWidget {
         if (guidance.rerouting)
           Text('Rerouting…', style: theme.titleMedium)
         else ...[
-          if (step.isNotEmpty) Text(step.join(' · '), style: theme.titleMedium),
+          if (step.isNotEmpty) Text(step, style: theme.titleMedium),
           if (guidance.road case final road?) Text(road),
+          if (guidance.lanes.isNotEmpty) NavigationLanes(guidance.lanes),
           if (destination.isNotEmpty) Text(destination.join(' · ')),
         ],
       ],

@@ -7,10 +7,10 @@
 | Application | Retained module navigation, typed persistent settings, diagnostics and lifecycle cleanup. |
 | Voice/calls | PipeWire HFP call control and owned duplex routes; shared selected microphone, mute and AA PCM capture. Explicit PBAP contacts/recent-call import. Physical ADC and PBAP phone acceptance pending. |
 | Appearance | Material 3 light/dark/system modes, seed color and persisted host control size; shared native-page background. |
-| Projection | Wired AOAP/USB and wireless Bluetooth bootstrap/TCP into the same Android Auto engine. H.264 default; opt-in HEVC and protocol 1.7 negotiation await phone acceptance. |
-| CarPlay development | Real wired MFi/AirPlay, IHS video and touch confirmed; opt-in supervised daemon and persistent pairing implemented. Automatic USB lease and one visible replug cycle confirmed; Spotify audio and pause/resume confirmed with a configured Corsair input and Dzsibilee output; Siri, clear two-way calls and music restoration confirmed; echo processing and shared microphone mute/unmute confirmed; dedicated CarPlay settings, shared microphone selection and managed stop/start are implemented and deployed; wireless audio and long-running coexistence need hardware testing. [Scope and physical checks](carplay.md). |
-| Navigation | Android Auto text guidance and wired/wireless CarPlay iAP2 guidance on the Media page. Synthetic protocol and UI coverage includes route changes, rerouting and disconnection. Physical acceptance of the new guidance and shortcut controls is pending. |
-| Media | Native video/PCM, touch, AA and Bluetooth metadata, bounded AA artwork and optional BlueZ BIP covers, Bluetooth and AA playback controls, provider-owned source selection and read-only Lua state. |
+| Projection | Android Auto over USB or Wi-Fi. H.264 and protocol 1.7 have phone coverage. Optional HEVC awaits phone acceptance. |
+| CarPlay | Wired video, touch, music, Siri, calls and USB replug have phone coverage. Wireless AAC music and play/pause have been exercised. Wireless duplex and long-running coexistence need hardware testing. [CarPlay hardware checks](carplay.md#physical-validation) |
+| Navigation | Home and Media show turn and lane guidance supplied by Android Auto or CarPlay. Veloce plugins can read the same metadata. Instrument-cluster map video is disabled by default. |
+| Media | Now Playing and playback controls follow the selected phone or Bluetooth source. Artwork depends on phone and backend support. The optional AirPlay 2 source accepts audio on the local network. [Media guide](media.md) |
 | Dashboard | Negotiated View Area/Safe Area, projection behind floating media above the dock; measured 4:3 layout, stationary dock/media slot, centered app grid, shared Media/Climate/Apps panels and generic vehicle-backed climate with labelled simulation. |
 | Camera | External API 1.0 client, sealed-frame native presentation, guided real calibration jobs, software surround/orbit, separate-track recording/replay controls, source-aware perception status, and normalized reverse/PDC/optional-indicator arbitration. Maintained basic rear capture is the standard default; surround is optional. Physical IHS picture, UI calibration accuracy and vehicle-trigger acceptance remain pending. |
 | Presentation | AA Exit returns to Media without ending the session; Home requests video focus on that same session. |
@@ -130,7 +130,7 @@ the stock Flutter GTK runner lacks the IHS platform-view contract.
 ## Unsupported features
 
 - Persistent contacts/history storage, SIM selection and conference control.
-- CarPlay and a general local-media player.
+- A general local-media player.
 - Wallpaper/shaders and automatic vehicle day/night appearance policy.
 - Argo-rendered Lua UI extension registries; host-state reads do not create UI.
 - Portable PipeWire balance/fader/EQ/output-routing mutations in the wpctl backend.

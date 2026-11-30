@@ -1,45 +1,23 @@
 # Wireless Android Auto
 
-Wireless projection uses the same Android Auto session, video, PCM audio, input,
-metadata and Home/Media services as USB. Bluetooth bootstraps a phone onto an
-Argo-owned NetworkManager AP; projection then runs over TCP. Read
-[setup](setup.md) for the matched application/daemon launch and
-[status](status.md) for tested configurations.
+USB and wireless Android Auto share the same video, audio, input and navigation services.
+Wireless connections start over Bluetooth, then use a NetworkManager access point for projection.
+The central screen carries the map. Vehicle integrations can read turn and lane guidance
+without opening a second video stream. [Setup](setup.md) · [Tested configurations](status.md)
 
 ## Pairing and connection
 
-1. Open Settings → Devices. Use Android Auto settings to choose an idle projection
-   Wi-Fi interface and AP band when discovery is ambiguous, then return to Devices.
-2. Choose **Add Android phone** to start bounded Bluetooth discovery. Open the
-   phone's Bluetooth settings and pair the intended device. Confirm matching
-   device-scoped passkeys; reject unexpected requests. Prompts expire. Existing
-   BlueZ bonds can be reused.
-3. Devices shows one physical-phone row with its Android Auto type. For an existing
-   unknown phone, choose Android Auto as its connection type. Disconnect USB data
-   for wireless testing. Equal names do not join devices; link a separate USB
-   identity to its saved Bluetooth phone only after explicitly confirming the match.
-4. With a viable selected adapter, wireless is available automatically. Use the
-   phone's **Connect** action in Devices; completing the Android pairing flow also
-   requests that phone. Approve any required phone or desktop permission prompts.
-   AP readiness, Bluetooth bootstrap, TCP and streaming are distinct stages.
-5. Use the phone's **Disconnect** action to stop its projection, retries and all
-   Bluetooth endpoints without disconnecting unrelated devices. Forget removes
-   its bonds and saved identity. Disabling wireless AA in its settings also ends
-   that controller's request.
+1. Open **Settings → Devices → Add Android phone**. Open Bluetooth settings on the phone, pair it with Argo and confirm the matching passkey. An already paired phone appears in Devices.
+2. Select the phone and set its connection type to **Android Auto** if needed. For a wireless test, unplug its USB data cable.
+3. Choose **Connect**. If more than one Wi-Fi adapter is available, select the intended interface and band in Android Auto settings. **Disconnect** ends that phone's session and retries. **Forget** also removes its saved identity and bonds.
 
-Wireless availability follows read-only NetworkManager managed/radio state, AP/band
-capabilities and current permitted channels. An idle viable interface is selected
-automatically only when unambiguous. A card serving another network is unavailable
-for projection. No environment enable flag is required. Discovery, AP creation and
-connection still require explicit controls; availability alone starts none of them.
-Disable stays in effect for the current application connection until enabled again.
-Saved adapter/interface/phone/band choices are restored without connecting. Changed
-choices remain pending for the next connection; current attempts and retries retain
-their frozen selection. Bluetooth pairing/music do not depend on NM readiness.
-The Devices startup reconnect switch can issue one request for the selected known
-phone. CarPlay is not started alongside an AA request; both protocols share the
-same application connection owner. Their settings pages configure receivers rather
-than providing independent Connect or Disconnect controls.
+Use an idle, hotspot-capable Wi-Fi interface. To keep an upstream Wi-Fi connection on the same
+radio, the driver must support simultaneous station and AP operation. Provision a separate AP
+interface, enroll it in the firewall helper and select it in Settings. The upstream channel must
+permit AP operation in the selected band. USB projection also keeps Wi-Fi available.
+
+Devices can reconnect the last selected phone at startup. Changes to the adapter, phone or band
+apply on the next connection. Availability and the saved wireless preference are shown separately.
 
 While the shared connectivity daemon runs, Argo registers the default BlueZ agent
 for incoming and app-initiated pairing on every Bluetooth radio, including LIVI Link.
@@ -88,6 +66,10 @@ NM IPv4 shared mode runs DHCP/DNS and adds forwarding/masquerading through the h
 uplink. This is NAT, not an Ethernet bridge. IPv6 is disabled and `never-default`
 protects management route selection. Joining the AP does not guarantee phone app
 internet access; test that separately.
+
+If a map shows your position but cannot start a route, select a destination and check the
+receiver journal for `AA navigation focus: projected`. This confirms that the phone has
+navigation focus on either USB or Wi-Fi. [Android Auto navigation focus](https://developer.android.com/training/cars/testing/dhu#focus-management)
 
 Before activation, a fixed-purpose helper installs an input guard on only the
 projection interface, permitting established traffic, DHCP, DNS and projection TCP.
@@ -196,6 +178,12 @@ actual receiver/session cleanup before starting the replacement phone. A cleanup
 failure remains visible and prevents the replacement. Merely opening Devices or
 the protocol settings does not start either receiver.
 
+During Android phone discovery and an explicit wireless connection attempt,
+Argo publishes the Android Auto service through classic Bluetooth SDP and
+advertises its UUID over Bluetooth LE on the selected controller. A controller
+without LE advertising can still use classic SDP. Pairing alone never hands
+out network credentials. The registrations are released when their scope ends.
+
 The AP and interface-bound TCP listener must be ready before Bluetooth advertises
 connection details. The selected phone's Audio Gateway profile (`111f`) is requested
 through the existing desktop Hands-Free implementation (`111e`). The bootstrap trigger is separate from the [Calls page](media.md#bluetooth-calls),
@@ -205,7 +193,7 @@ The TCP listener sets `SO_REUSEADDR` before binding so an accepted connection's
 FIN/TIME_WAIT state does not block Disconnect → Connect on the same AP address
 and port 5288. It does not enable `SO_REUSEPORT`: an existing live listener still
 fails closed. Socket errors identify the TCP endpoint, selected interface and
-operation; Bluetooth profile errors identify the AA UUID and RFCOMM channel 8.
+operation. BlueZ assigns an available RFCOMM channel and publishes it in SDP. Argo checks the service UUID on the selected adapter before starting the hotspot.
 Each cancelled attempt drops its listener/accepted transport and awaits owned
 media/AP cleanup before releasing the session lease. No port killing, socket
 unlinking or delay-based bind retry is used.
@@ -347,7 +335,7 @@ acceptance. Also check phone app internet access and metadata/Lua transport repo
 
 Implementation is independent; no reference implementation or deployment credentials
 are vendored. WPP frames are u16 BE body length, u16 BE message ID, then bounded protobuf.
-The AA UUID is `4de17a00-52cb-11e6-bdf4-0800200c9a66`, RFCOMM channel 8. Version request/
+The AA UUID is `4de17a00-52cb-11e6-bdf4-0800200c9a66`, with a dynamically assigned RFCOMM channel in SDP. Version request/
 response are 4/5; Start 1/7; Wi-Fi info 2/3; status 6; Ping/Pong 8/9. Start status is
 field 3; ConnectionStatus uses field 1. Version 6.0/status 0 has phone coverage.
 

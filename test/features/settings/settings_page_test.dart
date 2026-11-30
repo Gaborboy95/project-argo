@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:argo/core/audio/audio_service.dart';
 import 'package:argo/core/audio/audio_snapshot.dart';
 import 'package:argo/core/audio/audio_types.dart';
+import 'package:argo/core/camera/unavailable_camera_service.dart';
 import 'package:argo/core/connectivity/connectivity_service.dart';
 import 'package:argo/core/connectivity/device_connection_service.dart';
 import 'package:argo/core/connectivity/device_hub_models.dart';
@@ -59,6 +60,36 @@ class _Connectivity extends Fake implements ConnectivityService {
 }
 
 void main() {
+  testWidgets('Camera settings can disable automatic reverse', (tester) async {
+    final settings = await SettingsService.load(
+      schema: AppSettingKeys.createSchema(),
+      store: _Store(),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsPage(
+            audio: _Audio(),
+            settings: settings,
+            camera: UnavailableCameraService('No capture device'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Camera'));
+    await tester.pumpAndSettle();
+    final switchTile = find.widgetWithText(
+      SwitchListTile,
+      'Show rear camera in reverse',
+    );
+    expect(tester.widget<SwitchListTile>(switchTile).value, isTrue);
+    await tester.tap(switchTile);
+    await tester.pumpAndSettle();
+    expect(settings.get(AppSettingKeys.showCameraInReverse), isFalse);
+    expect(tester.widget<SwitchListTile>(switchTile).value, isFalse);
+    await tester.pumpWidget(const SizedBox());
+    await settings.close();
+  });
   testWidgets(
     'Devices owns one startup choice while protocol settings only configure retries',
     (tester) async {
@@ -282,6 +313,8 @@ class _Devices extends Fake implements DeviceConnectionService {
   String? get error => null;
   @override
   String get selectedId => '';
+  @override
+  bool get showAllBluetoothDevices => false;
   @override
   bool get autoConnect =>
       preferences?.get(AppSettingKeys.autoConnectPhone) ?? true;

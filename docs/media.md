@@ -7,10 +7,13 @@ session even while Bluetooth is the selected entertainment source.
 
 ## Phone navigation and media controls
 
-The Media page displays directions from the active Android Auto or CarPlay
-session alongside Now Playing. Fields appear as the phone supplies them,
-including the next maneuver, road, distance to the maneuver, destination and
-arrival time. Recalculation replaces the previous cue. Ending the route or
+Home shows the next turn in the space above the dock, alongside the compact
+player. Hiding the player keeps the turn visible. With a phone projection behind
+an app sheet, directions appear at the top of the sheet. The Media page shows
+the full directions alongside Now Playing. Android Auto and CarPlay can supply
+lane arrows in road order, with the phone's recommended direction highlighted.
+Fields appear as the phone supplies them, including the next maneuver, road,
+distance to the maneuver, destination and arrival time. Recalculation replaces the current cue. Ending the route or
 disconnecting the phone removes the directions. Selecting Bluetooth for music
 keeps guidance from the active projection session visible.
 
@@ -458,3 +461,38 @@ CarPlay references include its
 and [iAP2 Now Playing messages](https://github.com/f-io/LIVI/blob/34ae05e14df68f12d06cde0589f27d6d5b449ddb/native/crates/iap2-csm/src/messages/now_playing.rs).
 The AA implementation independently encodes protocol fields and key numbers;
 the GPL CarPlay component retains the LIVI notices and corresponding source.
+
+## AirPlay 2 music
+
+Put the iPhone and the head unit on the same multicast-capable network.
+Select **AirPlay** in Argo's Media page, then choose **Argo Music** in the
+iPhone audio output picker. Control playback on the iPhone. Argo applies
+music volume and audio focus, and stops the receiver when you switch sources
+or quit. This audio receiver uses the existing network.
+
+The Standard bundle provides `bin/argo-airplay-audio`. The host needs Shairport
+Sync 4.3.7 with AirPlay 2, Avahi and stdout support, the NQPTP 1.2.4 clock
+service, Avahi, PipeWire and the GStreamer base, good and PipeWire plugins.
+Both version outputs must report the same clock interface (`smi10` for this
+pair). NQPTP owns UDP 319/320. See the [Shairport build dependencies](https://github.com/mikebrady/shairport-sync/blob/4.3.7/BUILD.md)
+and [NQPTP installation](https://github.com/mikebrady/nqptp/tree/1.2.4).
+
+For a source installation, run these commands in the Shairport tree after
+installing its dependencies. Then verify the clock service and bundled helper.
+
+```sh
+autoreconf -fi
+./configure --with-airplay-2 --with-avahi --with-ssl=openssl --with-stdout
+make -j2
+install -Dm755 shairport-sync "$HOME/.local/bin/shairport-sync"
+export ARGO_SHAIRPORT_SYNC="$HOME/.local/bin/shairport-sync"
+"$ARGO_SHAIRPORT_SYNC" -V
+nqptp -V
+systemctl is-active nqptp avahi-daemon
+"$ARGO_WIRELESS_BUNDLE/bin/argo-airplay-audio" --probe
+```
+
+For a managed release, put `ARGO_SHAIRPORT_SYNC` in the `environment` object of
+`~/.config/project-argo/deployment.json` if the service needs an explicit executable
+path. Source builds can also set `ARGO_AIRPLAY_AUDIO_HELPER` to the helper executable.
+Set `ARGO_AIRPLAY_AUDIO=0` to disable this source.

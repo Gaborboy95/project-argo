@@ -5,6 +5,8 @@ import 'dart:io';
 
 import 'package:veloce_lua_core/veloce_lua_core.dart';
 
+import '../../core/audio/audio_service.dart';
+import '../../core/connectivity/connectivity_service.dart';
 import '../../core/media/media_session_service.dart';
 import '../../core/media/media_state.dart';
 import '../../core/projection/projection_models.dart';
@@ -39,6 +41,8 @@ final class ArgoHostStateBridge {
   PluginEventBus? _events;
   ProjectionService? _projection;
   MediaSessionService? _media;
+  AudioService? _audio;
+  ConnectivityService? _connectivity;
   final List<StreamSubscription<Object?>> _subscriptions = [];
   Timer? _notification;
   bool _closed = false;
@@ -88,12 +92,27 @@ final class ArgoHostStateBridge {
     );
   }
 
-  void attach(ProjectionService projection, MediaSessionService media) {
+  void attach(
+    ProjectionService projection,
+    MediaSessionService media, {
+    AudioService? audio,
+    ConnectivityService? connectivity,
+  }) {
     if (_closed || _projection != null) {
       throw StateError('Host provider already attached/closed');
     }
     _projection = projection;
     _media = media;
+    _audio = audio;
+    _connectivity = connectivity;
+    if (connectivity != null) {
+      _subscriptions.add(
+        connectivity.connectivityChanges.listen((_) => _refresh()),
+      );
+    }
+    if (audio != null) {
+      _subscriptions.add(audio.changes.listen((_) => _refresh()));
+    }
     _subscriptions.add(projection.changes.listen((_) => _refresh()));
     _subscriptions.add(media.changes.listen((_) => _refresh()));
     _refresh(); // subscribe before current read; covers already-running sessions
@@ -101,9 +120,12 @@ final class ArgoHostStateBridge {
 
   static Map<String, Object?> _empty() => {
     'available': false,
+    'audio': {'available': false, 'masterVolume': null, 'muted': null},
     'projection': {'activeSessionId': null, 'sessions': <Object?>[]},
     'media': {'activeSourceId': null, 'sources': <Object?>[]},
     'phones': <Object?>[],
+    'navigation': null,
+    'calls': _calls(null),
   };
   Map<String, Object?> _envelope(Map<String, Object?> value) => {
     'schemaVersion': 1,
@@ -112,6 +134,27 @@ final class ArgoHostStateBridge {
     'updatedAtMs': DateTime.now().toUtc().millisecondsSinceEpoch,
     ...value,
   };
+  static Map<String, Object?> _calls(ConnectivitySnapshot? snapshot) {
+    final calls = snapshot?.daemonConnected == true ? snapshot?.calls : null;
+    final connected = calls?['phase'] == 'connected';
+    final deviceId = calls?['device'];
+    final device = connected && deviceId is String
+        ? snapshot?.devices
+              .where((d) => d.id == connectivityDeviceReference(deviceId))
+              .firstOrNull
+        : null;
+    final entries = calls?['calls'];
+    return {
+      'connected': connected,
+      'deviceName': device?.name,
+      'states': [
+        if (connected && entries is List)
+          for (final entry in entries.whereType<Map>())
+            if (entry['state'] case final String state) state,
+      ],
+    };
+  }
+
   void _refresh() {
     if (_closed) return;
     final p = _projection!.current, m = _media!.current;
@@ -131,6 +174,7 @@ final class ArgoHostStateBridge {
           (source) =>
               source.kind == MediaSourceKind.bluetooth ||
               source.kind == MediaSourceKind.local ||
+              source.kind == MediaSourceKind.airPlay ||
               live.any(
                 (session) =>
                     session.id == source.sessionId &&
@@ -141,7 +185,19 @@ final class ArgoHostStateBridge {
     final selected = sources.any((source) => source.id == m.activeSourceId)
         ? m.activeSourceId
         : null;
+    final guidance = activeNavigation(p)?.$2;
+    final audio = _audio?.current;
+    final audioAvailable = audio?.backendAvailable == true;
     final value = <String, Object?>{
+      'audio': {
+        'available': audioAvailable,
+        'masterVolume': audioAvailable && audio!.capabilities.masterVolume
+            ? audio.masterVolume
+            : null,
+        'muted': audioAvailable && audio!.capabilities.mute
+            ? audio.muted
+            : null,
+      },
       'available': p.backendAvailable || sources.isNotEmpty,
       'projection': {
         'activeSessionId': live.any((s) => s.id == p.activeSessionId)
@@ -179,6 +235,24 @@ final class ArgoHostStateBridge {
             },
         ],
       },
+      'navigation': guidance == null
+          ? null
+          : {
+              'instruction': guidance.instruction,
+              'road': guidance.road,
+              'distanceMeters': guidance.distanceMeters,
+              'destination': guidance.destination,
+              'eta': guidance.eta,
+              'rerouting': guidance.rerouting,
+              'lanes': [
+                for (final lane in guidance.lanes)
+                  [
+                    for (final arrow in lane.arrows)
+                      {'angle': arrow.angle, 'recommended': arrow.recommended},
+                  ],
+              ],
+            },
+      'calls': _calls(_connectivity?.connectivity),
       'phones': [
         for (final s in live)
           {

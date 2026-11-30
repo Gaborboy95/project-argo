@@ -161,15 +161,24 @@ class _ConnectivitySettingsCardState extends State<ConnectivitySettingsCard> {
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('Wireless Android Auto'),
-        value: state.enabled,
+        value: state.wirelessRequested,
         subtitle: const Text(
           'Enabling alone does not start a hotspot. Connect explicitly from Devices.',
         ),
-        onChanged: ready && (state.enabled || state.wirelessAvailable == true)
+        onChanged:
+            ready &&
+                (state.projectionEnabled ??
+                    (state.enabled || state.wirelessAvailable == true))
             ? (value) => _command('enable', accept: value)
             : null,
       ),
       const SizedBox(height: 16),
+      if (state.projectionEnabled == false)
+        const Text('Android Auto projection is disabled in this session.')
+      else if (state.wirelessRequested &&
+          state.wirelessAvailable == false &&
+          !state.wifiConnected)
+        const Text('Waiting for a free projection Wi-Fi interface.'),
       if (state.networks.isNotEmpty)
         _radioChoice(
           state,

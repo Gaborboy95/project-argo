@@ -1,0 +1,11 @@
+{
+  "id": "dev.example.steering_controls",
+  "name": "Example steering controls",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "entrypoint": "main.lua",
+  "permissions": ["can.read", "events", "timer"],
+  "can": {
+    "read": [{"bus": "comfort", "id": 1312, "mask": 2047, "extended": false}]
+  }
+}

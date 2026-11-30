@@ -17,6 +17,17 @@ pub(crate) const INPUT_KEYS: [(u8, u64); 11] = [
     (20, 168),   // Zoom in
     (21, 169),   // Zoom out
 ];
+// Navigation keys have no media capability-mask bit.
+pub(crate) const SCREEN_KEYS: [(u8, u64); 7] = [
+    (1, 4),
+    (2, 23),
+    (3, 19),
+    (4, 20),
+    (5, 21),
+    (6, 22),
+    (12, 231),
+];
+const ROTARY_KEY: u64 = 65536;
 const INPUT_CAPABILITIES: u16 = (1 << INPUT_KEYS.len()) - 1;
 
 #[derive(Default, Clone)]
@@ -161,10 +172,69 @@ impl DisplayConfig {
         Ok(())
     }
 }
-pub fn discovery(display: &DisplayConfig) -> Vec<u8> {
-    discovery_codecs(display, false)
+/// Live sensor values, using the scalar wire units defined by AA sensor.proto.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VehicleTelemetry {
+    pub speed_mm_s: Option<i32>,
+    pub rpm_e3: Option<i32>,
+    pub outside_c_e3: Option<i32>,
 }
-fn discovery_codecs(display: &DisplayConfig, hevc: bool) -> Vec<u8> {
+
+impl VehicleTelemetry {
+    pub fn from_ipc(bytes: &[u8]) -> Result<Self, String> {
+        let mut reader = crate::ipc::PayloadReader::new(bytes);
+        let mask = reader
+            .u8()
+            .filter(|v| v & !7 == 0)
+            .ok_or("invalid vehicle telemetry mask")?;
+        let mut field =
+            |bit, range: std::ops::RangeInclusive<i32>| -> Result<Option<i32>, String> {
+                if mask & bit == 0 {
+                    return Ok(None);
+                }
+                let value = reader.u32().ok_or("missing vehicle telemetry value")? as i32;
+                if !range.contains(&value) {
+                    return Err("out-of-range vehicle telemetry".into());
+                }
+                Ok(Some(value))
+            };
+        let result = Self {
+            speed_mm_s: field(1, 0..=200000)?,
+            rpm_e3: field(2, 0..=30000000)?,
+            outside_c_e3: field(4, -100000..=150000)?,
+        };
+        if !reader.done() {
+            return Err("trailing vehicle telemetry data".into());
+        }
+        Ok(result)
+    }
+
+    fn samples(self) -> [(u32, Option<i32>); 3] {
+        [
+            (3, self.speed_mm_s),
+            (4, self.rpm_e3),
+            (11, self.outside_c_e3),
+        ]
+    }
+}
+
+fn sensor_record(kind: u32, value: i32) -> Proto {
+    // Negative protobuf int32 values are sign-extended to ten-byte varints.
+    Proto::default().nested(kind, Proto::default().number(1, value as i64 as u64))
+}
+
+pub const CLUSTER_VIDEO: u8 = 19;
+pub const CLUSTER_INPUT: u8 = 20;
+
+pub fn discovery(display: &DisplayConfig) -> Vec<u8> {
+    discovery_codecs(display, false, &BTreeSet::new(), false)
+}
+fn discovery_codecs(
+    display: &DisplayConfig,
+    hevc: bool,
+    offered: &BTreeSet<u32>,
+    cluster: bool,
+) -> Vec<u8> {
     let ping = Proto::default()
         .number(1, 5000) // timeout_ms
         .number(2, 1500) // interval_ms
@@ -206,8 +276,8 @@ fn discovery_codecs(display: &DisplayConfig, hevc: bool) -> Vec<u8> {
         .nested(16, connection)
         .nested(17, headunit_info);
     let mut sensors = Proto::default();
-    for sensor in [10, 13] {
-        sensors = sensors.nested(1, Proto::default().number(1, sensor));
+    for sensor in [10, 13].into_iter().chain(offered.iter().copied()) {
+        sensors = sensors.nested(1, Proto::default().number(1, sensor.into()));
     }
     response = response.nested(1, Proto::default().number(1, 1).nested(2, sensors));
     let video = Proto::default()
@@ -268,6 +338,33 @@ fn discovery_codecs(display: &DisplayConfig, hevc: bool) -> Vec<u8> {
                 .number(7, 0), // MAIN display
         ),
     );
+    if cluster {
+        // A separate H.264 instrument display (800 x 480 at 30 Hz).
+        let tier = Proto::default()
+            .number(1, 1)
+            .number(2, 2)
+            .number(5, 160)
+            .number(8, 10000)
+            .number(10, 3);
+        let sink = Proto::default()
+            .number(1, 3)
+            .nested(4, tier)
+            .number(6, 1)
+            .number(7, 1);
+        response = response
+            .nested(
+                1,
+                Proto::default()
+                    .number(1, CLUSTER_VIDEO.into())
+                    .nested(3, sink),
+            )
+            .nested(
+                1,
+                Proto::default()
+                    .number(1, CLUSTER_INPUT.into())
+                    .nested(4, Proto::default().number(5, 1)),
+            );
+    }
     for format in crate::configuration::AUDIO {
         let (channel, role, rate, channels) = (
             u64::from(format.channel),
@@ -319,7 +416,7 @@ fn discovery_codecs(display: &DisplayConfig, hevc: bool) -> Vec<u8> {
             .number(1, u64::from(crate::metadata::CHANNEL))
             .nested(9, Proto::default()),
     );
-    // Text-only navigation cluster. The phone retains maps, images and routing.
+    // Maneuver text is independent of the secondary video display.
     response = response.nested(
         1,
         Proto::default()
@@ -333,7 +430,9 @@ fn discovery_codecs(display: &DisplayConfig, hevc: bool) -> Vec<u8> {
                 4,
                 INPUT_KEYS
                     .iter()
+                    .chain(&SCREEN_KEYS)
                     .fold(Proto::default(), |input, &(_, key)| input.number(1, key))
+                    .number(1, ROTARY_KEY)
                     .nested(2, touch),
             ),
         )
@@ -360,6 +459,7 @@ pub enum Effect {
     Reply(Reply),
     Video(bool),
     Established,
+    ClusterStopped,
     HostReturn,
     Audio(u8, bool),
     Microphone(bool, u64),
@@ -370,7 +470,13 @@ pub enum Effect {
     Metadata(crate::metadata::Update),
 }
 pub struct Channels {
+    pub cluster: bool,
+    cluster_focus_sent: bool,
+    main_frame_seen: bool,
     offer_hevc: bool,
+    telemetry: VehicleTelemetry,
+    offered_sensors: BTreeSet<u32>,
+    subscribed_sensors: BTreeSet<u32>,
     video_config: u64,
     display: DisplayConfig,
     open: BTreeSet<u8>,
@@ -388,7 +494,13 @@ impl Channels {
     pub fn new(display: DisplayConfig) -> Self {
         Self {
             display,
+            cluster: false,
+            cluster_focus_sent: false,
+            main_frame_seen: false,
             offer_hevc: false,
+            telemetry: VehicleTelemetry::default(),
+            offered_sensors: BTreeSet::new(),
+            subscribed_sensors: BTreeSet::new(),
             video_config: 0,
             open: BTreeSet::new(),
             setup: BTreeSet::new(),
@@ -406,13 +518,50 @@ impl Channels {
             ..Self::new(display)
         }
     }
+    pub fn update_telemetry(&mut self, next: VehicleTelemetry) -> Vec<Reply> {
+        let previous = std::mem::replace(&mut self.telemetry, next);
+        let mut replies = Vec::new();
+        for ((kind, value), (_, old)) in next.samples().into_iter().zip(previous.samples()) {
+            if let Some(v) = value
+                && value != old
+                && self.subscribed_sensors.contains(&kind)
+            {
+                replies.push(Reply::new(1, 0x8003, sensor_record(kind, v).finish()));
+            }
+        }
+        replies
+    }
+
     pub fn set_video_requested(&mut self, requested: bool) {
         self.video_requested = requested;
     }
 
+    pub fn cluster_focus(&self) -> Option<Reply> {
+        (self.cluster && self.main_frame_seen && self.setup.contains(&CLUSTER_VIDEO)).then(|| {
+            Reply::new(
+                CLUSTER_VIDEO,
+                0x8008,
+                Proto::default().number(1, 1).finish(),
+            )
+        })
+    }
+    fn request_cluster_focus(&mut self, effects: &mut Vec<Effect>) {
+        if !self.cluster_focus_sent
+            && let Some(focus) = self.cluster_focus()
+        {
+            self.cluster_focus_sent = true;
+            effects.push(Effect::Reply(focus));
+        }
+    }
     pub fn handle(&mut self, channel: u8, id: u16, body: &[u8]) -> Result<Vec<Effect>, String> {
         let reply = |ch, id, body| Effect::Reply(Reply::new(ch, id, body));
-        if id <= 1 && (3..=6).contains(&channel) {
+        // Deny an open request normally, but ignore stale frames for a display
+        // the head unit did not offer. They cannot affect the main session.
+        if !self.cluster && matches!(channel, CLUSTER_VIDEO | CLUSTER_INPUT) && id != 7 {
+            return Ok(vec![]);
+        }
+        let cluster_video = self.cluster && channel == CLUSTER_VIDEO;
+        if id <= 1 && ((3..=6).contains(&channel) || cluster_video) {
             let session = *self
                 .sessions
                 .get(&channel)
@@ -425,14 +574,45 @@ impl Channels {
             if data.len() > 4 * 1024 * 1024 {
                 return Err("AA media size limit".into());
             }
-            return Ok(vec![
+            let mut effects = vec![
                 Effect::Media(channel, data.to_vec()),
                 reply(
                     channel,
                     0x8004,
                     Proto::default().number(1, session).number(2, 1).finish(),
                 ),
-            ]);
+            ];
+            if channel == 3
+                && self.cluster
+                && !self.main_frame_seen
+                && data.windows(4).any(|w| {
+                    w[..3] == [0, 0, 1]
+                        && if self.video_config == 0 {
+                            matches!(w[3] & 31, 1..=5)
+                        } else {
+                            (w[3] >> 1) & 63 <= 31
+                        }
+                })
+            {
+                self.main_frame_seen = true;
+                self.request_cluster_focus(&mut effects);
+            }
+            return Ok(effects);
+        }
+        if id == 9 && self.cluster && matches!(channel, CLUSTER_INPUT | CLUSTER_VIDEO) {
+            self.open.remove(&channel);
+            self.setup.remove(&channel);
+            self.sessions.remove(&channel);
+            if cluster_video {
+                self.cluster_focus_sent = false;
+                return Ok(vec![Effect::ClusterStopped]);
+            }
+            return Ok(vec![]);
+        }
+        if id == 9 && channel == 1 {
+            self.open.remove(&1);
+            self.subscribed_sensors.clear();
+            return Ok(vec![]);
         }
         if id == 9 && matches!(channel, navigation::CHANNEL | 8) {
             if !self.open.remove(&channel) {
@@ -469,6 +649,12 @@ impl Channels {
             };
             if channel == 0 && id == 5 {
                 if !self.discovered {
+                    self.offered_sensors.extend(
+                        self.telemetry
+                            .samples()
+                            .into_iter()
+                            .filter_map(|(kind, v)| v.map(|_| kind)),
+                    );
                     crate::daemon_log!(
                         Info,
                         "aa-channels",
@@ -478,7 +664,16 @@ impl Channels {
                 self.discovered = true;
                 effects.insert(
                     0,
-                    reply(0, 6, discovery_codecs(&self.display, self.offer_hevc)),
+                    reply(
+                        0,
+                        6,
+                        discovery_codecs(
+                            &self.display,
+                            self.offer_hevc,
+                            &self.offered_sensors,
+                            self.cluster,
+                        ),
+                    ),
                 );
             }
             return Ok(effects);
@@ -506,7 +701,10 @@ impl Channels {
                 channel
             );
             let supported = self.discovered
-                && matches!(target, 1 | 3..=6 | 8..=11)
+                && (matches!(target, 1 | 3..=6 | 8..=11)
+                    || (self.cluster
+                        && (target == u64::from(CLUSTER_VIDEO)
+                            || target == u64::from(CLUSTER_INPUT))))
                 && (channel == 0 || target == u64::from(channel));
             crate::daemon_log!(
                 Debug,
@@ -549,11 +747,27 @@ impl Channels {
                     vec![reply(
                         0,
                         6,
-                        discovery_codecs(&self.display, self.offer_hevc),
+                        discovery_codecs(
+                            &self.display,
+                            self.offer_hevc,
+                            &self.offered_sensors,
+                            self.cluster,
+                        ),
                     )]
                 }
                 11 => vec![reply(0, 12, body.to_vec())],
-                13 => vec![reply(0, 14, Proto::default().number(1, 1).finish())],
+                13 => {
+                    // Phone navigation owns guidance unless it explicitly gives focus
+                    // back to the head unit. The request's focus_type is optional.
+                    let focus = if number(1) == Some(1) { 1 } else { 2 };
+                    crate::daemon_log!(
+                        Info,
+                        "aa-channels",
+                        "AA navigation focus: {}",
+                        if focus == 2 { "projected" } else { "native" }
+                    );
+                    vec![reply(0, 14, Proto::default().number(1, focus).finish())]
+                }
                 15 => {
                     let mut effects = Vec::new();
                     if let Some(stop) = self.stop_navigation() {
@@ -596,6 +810,21 @@ impl Channels {
         }
         if channel == 1 && id == 0x8001 {
             let kind = number(1).ok_or("sensor request missing type")?;
+            if let Ok(sensor) = u32::try_from(kind)
+                && self.offered_sensors.contains(&sensor)
+            {
+                self.subscribed_sensors.insert(sensor);
+                let mut effects = vec![reply(1, 0x8002, Proto::default().number(1, 0).finish())];
+                if let Some(value) = self
+                    .telemetry
+                    .samples()
+                    .into_iter()
+                    .find_map(|(k, v)| (k == sensor).then_some(v).flatten())
+                {
+                    effects.push(reply(1, 0x8003, sensor_record(sensor, value).finish()));
+                }
+                return Ok(effects);
+            }
             if !matches!(kind, 10 | 13) {
                 return Ok(vec![reply(
                     1,
@@ -618,6 +847,13 @@ impl Channels {
                         .finish(),
                 ),
             ]);
+        }
+        if self.cluster && channel == CLUSTER_INPUT && matches!(id, 0x8002 | 0x19) {
+            return Ok(vec![reply(
+                channel,
+                if id == 0x19 { 0x1a } else { 0x8003 },
+                Proto::default().number(1, 0).finish(),
+            )]);
         }
         if channel == 8 && matches!(id, 0x8002 | 0x19) {
             return Ok(vec![
@@ -672,11 +908,13 @@ impl Channels {
                 _ => vec![],
             });
         }
-        if (3..=6).contains(&channel) {
+        if (3..=6).contains(&channel) || cluster_video {
             return Ok(match id {
                 0x8000 => {
                     let codec = number(1);
-                    let supported = if channel == 3 {
+                    let supported = if cluster_video {
+                        codec == Some(3)
+                    } else if channel == 3 {
                         codec == Some(3) || (self.offer_hevc && codec == Some(7))
                     } else {
                         codec == Some(1)
@@ -713,6 +951,9 @@ impl Channels {
                             crate::media::VideoCodec::H264
                         }));
                     }
+                    if cluster_video {
+                        self.request_cluster_focus(&mut effects);
+                    }
                     effects
                 }
                 0x8001 => {
@@ -737,6 +978,8 @@ impl Channels {
                                     .finish(),
                             ),
                         ]
+                    } else if cluster_video {
+                        vec![]
                     } else {
                         vec![Effect::Audio(channel, true)]
                     }
@@ -747,9 +990,26 @@ impl Channels {
                     }
                     if channel == 3 {
                         vec![Effect::Video(false)]
+                    } else if cluster_video {
+                        vec![Effect::ClusterStopped]
                     } else {
                         vec![Effect::Audio(channel, false)]
                     }
+                }
+                0x8007 if cluster_video => {
+                    let focused = number(2) == Some(1);
+                    let mut effects = vec![reply(
+                        channel,
+                        0x8008,
+                        Proto::default()
+                            .number(1, if focused { 1 } else { 2 })
+                            .number(2, 0)
+                            .finish(),
+                    )];
+                    if !focused {
+                        effects.push(Effect::ClusterStopped);
+                    }
+                    effects
                 }
                 0x8007 if channel == 3 => {
                     let mode = number(2);
@@ -809,7 +1069,14 @@ impl Channels {
         if pressed && matches!(code, 168 | 169) && !self.video_requested {
             return Err("Map zoom requires the Android Auto screen".into());
         }
-        if !INPUT_KEYS.iter().any(|&(_, key)| key == code) {
+        if pressed && SCREEN_KEYS.iter().any(|&(_, key)| key == code) && !self.video_requested {
+            return Err("Navigation button requires the Android Auto screen".into());
+        }
+        if !INPUT_KEYS
+            .iter()
+            .chain(&SCREEN_KEYS)
+            .any(|&(_, key)| key == code)
+        {
             return Err("Unsupported Android Auto input key".into());
         }
         Ok(Reply::new(
@@ -828,6 +1095,28 @@ impl Channels {
                             .number(4, 0),
                     ),
                 )
+                .finish(),
+        ))
+    }
+
+    pub fn rotary(&self, detents: i16, timestamp: u64) -> Result<Reply, String> {
+        if !self.video_requested || !self.open.contains(&8) {
+            return Err("Rotary input requires the active Android Auto screen".into());
+        }
+        if detents == 0 || !(-100..=100).contains(&detents) {
+            return Err("Invalid rotary delta".into());
+        }
+        // Android Auto's RelativeEvent uses int32, which sign-extends to a varint.
+        let turn = Proto::default()
+            .number(1, ROTARY_KEY)
+            .number(2, i64::from(detents) as u64);
+        let batch = Proto::default().nested(1, turn);
+        Ok(Reply::new(
+            8,
+            0x8001,
+            Proto::default()
+                .number(1, timestamp)
+                .nested(6, batch)
                 .finish(),
         ))
     }
@@ -952,6 +1241,50 @@ impl Channels {
 #[cfg(test)]
 mod media_key_tests {
     #[test]
+    fn cluster_negotiates_separately_and_waits_for_main_picture() {
+        let mut channels = Channels::new(DisplayConfig::default());
+        channels.handle(0, 5, &[]).unwrap();
+        for ch in [CLUSTER_VIDEO, CLUSTER_INPUT] {
+            let denied = channels.handle(ch, 7, &[]).unwrap();
+            assert!(
+                matches!(denied.as_slice(), [Effect::Reply(r)] if r.id == 8 && r.body == [8, 1])
+            );
+            assert!(!channels.open.contains(&ch));
+            assert!(channels.handle(ch, 1, &[0xff]).unwrap().is_empty());
+        }
+        channels.cluster = true;
+        for ch in [3, CLUSTER_VIDEO, CLUSTER_INPUT] {
+            channels.handle(ch, 7, &[]).unwrap();
+            assert!(channels.open.contains(&ch));
+        }
+        let setup = channels.handle(CLUSTER_VIDEO, 0x8000, &[8, 3]).unwrap();
+        assert!(matches!(setup.as_slice(), [Effect::Reply(r)] if r.id == 0x8003));
+        channels.handle(3, 0x8000, &[8, 3]).unwrap();
+        channels.handle(3, 0x8001, &[8, 17]).unwrap();
+        let config = channels.handle(3, 1, &[0, 0, 1, 0x67, 1]).unwrap();
+        assert!(
+            !config
+                .iter()
+                .any(|e| matches!(e,Effect::Reply(r) if r.channel == CLUSTER_VIDEO))
+        );
+        let first = channels.handle(3, 1, &[0, 0, 1, 0x65, 42]).unwrap();
+        assert!(
+            first.iter().any(
+                |e| matches!(e,Effect::Reply(r) if r.channel == CLUSTER_VIDEO && r.id == 0x8008)
+            )
+        );
+        channels.handle(CLUSTER_VIDEO, 0x8001, &[8, 23]).unwrap();
+        let bytes = [0, 0, 1, 0x65, 91];
+        let frames = channels.handle(CLUSTER_VIDEO, 1, &bytes).unwrap();
+        assert!(
+            matches!(frames.as_slice(), [Effect::Media(CLUSTER_VIDEO, b), Effect::Reply(r)] if b==&bytes && r.channel==CLUSTER_VIDEO && r.id==0x8004)
+        );
+        let stop = channels.handle(CLUSTER_VIDEO, 0x8002, &[]).unwrap();
+        assert!(matches!(stop.as_slice(), [Effect::ClusterStopped]));
+        assert!(channels.sessions.contains_key(&3));
+    }
+
+    #[test]
     fn microphone_requests_use_the_advertised_source_without_requiring_av_setup() {
         let mut channels = Channels::new(DisplayConfig::default());
         assert!(channels.handle(9, 0x8005, &[8, 1]).is_err());
@@ -1044,6 +1377,31 @@ mod media_key_tests {
             assert!(!channels.video_requested);
             assert!(channels.pointers.is_empty());
         }
+    }
+
+    #[test]
+    fn steering_input_requires_an_active_screen_and_sends_signed_rotary_events() {
+        let mut channels = Channels::new(DisplayConfig::default());
+        channels.set_video_requested(true);
+        assert!(channels.rotary(-2, 42).is_err());
+        channels.open.insert(8);
+        let positive = channels.rotary(2, 42).unwrap();
+        assert_eq!((positive.channel, positive.id), (8, 0x8001));
+        assert_eq!(positive.body, [8, 42, 50, 8, 10, 6, 8, 128, 128, 4, 16, 2]);
+        assert_eq!(
+            channels.rotary(-2, 42).unwrap().body,
+            [
+                8, 42, 50, 17, 10, 15, 8, 128, 128, 4, 16, 254, 255, 255, 255, 255, 255, 255, 255,
+                255, 1
+            ]
+        );
+        for (_, code) in SCREEN_KEYS {
+            assert!(channels.button(code, true, 42).is_ok());
+        }
+        channels.set_video_requested(false);
+        assert!(channels.button(23, true, 42).is_err());
+        assert!(channels.button(23, false, 42).is_ok());
+        assert!(channels.rotary(1, 42).is_err());
     }
 
     #[test]
@@ -1146,5 +1504,82 @@ mod media_key_tests {
         channels.set_video_requested(false);
         assert!(channels.button(85, true, 100).is_ok());
         assert_eq!(metadata.data.media_commands, 2047);
+    }
+}
+
+#[cfg(test)]
+mod navigation_focus_tests {
+    use super::*;
+
+    #[test]
+    fn grants_projected_navigation_and_honors_release_to_native() {
+        let mut channels = Channels::new(DisplayConfig::default());
+        for (request, focus) in [(&[8, 2][..], 2), (&[8, 1], 1), (&[], 2)] {
+            let effects = channels.handle(0, 13, request).unwrap();
+            assert!(matches!(effects.as_slice(), [Effect::Reply(reply)]
+                if reply.channel == 0 && reply.id == 14 && reply.body == [8, focus]));
+        }
+    }
+}
+
+#[cfg(test)]
+mod vehicle_sensor_tests {
+    use super::*;
+
+    #[test]
+    fn offers_only_measured_sensors_and_sends_only_subscribed_updates() {
+        let mut c = Channels::new(Default::default());
+        let sample = VehicleTelemetry {
+            speed_mm_s: Some(10000),
+            outside_c_e3: Some(-2000),
+            rpm_e3: None,
+        };
+        assert!(c.update_telemetry(sample).is_empty());
+        c.handle(0, 5, &[]).unwrap();
+        assert_eq!(c.offered_sensors, [3, 11].into_iter().collect());
+        c.handle(1, 7, &[]).unwrap();
+        assert!(
+            matches!(&c.handle(1, 0x8001, &[8,4]).unwrap()[..], [Effect::Reply(ack)] if ack.body == [8,1])
+        );
+        assert!(matches!(&c.handle(1, 0x8001, &[8,3]).unwrap()[..],
+            [Effect::Reply(ack),Effect::Reply(batch)] if ack.id == 0x8002 && ack.body == [8,0] && batch.id == 0x8003 && batch.body == [0x1a, 3, 8, 0x90, 0x4e]));
+        assert!(c.update_telemetry(sample).is_empty());
+        let temp = c.handle(1, 0x8001, &[8, 11]).unwrap();
+        assert!(
+            matches!(&temp[..], [_,Effect::Reply(batch)] if batch.body[0..3] == [0x5a,11,8] && numbers(&batch.body[2..]).unwrap()[&1] as i64 == -2000)
+        );
+        assert!(c.update_telemetry(Default::default()).is_empty());
+        assert_eq!(c.update_telemetry(sample).len(), 2);
+        c.handle(1, 9, &[]).unwrap();
+        assert!(
+            c.update_telemetry(VehicleTelemetry {
+                speed_mm_s: Some(0),
+                ..sample
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn telemetry_ipc_validates_the_whole_snapshot_including_signed_temperature() {
+        let mut bytes = vec![7];
+        for value in [2500_i32, 800000, -3250] {
+            bytes.extend(value.to_be_bytes());
+        }
+        assert_eq!(
+            VehicleTelemetry::from_ipc(&bytes).unwrap(),
+            VehicleTelemetry {
+                speed_mm_s: Some(2500),
+                rpm_e3: Some(800000),
+                outside_c_e3: Some(-3250)
+            }
+        );
+        assert_eq!(
+            VehicleTelemetry::from_ipc(&[0]).unwrap(),
+            VehicleTelemetry::default()
+        );
+        for invalid in [&[][..], &[8], &[1, 0], &[0, 1], &[1, 255, 255, 255, 255]] {
+            assert!(VehicleTelemetry::from_ipc(invalid).is_err());
+        }
     }
 }

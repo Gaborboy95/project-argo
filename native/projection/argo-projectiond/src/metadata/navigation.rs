@@ -1,12 +1,16 @@
 //! AA navigation status service, implemented from the public navigation.proto
 //! field descriptions. Route geometry, images and location data stay on the phone.
-use super::{Fields, Value, fields, number_field, optional_string, text_field};
+use super::{Fields, Value, fields, number_field, optional_string, text_field, visit_fields};
 use crate::ipc::{DecodeError, PayloadWriter};
 
 pub const CHANNEL: u8 = 11;
 
+/// Angles in degrees from straight ahead, each with the phone's highlight flag.
+pub type Lane = Vec<(i16, bool)>;
+
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Guidance {
+    pub lanes: Vec<Lane>,
     pub instruction: Option<String>,
     pub road: Option<String>,
     pub destination: Option<String>,
@@ -27,6 +31,7 @@ pub enum Event {
     Active,
     Rerouting,
     State {
+        lanes: Vec<Lane>,
         instruction: Option<String>,
         road: Option<String>,
         destination: Option<String>,
@@ -52,6 +57,7 @@ impl Navigation {
             (
                 Self::Active(data),
                 Event::State {
+                    lanes,
                     instruction,
                     road,
                     destination,
@@ -63,8 +69,10 @@ impl Navigation {
                 }
                 data.destination = destination;
                 data.replace_turn(instruction, road);
+                data.lanes = lanes;
             }
             (Self::Active(data), Event::Turn { instruction, road }) => {
+                data.lanes.clear();
                 data.replace_turn(instruction, road);
             }
             (Self::Active(data), Event::Distance(m)) => data.distance_meters = Some(m),
@@ -191,8 +199,59 @@ fn legacy_instruction(kind: u64, side: Option<u64>) -> Option<String> {
     Some(format!("{action}{direction}"))
 }
 
+// The next step lists lanes in road order. LaneDirection.Shape follows AOSP's
+// car-lib navigation_state.proto: straight, then slight/normal/sharp/U-turn
+// left/right pairs. Unknown shapes keep their lane position without a guessed arrow.
+fn lanes(step: &[u8]) -> Result<Vec<Lane>, String> {
+    let mut lanes = Vec::new();
+    visit_fields(step, |key, value| {
+        if key != 3 {
+            return Ok(());
+        }
+        if lanes.len() == 12 {
+            return Err("navigation lane limit".into());
+        }
+        let Value::Bytes(lane) = value else {
+            return Err("invalid navigation lane".into());
+        };
+        let mut arrows = Vec::new();
+        visit_fields(lane, |key, value| {
+            if key != 1 {
+                return Ok(());
+            }
+            let Value::Bytes(direction) = value else {
+                return Err("invalid lane direction".into());
+            };
+            let direction = fields(direction, &[])?;
+            let angle = match number_field(&direction, 1)? {
+                Some(1) => 0,
+                Some(2) => -30,
+                Some(3) => 30,
+                Some(4) => -90,
+                Some(5) => 90,
+                Some(6) => -150,
+                Some(7) => 150,
+                Some(8) => -180,
+                Some(9) => 180,
+                _ => return Ok(()),
+            };
+            if arrows.len() == 8 {
+                return Err("navigation direction limit".into());
+            }
+            arrows.push((angle, number_field(&direction, 2)? == Some(1)));
+            Ok(())
+        })?;
+        lanes.push(arrows);
+        Ok(())
+    })?;
+    if lanes.iter().all(Vec::is_empty) {
+        lanes.clear();
+    }
+    Ok(lanes)
+}
+
 pub(super) fn parse(id: u16, body: &[u8]) -> Result<Event, String> {
-    // Fixed nesting paths; skip opaque images, lane vectors and forecast data.
+    // Fixed nesting paths; skip opaque images and forecast data.
     if body.len() > 128 * 1024 {
         return Err("navigation size limit".into());
     }
@@ -224,7 +283,12 @@ pub(super) fn parse(id: u16, body: &[u8]) -> Result<Event, String> {
             let step = nested(&f, 1, &[])?;
             let cue = text_field(&nested(&step, 4, &[1])?, 1)?;
             let kind = number_field(&nested(&step, 1, &[])?, 1)?;
+            let lanes = match f.get(&1) {
+                Some(Value::Bytes(step)) => lanes(step).unwrap_or_default(),
+                _ => Vec::new(),
+            };
             Event::State {
+                lanes,
                 instruction: cue.or_else(|| kind.and_then(maneuver).map(str::to_owned)),
                 road: text_field(&nested(&step, 2, &[])?, 1)?,
                 destination: text_field(&nested(&f, 2, &[])?, 1)?,
@@ -283,6 +347,61 @@ mod tests {
     }
 
     #[test]
+    fn repeated_lanes_use_the_first_step_and_clear_on_legacy_turn() {
+        let direction = |shape, on| Proto::default().number(1, shape).number(2, on);
+        let step = Proto::default()
+            .nested(4, Proto::default().bytes(1, b"Main street"))
+            .nested(
+                3,
+                Proto::default()
+                    .nested(1, direction(4, 1))
+                    .nested(1, direction(1, 0)),
+            )
+            .nested(3, Proto::default().nested(1, direction(5, 0)));
+        let mut nav = Navigation::default();
+        nav.apply(Event::Active);
+        nav.apply(
+            parse(
+                0x8006,
+                &Proto::default()
+                    .nested(1, step)
+                    .nested(1, Proto::default())
+                    .finish(),
+            )
+            .unwrap(),
+        );
+        let Navigation::Active(g) = &nav else {
+            panic!()
+        };
+        assert_eq!(
+            g.lanes,
+            vec![vec![(-90, true), (0, false)], vec![(90, false)]]
+        );
+        nav.apply(Event::Turn {
+            instruction: g.instruction.clone(),
+            road: g.road.clone(),
+        });
+        let Navigation::Active(g) = &nav else {
+            panic!()
+        };
+        assert!(g.lanes.is_empty());
+        for lane in [
+            Proto::default().nested(1, direction(77, 1)),
+            Proto::default().number(1, 0),
+        ] {
+            let step = Proto::default()
+                .nested(4, Proto::default().bytes(1, b"Other cue"))
+                .nested(3, lane);
+            nav.apply(parse(0x8006, &Proto::default().nested(1, step).finish()).unwrap());
+            let Navigation::Active(g) = &nav else {
+                panic!()
+            };
+            assert!(g.lanes.is_empty());
+            assert_eq!(g.instruction.as_deref(), Some("Other cue"));
+        }
+    }
+
+    #[test]
     fn advertises_text_service_and_reports_next_step_and_first_destination() {
         let descriptor = Proto::default()
             .number(1, CHANNEL.into())
@@ -313,6 +432,7 @@ mod tests {
         );
         process(&mut channels, &mut s, 0x8007, position(0));
         let expected = Guidance {
+            lanes: vec![],
             instruction: Some("Bear left".into()),
             road: Some("Lane".into()),
             destination: Some("Home".into()),

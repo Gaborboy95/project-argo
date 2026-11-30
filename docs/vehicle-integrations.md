@@ -132,6 +132,33 @@ audio policy translates rising edges into events; holding a button true does
 not continuously repeat it. Vehicle power/battery timing policy lives in external
 Lua rather than public feature code.
 
+### Vehicle sensors in phone projection
+
+The Android Auto receiver can send measurements from Veloce on USB and Wi-Fi.
+At service discovery it offers sensors with a fresh measurement, then sends
+the initial value and changes for each sensor the phone subscribes to.
+
+| Veloce signal | Unit at the producer | AA sensor and wire unit |
+|---|---|---|
+| `vehicle.speed.mps` or `vehicle.speed_kmh` | m/s or km/h | Speed (3), millimetres per second |
+| `engine.rpm` | revolutions per minute | RPM (4), thousandths of a revolution per minute |
+| `climate.outside_temperature_c` | degrees Celsius | Environment (11), thousandths of a degree Celsius |
+
+Argo samples the current vehicle data at up to 4 Hz. Missing, invalid or more
+than three-second-old measurements drop out of the snapshot. A measured zero
+remains valid. The IPC v10 daemon offers this extension in its initial
+connectivity snapshot as `vehicle_telemetry_available`. Client message 32
+contains a one-byte presence mask (speed 1, RPM 2, temperature 4), followed by
+one big-endian signed 32-bit integer per set bit in that order. Closing the IPC
+connection clears the native cache. A newly connected phone negotiates again.
+Start the vehicle sensor producer before connecting the phone so its measurements are available during discovery.
+
+The CarPlay management client forwards fresh outside temperature in whole °C to
+a receiver offering `vehicle_status_available`, and clears the local value
+when its source expires. Speed and engine RPM currently use the Android Auto
+path only. Phone navigation uses the phone's own position unless a separate
+location implementation supplies a real GNSS fix.
+
 ## Small synthetic example
 
 Use this `vehicle.json` under `synthetic-demo/`:
@@ -192,8 +219,11 @@ unknown; arrays are Lua sequence tables):
 | `available` | Projection backend availability or an available media source; true is not a claim that a projection phone or track exists. |
 | `projection.activeSessionId` | Existing selected projection ID, independent of media selection. |
 | `projection.sessions[]` | Current nonfailed, nondisconnected sessions: `sessionId`, `deviceId`, `protocol`, `transport`, `state`, `deviceName`, nullable `manufacturer`, nullable `model`. Device name falls back to the existing generic device descriptor when the phone has not supplied one. |
+| `audio.available`, `audio.masterVolume`, `audio.muted` | Output availability, current master gain (0–1) and mute state. Unsupported values are null. A bench can select the host-free output with `ARGO_AUDIO_BACKEND=memory`. |
 | `media.activeSourceId` | Selected media-source ID, or nil. |
 | `media.sources[]` | `sourceId`, `sourceKind`, `sessionId`, `deviceId`, `revision`, `updatedAtMs`, nullable `title`, `artist`, `album`, `application`, `positionMs`, `durationMs`, plus `playbackState`, `hasArtwork` (boolean; no image/path access), optional `displayName` and implemented `commands`. |
+| `navigation` | Guidance from the selected live projection session, or nil. Contains `instruction`, `road`, `distanceMeters`, `destination`, `eta`, `rerouting` and `lanes`. Lanes are ordered left to right. Each contains a sequence of arrows with signed `angle` in degrees from straight ahead and a `recommended` flag. Absent lane information gives an empty list. |
+| `calls` | Hands-free connection flag `connected`, optional `deviceName` and an array of call `states`. A disconnected phone has an empty state list. |
 | `phones[]` | Session/device IDs, nullable `batteryPercent`, `criticalBattery`, `charging`, `revision`, `updatedAtMs`. Revision/time describe the originating session-metadata snapshot, not a separate battery sample clock; time is nil before any metadata has arrived. |
 
 Protocol values are `androidAuto`/`carPlay`, transport `usb`/`wifi`. Wired and wireless AA are implemented. Bluetooth music appears as a separate
@@ -292,3 +322,31 @@ With `ARGO_MODE=simulation`, the explicitly labelled simulation service provides
 two 18–26°C zones at 0.5°C steps, fan 0–5 and A/C, and confirms simulated requests
 without vehicle writes. Production generic/no-metadata profiles show disabled
 unknown controls; pressing them does not open a fake climate panel.
+
+## Steering buttons and rotary input
+
+The source checkout's `example-vehicle` integration already contains Veloce's
+`steering_controls` plugin. With an installed Standard package, copy
+`/usr/share/doc/argo-runtime/examples/steering_controls` to the selected vehicle
+bundle's `plugins/` directory. Configure the plugin's Lua mapping
+and the matching read-only CAN grant in its manifest for the vehicle. The
+included example decodes the simulated `comfort/0x520` frame documented in
+Veloce. The first sample establishes the encoder position and button state.
+
+A vehicle integration can use the same event contract from any supported input
+provider. Publish one `controls.action.v1` event per debounced press, e.g.
+`{action = "select"}`. The accepted actions are `up`, `down`, `left`, `right`,
+`select`, `back`, `voice`, `playPause`, `next`, `previous`, and `cycleSession`. Rotation uses
+`{action = "rotary", detents = -2}` with a nonzero integer from −16 to 16.
+Publish fresh events when the control moves. Replaying a retained press during
+plugin reload would trigger an unintended action.
+
+The optional third byte of the example CAN frame maps bit 0 to `cycleSession`.
+This selects the next compatible, already connected projection session. Both
+sessions must be ready, streaming or suspended. A camera view or open panel
+blocks cycling. Argo sends playback to the selected media source. When projection owns the
+screen, navigation and voice go to that phone. Elsewhere, the encoder traverses
+Flutter focus, select activates the focused control, and back closes a dashboard
+panel or returns home. Voice requires an active projection. Pairing, reverse
+camera and pushed dialogs take priority. Existing volume and climate events
+continue to use their dedicated vehicle integration contracts.

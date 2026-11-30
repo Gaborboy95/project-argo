@@ -4,6 +4,7 @@ import '../integrations/projection/carplay_projection_backend.dart';
 import '../core/projection/carplay_link_diagnostics.dart';
 import '../integrations/projection/carplay_link_diagnostics_client.dart';
 import '../integrations/bluetooth/bluetooth_call_audio.dart';
+import '../integrations/airplay/airplay_audio_source.dart';
 
 import 'dart:io';
 
@@ -26,6 +27,8 @@ import '../core/projection/projection_presentation_options.dart';
 import '../core/projection/projection_render_test.dart';
 import '../core/projection/projection_service.dart';
 import '../core/services/service_registry.dart';
+import '../core/vehicle/vehicle_data_service.dart';
+import '../core/projection/projection_vehicle_telemetry.dart';
 import '../core/settings/settings_service.dart';
 import '../integrations/projection/projection_backend_selection.dart';
 import '../integrations/projection/ihs_projection_view_registry.dart';
@@ -80,7 +83,14 @@ Future<ProjectionService> registerProjectionServices({
     services.get<SettingsService>(),
     diagnostics,
   );
+  final vehicleData = services.contains<VehicleDataService>()
+      ? services.get<VehicleDataService>()
+      : null;
+  final vehicleTelemetry = vehicleData == null
+      ? null
+      : () => ProjectionVehicleSensors.read(vehicleData);
   final backend = await selectProjectionBackend(
+    vehicleTelemetry: vehicleTelemetry,
     environment: environment,
     preferences: preferences,
     diagnostics: diagnostics,
@@ -215,6 +225,7 @@ Future<ProjectionService> registerProjectionServices({
     );
     await carPlaySettings.start();
     final carPlay = CarPlayProjectionBackend(
+      vehicleTelemetry: vehicleTelemetry,
       selectedMicrophone: selectedMicrophone,
       microphoneMuted: () => connectivity?.connectivity.voice?['muted'] == true,
       socketPath: projectionEndpoint(
@@ -234,6 +245,32 @@ Future<ProjectionService> registerProjectionServices({
     audio: services.get<AudioService>(),
     diagnostics: diagnostics,
   );
+  AirPlayAudioSource? airPlayAudio;
+  if ((isLinux ?? Platform.isLinux) &&
+      environment['ARGO_AIRPLAY_AUDIO'] != '0' &&
+      !renderTest.enabled) {
+    try {
+      airPlayAudio = await AirPlayAudioSource.discover(
+        media: media,
+        audio: services.get<AudioService>(),
+        diagnostics: diagnostics,
+        environment: environment,
+        takeEntertainment: () async {
+          if (bluetoothMedia != null &&
+              connectivity?.connectivity.music != null) {
+            await bluetoothMedia.request('musicSelect', target: 'airplay');
+          }
+          await projection.selectEntertainment(null);
+        },
+      );
+    } on ProcessException catch (error) {
+      diagnostics.warning(
+        'airplay.audio',
+        'AirPlay receiver unavailable.',
+        error: error,
+      );
+    }
+  }
   final mediaSource = ProjectionMediaSource(
     projection,
     media,
@@ -241,14 +278,17 @@ Future<ProjectionService> registerProjectionServices({
         ? services.get<ConnectivityService>()
         : null,
     selectSource: (source) async {
+      await airPlayAudio?.stop();
       if (bluetoothMedia != null && connectivity?.connectivity.music != null) {
         await bluetoothMedia.request('musicSelect', target: 'projection');
       }
       await projection.selectEntertainment(source.sessionId);
     },
   );
-  bluetoothMedia?.beforeBluetoothSelection = () =>
-      projection.selectEntertainment(null);
+  bluetoothMedia?.beforeBluetoothSelection = () async {
+    await airPlayAudio?.stop();
+    await projection.selectEntertainment(null);
+  };
   lifecycle.registerShutdown(
     name: 'projection.mediaSource',
     phase: AppShutdownPhase.stopActivity,
@@ -259,6 +299,13 @@ Future<ProjectionService> registerProjectionServices({
     phase: AppShutdownPhase.stopActivity,
     shutdown: projection.close,
   );
+  if (airPlayAudio != null) {
+    lifecycle.registerShutdown(
+      name: 'airplay.audio',
+      phase: AppShutdownPhase.stopActivity,
+      shutdown: airPlayAudio.close,
+    );
+  }
   services
     ..register<ProjectionPresentationOptions>(
       ProjectionPresentationOptions(

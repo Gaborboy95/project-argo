@@ -14,6 +14,78 @@ use tokio::{
     task::JoinHandle,
 };
 const UUID: &str = "4de17a00-52cb-11e6-bdf4-0800200c9a66";
+/// Keep both BlueZ registrations alive for the pairing window or connection attempt.
+async fn register_receiver(
+    session: &bluer::Session,
+    adapter: &bluer::Adapter,
+) -> Result<
+    (
+        bluer::rfcomm::ProfileHandle,
+        Option<bluer::adv::AdvertisementHandle>,
+    ),
+    String,
+> {
+    let uuid = UUID.parse().unwrap();
+    let profile = bluer::rfcomm::Profile {
+        uuid,
+        name: Some("Argo Android Auto Wireless".into()),
+        role: Some(bluer::rfcomm::Role::Server),
+        // BlueZ allocates a free channel and publishes it in the generated SDP record.
+        channel: Some(0),
+        require_authentication: Some(true),
+        require_authorization: Some(false),
+        auto_connect: Some(false),
+        ..Default::default()
+    };
+    let connections = session
+        .register_profile(profile)
+        .await
+        .map_err(|e| format!("Register Android Auto Bluetooth service {UUID}: {e}"))?;
+    // RegisterProfile can succeed even if the adapter fails to bind the listener.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if adapter
+                .uuids()
+                .await
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default()
+                .contains(&uuid)
+            {
+                return Ok::<_, String>(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .map_err(|_| format!("BlueZ did not publish Android Auto on {}", adapter.name()))??;
+    let advertisement = bluer::adv::Advertisement {
+        service_uuids: [uuid].into(),
+        local_name: adapter.alias().await.ok(),
+        ..Default::default()
+    };
+    let advertisement = match adapter.advertise(advertisement).await {
+        Ok(handle) => {
+            crate::daemon_log!(
+                Info,
+                "wireless",
+                "Android Auto SDP and BLE advertisement registered on {}",
+                adapter.name()
+            );
+            Some(handle)
+        }
+        Err(error) => {
+            crate::daemon_log!(
+                Warn,
+                "wireless",
+                "Android Auto BLE advertisement unavailable on {}: {error}; classic SDP remains active",
+                adapter.name()
+            );
+            None
+        }
+    };
+    Ok((connections, advertisement))
+}
+
 struct Attempt {
     peer: String,
     cancel: watch::Sender<bool>,
@@ -120,7 +192,7 @@ pub async fn run(
                 if let Some(a) = activity.take() { a.stop().await; }
                 if let Some(d) = discovery.take() { d.stop().await; }
                 if let Some(p) = pairing.take() { p.abort(); let _ = p.await; }
-                c.state.send_modify(|s| { s.enabled = false; s.wireless_disabled=true; s.prompt = None; });
+                c.state.send_modify(|s| { s.set_projection_enabled(false); s.prompt = None; });
                 c.progress("disabled", "Application disconnected; wireless stopped");
             },
             Ok(crate::host_control::Command::Disconnect(id)) = commands.recv() => {
@@ -189,7 +261,7 @@ pub async fn run(
                     if let Some(calls)=&s.calls {owned_phones.push(calls.device.clone());}}
                     owned_phones.retain(|s|!s.is_empty());owned_phones.sort();owned_phones.dedup();
                     host.projection_enabled.send_replace(false);
-                    c.state.send_modify(|s|{s.enabled=false;s.wireless_disabled=true;s.stopped=None;});
+                    c.state.send_modify(|s|{s.set_projection_enabled(false);s.stopped=None;});
                     c.progress("cleanup","Stopping projection, Bluetooth and audio before application exit");
                     if let Some(a)=activity.take(){a.stop().await;}
                     if let Some(d)=discovery.take(){d.stop().await;}
@@ -278,10 +350,7 @@ async fn process_request(
                 return Err("Disconnect projection before disabling it".into());
             }
             host.projection_enabled.send_replace(r.accept);
-            c.state.send_modify(|s| {
-                s.wireless_disabled = false;
-                s.enabled = r.accept && s.wireless_available == Some(true);
-            });
+            c.state.send_modify(|s| s.set_projection_enabled(r.accept));
         }
         "confirm" => bt.respond(r.prompt, r.accept),
         "adapter" => {
@@ -379,15 +448,45 @@ async fn process_request(
                 }
                 let (cancel, mut cancelled) = watch::channel(false);
                 let ctl = c.clone();
+                let advertise_aa = activity.is_none()
+                    && *host.projection_enabled.borrow()
+                    && !ctl.state.borrow().wireless_disabled;
+                let session = bt.session.clone();
                 let task = tokio::spawn(async move {
                     let result = async {
-                                        let stream = adapter.discover_devices().await.map_err(|e| e.to_string())?;
-                                        futures_util::pin_mut!(stream);
-                                        ctl.state.send_modify(|s| s.discovering = true);
-                                        let deadline = tokio::time::sleep(Duration::from_secs(60)); tokio::pin!(deadline);
-                                        loop { tokio::select! { _ = &mut deadline => break, _ = cancelled.changed() => break, event = stream.next() => if event.is_none() { break; } } }
-                                        Ok::<_, String>(())
-                                    }.await;
+                        let receiver = if advertise_aa {
+                            match register_receiver(&session, &adapter).await {
+                                Ok(receiver) => Some(receiver),
+                                Err(error) => {
+                                    crate::daemon_log!(Warn, "wireless", "AA pairing advertisement unavailable: {error}");
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        let (mut profile, _advertisement) = receiver.unzip();
+                        let stream = adapter.discover_devices().await.map_err(|e| e.to_string())?;
+                        futures_util::pin_mut!(stream);
+                        ctl.state.send_modify(|s| s.discovering = true);
+                        let deadline = tokio::time::sleep(Duration::from_secs(60));
+                        tokio::pin!(deadline);
+                        loop {
+                            tokio::select! {
+                                _ = &mut deadline => break,
+                                _ = cancelled.changed() => break,
+                                event = stream.next() => if event.is_none() { break; },
+                                request = async { profile.as_mut().unwrap().next().await }, if profile.is_some() => {
+                                    if let Some(request) = request {
+                                        request.reject(bluer::rfcomm::ReqError::Rejected);
+                                    } else {
+                                        profile = None;
+                                    }
+                                }
+                            }
+                        }
+                        Ok::<_, String>(())
+                    }.await;
                     ctl.state.send_modify(|s| s.discovering = false);
                     if let Err(e) = result {
                         ctl.progress("failed", e);
@@ -427,13 +526,10 @@ async fn process_request(
             }));
         }
         "enable" => {
-            if r.accept && c.state.borrow().wireless_available != Some(true) {
-                return Err("No viable projection Wi-Fi interface/channel selected; inspect the Wi-Fi controls".into());
+            if r.accept && !c.state.borrow().projection_enabled {
+                return Err("Android Auto projection is disabled in this launch".into());
             }
-            c.state.send_modify(|s| {
-                s.enabled = r.accept;
-                s.wireless_disabled = !r.accept;
-            });
+            c.state.send_modify(|s| s.set_wireless_enabled(r.accept));
             if !r.accept {
                 if let Some(a) = activity.take() {
                     a.stop().await;
@@ -443,7 +539,7 @@ async fn process_request(
                     "Wireless disabled; wired projection remains available",
                 );
             } else {
-                c.progress("idle", "Wireless enabled. Press Connect to authorize AP creation and this phone's bootstrap.");
+                c.progress("idle", "Wireless enabled. Connect from Devices when a projection Wi-Fi interface is available.");
             }
         }
         "disconnect" | "forget" => {
@@ -510,8 +606,11 @@ async fn process_request(
                 return Err("A connection attempt/session already owns wireless".into());
             }
             let config = c.state.borrow().clone();
-            if !config.enabled {
+            if config.wireless_disabled {
                 return Err("Enable wireless first".into());
+            }
+            if !config.enabled || config.wireless_available != Some(true) {
+                return Err("Wireless Android Auto needs a free projection Wi-Fi interface".into());
             }
             if host.readiness != 0 {
                 return Err(host.readiness_detail.clone());
@@ -738,6 +837,14 @@ async fn attempt_connection(
             "Network preflight complete after {} ms",
             started.elapsed().as_millis()
         );
+        let device = bt.device(selected)?;
+        let adapter = bt
+            .session
+            .adapter(device.adapter_name())
+            .map_err(Failure::configuration)?;
+        let (mut connections, _advertisement) = register_receiver(&bt.session, &adapter)
+            .await
+            .map_err(Failure::configuration)?;
         network.activate(&mut ap).await?;
         crate::daemon_log!(
             Info,
@@ -758,33 +865,12 @@ async fn attempt_connection(
             std::net::SocketAddrV4::new(ap.address, 5288),
             Some(interface),
         )?;
-        let device = bt.device(selected)?;
         if !device.is_paired().await.map_err(Failure::configuration)? {
             return Err(Failure::new(
                 Kind::Authorization,
                 "Selected phone authorization revoked",
             ));
         }
-        let uuid = UUID.parse().unwrap();
-        let profile = bluer::rfcomm::Profile {
-            uuid,
-            name: Some("Argo Android Auto Wireless".into()),
-            role: Some(bluer::rfcomm::Role::Server),
-            channel: Some(8),
-            require_authentication: Some(true),
-            require_authorization: Some(false),
-            auto_connect: Some(false),
-            service_record: Some(format!(
-                r#"<record><attribute id="0x0001"><sequence><uuid value="{UUID}"/></sequence></attribute><attribute id="0x0004"><sequence><sequence><uuid value="0x0100"/></sequence><sequence><uuid value="0x0003"/><uint8 value="8"/></sequence></sequence></attribute><attribute id="0x0005"><sequence><uuid value="0x1002"/></sequence></attribute><attribute id="0x0100"><text value="Argo Android Auto Wireless"/></attribute></record>"#
-            )),
-            ..Default::default()
-        };
-        let mut connections = bt
-            .session
-            .register_profile(profile)
-            .await
-            .map_err(|e| format!("Register AA Bluetooth RFCOMM profile {UUID}, channel 8: {e}"))
-            .map_err(Failure::configuration)?;
         // Existing desktop HFP implementation owns signaling. Connect only the
         // selected paired device; do not implement/advertise competing profiles.
         // Ask the desktop-owned HFP implementation only; do not connect all
@@ -800,7 +886,7 @@ async fn attempt_connection(
         let mut rejected = 0;
         let (mut rfcomm, profile_closed) = loop {
             tokio::select! {
-                _ = tokio::time::sleep_until(deadline) => return Err(trigger_failure.take().unwrap_or_else(|| Failure::timeout("Bluetooth bootstrap timed out. Phone may require a working desktop Hands-Free connection to its Audio Gateway."))),
+                _ = tokio::time::sleep_until(deadline) => return Err(trigger_failure.take().unwrap_or_else(|| Failure::timeout("The selected phone did not open the Android Auto Bluetooth channel within 60 seconds. On the phone, open Android Auto and check for a connection prompt."))),
                 _ = listener.accept() => return Err(Failure::new(Kind::Authorization, "Unsolicited TCP peer before authenticated bootstrap; attempt revoked")),
                 result = &mut connect, if !connect_done => {
                     connect_done = true;
@@ -1075,6 +1161,43 @@ pub(crate) fn retry_allowed(error: &Failure, explicitly_stopped: bool, attempt: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires a powered BlueZ adapter with no active Android Auto attempt"]
+    async fn receiver_registers_and_releases_both_bluetooth_services() {
+        let session = bluer::Session::new().await.unwrap();
+        let adapter = session.default_adapter().await.unwrap();
+        let uuid = UUID.parse().unwrap();
+        let before = adapter.active_advertising_instances().await.unwrap();
+        assert!(
+            !adapter
+                .uuids()
+                .await
+                .unwrap()
+                .unwrap_or_default()
+                .contains(&uuid)
+        );
+        let receiver = register_receiver(&session, &adapter).await.unwrap();
+        assert!(receiver.1.is_some());
+        let mut handles = Some(receiver);
+        for active in [true, false] {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let services = adapter.uuids().await.unwrap().unwrap_or_default();
+                    let ads = adapter.active_advertising_instances().await.unwrap();
+                    if services.contains(&uuid) == active && ads == before + u8::from(active) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .unwrap();
+            if active {
+                drop(handles.take());
+            }
+        }
+    }
 
     #[tokio::test]
     async fn accepted_tcp_session_can_close_and_rebind_the_same_endpoint_without_waiting() {

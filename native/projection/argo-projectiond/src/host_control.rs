@@ -1,5 +1,5 @@
 use crate::{
-    aa_channels::DisplayConfig,
+    aa_channels::{DisplayConfig, VehicleTelemetry},
     identity::AndroidAutoIdentity,
     ipc::{Message, PayloadReader},
 };
@@ -20,6 +20,7 @@ pub enum Command {
     Activate(String),
     Touch(String, u16, u8, f32, f32),
     Button(String, u64, bool),
+    Rotary(String, i16),
     Visibility(String, bool),
     Gain(String, String, f32),
     MediaKey {
@@ -34,12 +35,15 @@ pub struct HostControl {
     pub voice: crate::voice::Voice,
     pub configuration: watch::Sender<SessionConfig>,
     pub commands: broadcast::Sender<Command>,
+    pub telemetry: watch::Sender<(std::time::Instant, VehicleTelemetry)>,
     pub client_lease: Arc<Semaphore>,
     pub session_lease: Arc<Semaphore>,
     pub connectivity: crate::connectivity::Control,
     pub entertainment: watch::Sender<(u64, bool)>,
     pub entertainment_ack: watch::Sender<u64>,
     pub projection_enabled: watch::Sender<bool>,
+    /// None retains single-receiver behavior for existing IPC clients.
+    pub foreground: watch::Sender<Option<String>>,
     pub readiness: u8,
     pub readiness_detail: String,
 }
@@ -51,12 +55,14 @@ impl Default for HostControl {
             voice: Default::default(),
             configuration,
             commands,
+            telemetry: watch::channel((std::time::Instant::now(), VehicleTelemetry::default())).0,
             client_lease: Arc::new(Semaphore::new(1)),
             session_lease: Arc::new(Semaphore::new(1)),
             connectivity: crate::connectivity::Control::new().0,
             entertainment: watch::channel((0,true)).0,
             entertainment_ack: watch::channel(0).0,
             projection_enabled: watch::channel(std::env::var("ARGO_PROJECTION_BACKEND").as_deref()!=Ok("disabled")).0,
+            foreground: watch::channel(None).0,
             readiness: 1,
             readiness_detail: "Configure ARGO_ANDROID_AUTO_CERT_FILE and ARGO_ANDROID_AUTO_KEY_FILE on argo-projectiond, then restart it.".into(),
         }
@@ -181,8 +187,31 @@ impl HostControl {
         }
     }
     pub fn command(&self, message: &Message) -> Result<(), String> {
+        if message.kind == 32 {
+            let sample = VehicleTelemetry::from_ipc(&message.payload)?;
+            self.telemetry
+                .send_replace((std::time::Instant::now(), sample));
+            return Ok(());
+        }
         let mut reader = PayloadReader::new(&message.payload);
         let target = reader.string().ok_or("missing command target")?;
+        if message.kind == 29 {
+            if !reader.done() {
+                return Err("Malformed foreground selection".into());
+            }
+            if !target.is_empty()
+                && !self
+                    .configuration
+                    .borrow()
+                    .active
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &target)
+            {
+                return Err("Android Auto session changed before selection".into());
+            }
+            self.foreground.send_replace(Some(target));
+            return Ok(());
+        }
         let command = match message.kind {
             21 => Command::Disconnect(target),
             22 => Command::Activate(target),
@@ -197,6 +226,7 @@ impl HostControl {
                 let button = reader.u8().ok_or("missing Android Auto button")?;
                 let (_, code) = crate::aa_channels::INPUT_KEYS
                     .iter()
+                    .chain(&crate::aa_channels::SCREEN_KEYS)
                     .copied()
                     .find(|&(index, _)| index == button)
                     .ok_or("unsupported Android Auto button")?;
@@ -206,6 +236,13 @@ impl HostControl {
                     _ => return Err("invalid playback button state".into()),
                 };
                 Command::Button(target, code, pressed)
+            }
+            25 => {
+                let detents = reader.u16().ok_or("missing rotary delta")? as i16;
+                if detents == 0 || !(-100..=100).contains(&detents) {
+                    return Err("invalid rotary delta".into());
+                }
+                Command::Rotary(target, detents)
             }
             26 => Command::Visibility(
                 target,
@@ -250,6 +287,14 @@ pub struct SessionSelection {
 }
 impl Drop for SessionSelection {
     fn drop(&mut self) {
+        self.control.foreground.send_if_modified(|owner| {
+            if owner.as_deref() == Some(&self.id) {
+                *owner = Some(String::new());
+                true
+            } else {
+                false
+            }
+        });
         self.control.configuration.send_modify(|config| {
             if config.active.as_ref().is_some_and(|(id, _)| id == &self.id) {
                 config.active = None;
@@ -262,6 +307,27 @@ impl Drop for SessionSelection {
 mod tests {
     use super::*;
     use crate::ipc::PayloadWriter;
+
+    #[test]
+    fn foreground_grants_are_revoked_when_the_session_ends() {
+        let host = HostControl::default();
+        let choose = |id| {
+            let mut payload = PayloadWriter::default();
+            payload.string(id).unwrap();
+            host.command(&Message {
+                kind: 29,
+                payload: payload.finish(),
+            })
+        };
+        assert!(host.foreground.borrow().is_none());
+        choose("").unwrap();
+        assert!(choose("unknown").is_err());
+        let session = host.begin_session("phone");
+        choose("phone").unwrap();
+        assert_eq!(host.foreground.borrow().as_deref(), Some("phone"));
+        drop(session);
+        assert_eq!(host.foreground.borrow().as_deref(), Some(""));
+    }
 
     #[test]
     fn playback_button_ipc_is_validated_and_keeps_its_session_and_edge() {

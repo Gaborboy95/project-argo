@@ -6,17 +6,20 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../../core/projection/projection_backend.dart';
+import '../../core/projection/projection_vehicle_telemetry.dart';
 import 'projection_endpoints.dart';
 import '../../core/projection/projection_models.dart';
 import '../../core/projection/projection_types.dart';
 import '../../core/media/media_state.dart';
 
 /// Metadata and input only. The native daemon owns USB, authentication and AV.
-final class CarPlayProjectionBackend implements ProjectionBackend {
+final class CarPlayProjectionBackend
+    implements ProjectionBackend, ProjectionForegroundControl {
   CarPlayProjectionBackend({
     required this.socketPath,
     this.microphoneMuted,
     this.selectedMicrophone,
+    this.vehicleTelemetry,
     this.pollInterval = const Duration(milliseconds: 500),
   }) {
     projectionEndpoint(
@@ -29,6 +32,8 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
     }
   }
   final String socketPath;
+  final ProjectionVehicleTelemetry Function()? vehicleTelemetry;
+  (int, int?)? _sentVehicleStatus;
   final bool Function()? microphoneMuted;
   final String? Function()? selectedMicrophone;
   (int, String)? _sentMicrophoneSource;
@@ -41,8 +46,16 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
   bool _started = false, _closed = false;
   Future<void>? _polling;
   int? _nativeSession;
+  bool _knobAvailable = false;
   (String, String)? _metadataEpoch;
   int? _nativeMediaRevision;
+  @override
+  bool foregroundSupported = false;
+  @override
+  void manageForeground() {}
+  @override
+  Future<void> setForeground(String sessionId, bool selected) =>
+      _command(sessionId, {'action': 'foreground', 'selected': selected});
 
   static const _mediaControls = {
     'previous',
@@ -134,7 +147,31 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
       eta =
           '${clock.hour.toString().padLeft(2, '0')}:${clock.minute.toString().padLeft(2, '0')}';
     }
+    final rawLanes = value['lanes'];
+    final lanes = <ProjectionLane>[];
+    if (rawLanes != null) {
+      if (rawLanes is! List || rawLanes.length > 12) {
+        throw const FormatException('Invalid CarPlay lanes');
+      }
+      for (final lane in rawLanes) {
+        if (lane is! List || lane.length > 8) {
+          throw const FormatException('Invalid CarPlay lane');
+        }
+        lanes.add(
+          ProjectionLane(
+            lane.map((arrow) {
+              if (arrow case [final int angle, final bool on]
+                  when angle >= -360 && angle <= 360) {
+                return (angle: angle, recommended: on);
+              }
+              throw const FormatException('Invalid CarPlay lane direction');
+            }),
+          ),
+        );
+      }
+    }
     return ProjectionNavigation(
+      lanes: List.unmodifiable(lanes),
       rerouting: _boolean(value, 'rerouting') ?? false,
       instruction: _text(value, 'instruction'),
       road: _text(value, 'road'),
@@ -406,6 +443,30 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
         throw const FormatException('Invalid CarPlay identity');
       }
       _nativeSession = id;
+      final sample = vehicleTelemetry;
+      if (sample != null && data['vehicle_status_available'] == true) {
+        final milliCelsius = sample().temperatureMilliCelsius;
+        final celsius = milliCelsius == null
+            ? null
+            : (milliCelsius / 1000).round();
+        final status = (id, celsius);
+        if (_sentVehicleStatus != status) {
+          try {
+            await _request({
+              'action': 'vehicle_status',
+              'session': id,
+              'outside_temperature_c': celsius,
+            });
+            _sentVehicleStatus = status;
+          } on Object {
+            // The phone may have disconnected after this poll. Retry fresh data on the next poll.
+          }
+        }
+      } else {
+        _sentVehicleStatus = null;
+      }
+      foregroundSupported = data['foreground_available'] == true;
+      _knobAvailable = data['knob'] == true;
       final sessionId = '$id';
       final transport = switch (data['transport']) {
         null || 'usb' => ProjectionTransport.usb,
@@ -550,6 +611,7 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
       );
     } on Object catch (error) {
       _nativeSession = null;
+      _sentVehicleStatus = null;
       _metadataEpoch = null;
       _nativeMediaRevision = null;
       final failure = error is ServiceFailure
@@ -658,6 +720,22 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
       });
       return;
     }
+    if (const {
+      ProjectionInputButton.select,
+      ProjectionInputButton.back,
+      ProjectionInputButton.left,
+      ProjectionInputButton.right,
+      ProjectionInputButton.up,
+      ProjectionInputButton.down,
+    }.contains(button)) {
+      _requireKnob(sessionId);
+      await _command(sessionId, {
+        'action': 'knob',
+        'button': button.name,
+        'pressed': pressed,
+      });
+      return;
+    }
     if (button == ProjectionInputButton.voiceAssistant) {
       await _command(sessionId, {'action': 'siri', 'pressed': pressed});
       return;
@@ -691,7 +769,16 @@ final class CarPlayProjectionBackend implements ProjectionBackend {
 
   @override
   Future<void> sendRotary(String sessionId, int detents) async {
-    throw UnsupportedError('CarPlay rotary input is not available.');
+    _requireKnob(sessionId);
+    if (detents == 0 || detents.abs() > 100) throw RangeError.value(detents);
+    await _command(sessionId, {'action': 'rotary', 'detents': detents});
+  }
+
+  void _requireKnob(String sessionId) {
+    _session(sessionId);
+    if (!_knobAvailable) {
+      throw UnsupportedError('CarPlay knob input is unavailable.');
+    }
   }
 
   @override

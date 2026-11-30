@@ -20,10 +20,17 @@ example-vehicle/
     ├── battery_protection/
     │   ├── manifest.json
     │   └── main.lua
+    ├── steering_controls/   Veloce sample for a button bitmask and rotary encoder
     └── power_policy/
         ├── manifest.json
         └── main.lua
 ```
+
+The bundled `steering_controls/main.lua` and `manifest.json` are vendored
+from `plugins/steering_controls/` in Veloce, which owns their source. Update both
+files together. With both repos checked out alongside each other, the example
+integration test checks their contents. Set `VELOCE_STEERING_SOURCE` to the
+canonical plugin directory if the checkouts are in different locations.
 
 The profile manifest contains only application-facing identity and capability
 metadata. Veloce owns validation and execution of the plugins below `plugins/`.

@@ -369,7 +369,15 @@ radio preferences with `externalConnectionOwner` and supplies no competing start
 request. The native CarPlay manager starts and enables passively; its auto-connect
 option controls retry after an interrupted selected connection. Changing CarPlay
 transport stops the preceding receiver and waits for an explicit device connection.
-Switching phones awaits actual owned-session cleanup before replacement. Device
+An Android Auto and a CarPlay session can share the dashboard when at least one
+phone uses USB or CarPlay uses the Link’s independent radios. Updated clients
+and receivers negotiate the foreground extension. The hub keeps both sessions
+alive and Devices selects the presentation owner. Android Auto IPC 29 carries
+the granted session ID, or an empty ID to put Android Auto on standby. CarPlay’s
+session-scoped `foreground` request mutes physical capture and suspends input
+on demotion. Non-media sound and phone-requested ducking follow the foreground.
+On conflicting transports or legacy receivers, switching phones awaits actual
+owned-session cleanup before replacement. Device
 Disconnect stops that phone's projection and all of its controller-scoped Bluetooth
 endpoints, leaving other devices alone. Cleanup failure remains visible and blocks
 a replacement instead of being treated as successful teardown.
@@ -449,7 +457,15 @@ produce no revision or notification. Each live session has its own revision and
 receive timestamp; the existing unique session ID supplies its epoch. Replacement,
 failure and disconnect discard metadata; session-ID checks reject late updates.
 The current snapshot follows device/session creation on IPC, including when Argo
-attaches late. Malformed optional messages are discarded with one warning per
+attaches late. The initial connectivity JSON advertises
+`navigation_lanes_available`. Clients that want lane guidance send an empty kind
+12 request and receive a replay of the current metadata. Only on that connection,
+kind 11 active guidance ends with a lane count (u8), then for each lane a direction
+count (u8), followed by angle (i16, big-endian) and recommended (u8, 0 or 1)
+for each direction. The receiver bounds these lists at 12 lanes and 8 directions
+per lane. Unsubscribed clients and older servers use the existing v10 layout.
+Android Auto's step and lane fields follow the [LIVI wire schema](https://github.com/f-io/LIVI/blob/748ec9420b719e5949b0d36a78d3f812738612e5/native/crates/livi-aa-proto/proto/navigation.proto).
+The displayed directions follow the [AOSP lane shape enumeration](https://android.googlesource.com/platform/packages/services/Car/+/70e1f45d7dfc42258887aa9971c00a6d70ea15d3/car-lib/src/android/car/navigation/navigation_state.proto). Malformed optional messages are discarded with one warning per
 session/message type, while unrelated AV handling continues. Bounds remain 64 KiB
 IPC payload and 256 KiB buffered IPC; AA optional parsing respects the existing
 4 MiB message limit, 1024 fields and 1024 UTF-8 bytes per accepted text.

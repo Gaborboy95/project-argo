@@ -53,6 +53,7 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wireless_available: Option<bool>,
     pub wireless_disabled: bool,
+    pub projection_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub music: Option<music::Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -98,8 +99,23 @@ impl Snapshot {
         }
     }
 
+    pub fn set_projection_enabled(&mut self, enabled: bool) {
+        self.projection_enabled = enabled;
+        if enabled && !self.wireless_disabled && self.phase == "disabled" {
+            self.phase = "idle".into();
+            self.detail = "Wireless enabled. Connect from Devices when a projection Wi-Fi interface is available.".into();
+        }
+        self.enabled = enabled && !self.wireless_disabled && self.wireless_available == Some(true);
+    }
+
+    pub fn set_wireless_enabled(&mut self, enabled: bool) {
+        self.wireless_disabled = !enabled;
+        self.enabled = self.projection_enabled && enabled && self.wireless_available == Some(true);
+    }
+
     /// Availability never creates a connection request or resets an explicit Disable.
     pub fn update_networks(&mut self, radios: Vec<Radio>, projection_enabled: bool) {
+        self.projection_enabled = projection_enabled;
         let usable: Vec<_> = radios.iter().filter(|r| r.usable == Some(true)).collect();
         if self.interface.is_empty() && usable.len() == 1 {
             self.interface = usable[0].id.clone();
@@ -581,6 +597,31 @@ mod adapter_tests {
         assert!(!ambiguous.enabled);
         assert!(ambiguous.interface.is_empty());
     }
+    #[test]
+    fn wifi_polls_do_not_change_wireless_intent() {
+        let mut state = Snapshot::default();
+        state.set_wireless_enabled(true);
+        assert!(!state.enabled);
+        state.set_projection_enabled(true);
+        state.set_wireless_enabled(true);
+        for usable in [false, true, false] {
+            state.update_networks(
+                vec![Radio {
+                    id: "wifi0".into(),
+                    usable: Some(usable),
+                    ..Default::default()
+                }],
+                true,
+            );
+            assert!(!state.wireless_disabled);
+            assert_eq!(state.enabled, usable);
+        }
+        state.set_wireless_enabled(false);
+        state.set_projection_enabled(true);
+        assert!(state.wireless_disabled);
+        assert!(!state.enabled);
+    }
+
     #[test]
     fn shared_adapter_admission_rejects_other_and_missing_radios() {
         let mut state = Snapshot {

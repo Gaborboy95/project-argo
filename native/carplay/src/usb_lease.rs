@@ -30,7 +30,25 @@ impl UsbLease {
         .map_err(|_| io::Error::other("USB authorization check timed out"))??;
         Ok(status.success())
     }
-    pub fn start() -> io::Result<Self> {
+    pub async fn allows_cable_handoff() -> bool {
+        if Self::validate_helper().is_err() || !Self::authorized().await.unwrap_or(false) {
+            return false;
+        }
+        // Older installed helpers cannot pin a handover to a particular iPhone.
+        let output = timeout(
+            Duration::from_secs(1),
+            Command::new(HELPER)
+                .arg("--help")
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+        matches!(output, Ok(Ok(output)) if output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("--device-id"))
+    }
+
+    fn validate_helper() -> io::Result<()> {
         for path in [Path::new(HELPER), Path::new("/usr/local/libexec")] {
             let metadata = std::fs::symlink_metadata(path)?;
             if metadata.uid() != 0
@@ -43,13 +61,24 @@ impl UsbLease {
                 ));
             }
         }
-        let child = Command::new("/usr/bin/pkexec")
-            .args([
-                HELPER,
-                "--owner-pid",
-                &std::process::id().to_string(),
-                "--watch-stdin",
-            ])
+        Ok(())
+    }
+    pub fn start() -> io::Result<Self> {
+        Self::start_for(None)
+    }
+    pub fn start_for(device_id: Option<&str>) -> io::Result<Self> {
+        Self::validate_helper()?;
+        let mut command = Command::new("/usr/bin/pkexec");
+        command.args([
+            HELPER,
+            "--owner-pid",
+            &std::process::id().to_string(),
+            "--watch-stdin",
+        ]);
+        if let Some(id) = device_id {
+            command.args(["--device-id", id]);
+        }
+        let child = command
             .stdin(Stdio::piped())
             // On parent exit the pipe closes; SIGKILL would prevent restoration.
             .kill_on_drop(false)

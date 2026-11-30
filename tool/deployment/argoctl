@@ -29,7 +29,8 @@ COMMON = {'ARGO_AUDIO_BACKEND', 'ARGO_PROJECTION_BACKEND', 'ARGO_PROJECTION_LOG_
           'ARGO_HOST_POWER_BACKEND', 'ARGO_MODE', 'ARGO_VEHICLE_PROFILE',
           'ARGO_PROJECTION_GEOMETRY_DIAGNOSTICS', 'ARGO_PROJECTION_RENDER_TEST',
           'ARGO_PROJECTION_INPUT_DIAGNOSTICS',
-          'ARGO_CARPLAY_DIAGNOSTICS', 'ARGO_CAMERA_BACKEND'}
+          'ARGO_CARPLAY_DIAGNOSTICS', 'ARGO_CAMERA_BACKEND', 'ARGO_AIRPLAY_AUDIO',
+          'ARGO_SHAIRPORT_SYNC', 'ARGO_CLUSTER_DISPLAY'}
 DAEMON = {'ARGO_ANDROID_AUTO_CERT_FILE', 'ARGO_ANDROID_AUTO_KEY_FILE',
           'ARGO_ANDROID_AUTO_HEVC', 'ARGO_ANDROID_AUTO_PROTOCOL_VERSION'}
 
@@ -507,6 +508,10 @@ class Deployment:
         env['ARGO_WIRELESS_BUNDLE'] = str(bundle)
         if managed:
             env['ARGO_MANAGED_RESULT'] = str(self.marker(role))
+        if env.pop('ARGO_CLUSTER_DISPLAY', '0') == '1' and role in ('daemon', 'carplay'):
+            protocol = 'aa' if role == 'daemon' else 'carplay'
+            env['ARGO_CLUSTER_DISPLAY'] = '1'
+            env[f'ARGO_{protocol.upper()}_CLUSTER_SOCKET'] = str(runtime / f'{protocol}-cluster.sock')
         if role == 'carplay':
             command = [str(bundle / 'bin/argo-carplayd'), *carplay_args]
         elif role == 'daemon':

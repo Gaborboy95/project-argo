@@ -1,6 +1,6 @@
 //! Private metadata/input IPC. No phone protocol, credentials or media bytes cross this socket.
 use crate::protocol::{
-    receiver::{Command, MediaButton, MicrophoneMode, SessionInfo, Video},
+    receiver::{Command, KnobButton, MediaButton, MicrophoneMode, SessionInfo, Video},
     wired,
 };
 use serde::{Deserialize, Serialize};
@@ -34,8 +34,16 @@ impl SessionTransport {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Status,
+    VehicleStatus {
+        session: u64,
+        outside_temperature_c: Option<i16>,
+    },
     Activate {
         session: u64,
+    },
+    Foreground {
+        session: u64,
+        selected: bool,
     },
     Visibility {
         session: u64,
@@ -47,6 +55,15 @@ enum Request {
         phase: Phase,
         x: f64,
         y: f64,
+    },
+    Knob {
+        session: u64,
+        button: KnobButton,
+        pressed: bool,
+    },
+    Rotary {
+        session: u64,
+        detents: i8,
     },
     MapZoom {
         session: u64,
@@ -91,10 +108,12 @@ struct Presentation {
     active: bool,
     revision: u64,
     visible: bool,
+    standby: bool,
     pointers: BTreeMap<u16, u8>,
 }
 pub struct Control {
     pub session: u64,
+    pub(crate) vehicle_temperature: Option<watch::Sender<Option<i16>>>,
     pub device_id: String,
     pub video: watch::Receiver<Option<Video>>,
     pub information: watch::Receiver<SessionInfo>,
@@ -138,6 +157,7 @@ impl Control {
         transport: SessionTransport,
     ) -> Self {
         Self {
+            vehicle_temperature: None,
             session,
             device_id,
             video,
@@ -175,10 +195,14 @@ impl Control {
         let mut presentation = self.presentation.lock().await;
         let session = match &request {
             Request::Status => self.session,
-            Request::Activate { session }
+            Request::VehicleStatus { session, .. }
+            | Request::Activate { session }
+            | Request::Foreground { session, .. }
             | Request::Visibility { session, .. }
             | Request::Touch { session, .. }
             | Request::MapZoom { session, .. }
+            | Request::Knob { session, .. }
+            | Request::Rotary { session, .. }
             | Request::Gain { session, .. }
             | Request::Disconnect { session }
             | Request::MicrophoneSource { session, .. }
@@ -195,6 +219,25 @@ impl Control {
             return Err(io::Error::other("session ended; reconnect required"));
         }
         match request {
+            Request::VehicleStatus {
+                outside_temperature_c,
+                ..
+            } => {
+                let source = self
+                    .vehicle_temperature
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("Vehicle status unavailable"))?;
+                if outside_temperature_c.is_some_and(|t| !(-100..=150).contains(&t)) {
+                    return Err(io::Error::other("Outside temperature out of range"));
+                }
+                source.send_if_modified(|old| {
+                    if *old == outside_temperature_c {
+                        return false;
+                    }
+                    *old = outside_temperature_c;
+                    true
+                });
+            }
             Request::Status => {
                 let information = self.information.borrow().clone();
                 let video=self.video.borrow().as_ref().map(|video|{
@@ -202,8 +245,17 @@ impl Control {
                     json!({"id":"main","width":d.width,"height":d.height,"fps":d.fps_num/d.fps_den,"codec":if d.codec==crate::media::Codec::H264{"h264"}else{"hevc"},"first_frame":*video.first_frame.borrow(),"presentation_revision":presentation.revision,"native_parameters":d.view_parameters(video.crop).ok().map(|b|b.to_vec())})
                 });
                 return Ok(
-                    json!({"contract":1,"available":true,"microphone_policy":true,"microphone_source":information.microphone_mode != MicrophoneMode::Silence,"microphone_mode":information.microphone_mode,"microphone_available":information.microphone_available,"microphone_muted":information.microphone_muted,"session":self.session,"device":self.device_id,"transport":self.transport,"name":if information.name.is_empty(){"iPhone"}else{&information.name},"recorded":information.recorded,"stage":format!("{:?}",*self.wired.borrow()),"selected":presentation.active,"visible":presentation.visible,"video":video,"audio":information.audio,"host_return_revision":information.host_return_revision,"phone_duck":information.phone_duck,"media":information.media,"navigation":information.navigation,"phone":{"battery_percent":information.battery_percent,"external_power":information.external_power},"map_zoom":information.recorded && information.media_commands && video.is_some(),"media_commands":if information.recorded && information.media_commands {vec!["previous","play","pause","playPause","next","navigationGuidance"]} else {vec![]}}),
+                    json!({"contract":1,"available":true,"vehicle_status_available":self.vehicle_temperature.is_some(),"microphone_policy":true,"foreground_available":true,"microphone_source":information.microphone_mode != MicrophoneMode::Silence,"microphone_mode":information.microphone_mode,"microphone_available":information.microphone_available,"microphone_muted":information.microphone_muted,"session":self.session,"device":self.device_id,"transport":self.transport,"name":if information.name.is_empty(){"iPhone"}else{&information.name},"recorded":information.recorded,"stage":format!("{:?}",*self.wired.borrow()),"selected":presentation.active,"visible":presentation.visible,"video":video,"audio":information.audio,"host_return_revision":information.host_return_revision,"phone_duck":information.phone_duck,"media":information.media,"navigation":information.navigation,"phone":{"battery_percent":information.battery_percent,"external_power":information.external_power},"knob":information.recorded && information.media_commands && video.is_some(),"map_zoom":information.recorded && information.media_commands && video.is_some(),"media_commands":if information.recorded && information.media_commands {vec!["previous","play","pause","playPause","next","navigationGuidance"]} else {vec![]}}),
                 );
+            }
+            Request::Foreground { selected, .. } => {
+                self.terminal_command(&mut presentation, Command::Standby(!selected))?;
+                presentation.standby = !selected;
+                if !selected {
+                    presentation.active = false;
+                    presentation.visible = false;
+                    presentation.pointers.clear();
+                }
             }
             Request::Activate { .. } => {
                 let revision = presentation
@@ -229,7 +281,7 @@ impl Control {
             }
             Request::Visibility { visible, .. } => {
                 if !visible {
-                    self.terminal_command(&mut presentation, Command::ReleaseTouches)?;
+                    self.terminal_command(&mut presentation, Command::ReleaseInputs)?;
                     presentation.pointers.clear();
                 } else if presentation.active {
                     self.command(Command::Keyframe)?;
@@ -299,6 +351,35 @@ impl Control {
                     }
                 }
             }
+            Request::Knob { .. } | Request::Rotary { .. } => {
+                let info = self.information.borrow();
+                if !presentation.active
+                    || !presentation.visible
+                    || !info.recorded
+                    || !info.media_commands
+                    || self.video.borrow().is_none()
+                {
+                    return Err(io::Error::other("knob requires the active CarPlay screen"));
+                }
+                match request {
+                    Request::Knob {
+                        button,
+                        pressed: false,
+                        ..
+                    } => self.terminal_command(&mut presentation, Command::Knob(button, false))?,
+                    Request::Knob {
+                        button,
+                        pressed: true,
+                        ..
+                    } => self.command(Command::Knob(button, true))?,
+                    Request::Rotary { detents, .. }
+                        if detents != 0 && (-100..=100).contains(&detents) =>
+                    {
+                        self.command(Command::Rotary(detents))?
+                    }
+                    _ => return Err(io::Error::other("invalid rotary delta")),
+                }
+            }
             Request::MapZoom { zoom_in, .. } => {
                 let info = self.information.borrow();
                 let video = self.video.borrow();
@@ -345,7 +426,8 @@ impl Control {
                 // the displayed projection. Other audio keeps its existing
                 // presentation policy; a numeric connection alone cannot
                 // claim the media exception.
-                let allowed = presentation.active || stream.category == "media";
+                let allowed =
+                    (presentation.active && !presentation.standby) || stream.category == "media";
                 let connection = connection
                     .parse()
                     .map_err(|_| io::Error::other("invalid audio stream"))?;
@@ -357,7 +439,7 @@ impl Control {
             Request::Disconnect { .. } => {
                 self.end_session(&mut presentation);
                 // Best effort only: teardown must survive a full/closed input queue.
-                let _ = self.command(Command::ReleaseTouches);
+                let _ = self.command(Command::ReleaseInputs);
             }
             Request::MicrophoneSource { source, .. } => {
                 if self.information.borrow().microphone_mode == MicrophoneMode::Silence {
@@ -447,6 +529,30 @@ async fn handle(mut socket: UnixStream, owner: Arc<Control>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn temperature_commands_are_scoped_to_the_live_session() {
+        let (mut control, _commands) = fixture(2);
+        let (tx, rx) = watch::channel(None);
+        control.vehicle_temperature = Some(tx);
+        let session = control.session;
+        assert_eq!(
+            control.request(Request::Status).await.unwrap()["vehicle_status_available"],
+            true
+        );
+        for (target, value, ok) in [
+            (session + 1, Some(15), false),
+            (session, Some(200), false),
+            (session, Some(-4), true),
+            (session, None, true),
+        ] {
+            let request = Request::VehicleStatus {
+                session: target,
+                outside_temperature_c: value,
+            };
+            assert_eq!(control.request(request).await.is_ok(), ok);
+            assert_eq!(*rx.borrow(), if ok { value } else { None });
+        }
+    }
     fn fixture(capacity: usize) -> (Control, mpsc::Receiver<Command>) {
         use crate::media::*;
         let description = Description {
@@ -484,6 +590,49 @@ mod tests {
         )
     }
 
+    #[tokio::test]
+    async fn standby_releases_phone_input_and_keeps_the_session_connected() {
+        let (control, mut commands) = fixture(8);
+        control
+            .request(Request::Activate { session: 7 })
+            .await
+            .unwrap();
+        commands.recv().await.unwrap();
+        control
+            .request(Request::Foreground {
+                session: 7,
+                selected: false,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            commands.recv().await.unwrap(),
+            Command::Standby(true)
+        ));
+        assert!(control.request(touch(Phase::Down)).await.is_err());
+        assert!(!*control.disconnect.borrow());
+        assert!(
+            control
+                .request(Request::Foreground {
+                    session: 6,
+                    selected: true
+                })
+                .await
+                .is_err()
+        );
+        control
+            .request(Request::Foreground {
+                session: 7,
+                selected: true,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            commands.recv().await.unwrap(),
+            Command::Standby(false)
+        ));
+    }
+
     fn touch(phase: Phase) -> Request {
         Request::Touch {
             session: 7,
@@ -512,6 +661,52 @@ mod tests {
             connection: connection.into(),
             gain,
         }
+    }
+
+    #[tokio::test]
+    async fn knob_requires_the_recorded_visible_session_and_releases_on_hide() {
+        let (mut control, mut commands) = fixture(4);
+        control.information = watch::channel(SessionInfo {
+            recorded: true,
+            media_commands: true,
+            ..Default::default()
+        })
+        .1;
+        let rotary = |session, detents| Request::Rotary { session, detents };
+        assert!(control.request(rotary(7, 1)).await.is_err());
+        control
+            .request(Request::Activate { session: 7 })
+            .await
+            .unwrap();
+        assert!(matches!(commands.recv().await, Some(Command::Keyframe)));
+        assert!(control.request(rotary(8, 1)).await.is_err());
+        assert!(control.request(rotary(7, 0)).await.is_err());
+        control.request(rotary(7, -2)).await.unwrap();
+        assert!(matches!(commands.recv().await, Some(Command::Rotary(-2))));
+        control
+            .request(Request::Knob {
+                session: 7,
+                button: KnobButton::Select,
+                pressed: true,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            commands.recv().await,
+            Some(Command::Knob(KnobButton::Select, true))
+        ));
+        control
+            .request(Request::Visibility {
+                session: 7,
+                visible: false,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            commands.recv().await,
+            Some(Command::ReleaseInputs)
+        ));
+        assert!(control.request(rotary(7, 1)).await.is_err());
     }
 
     #[tokio::test]
@@ -632,7 +827,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             commands.recv().await,
-            Some(Command::ReleaseTouches)
+            Some(Command::ReleaseInputs)
         ));
         information.send_modify(|info| info.audio[0].category = "media".into());
         control.request(gain(7, "41", 1.0)).await.unwrap();
@@ -679,7 +874,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             commands.recv().await,
-            Some(Command::ReleaseTouches)
+            Some(Command::ReleaseInputs)
         ));
         assert!(control.request(gain(7, "41", 1.0)).await.is_err());
         assert!(commands.try_recv().is_err());
@@ -935,7 +1130,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             received.recv().await,
-            Some(Command::ReleaseTouches)
+            Some(Command::ReleaseInputs)
         ));
         assert!(
             control

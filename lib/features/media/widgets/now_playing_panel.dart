@@ -15,6 +15,7 @@ String mediaKindLabel(MediaSourceKind kind) => switch (kind) {
   MediaSourceKind.carPlay => 'CarPlay',
   MediaSourceKind.bluetooth => 'Bluetooth',
   MediaSourceKind.local => 'Local media',
+  MediaSourceKind.airPlay => 'AirPlay',
 };
 
 IconData mediaKindIcon(MediaSourceKind kind) => switch (kind) {
@@ -22,6 +23,7 @@ IconData mediaKindIcon(MediaSourceKind kind) => switch (kind) {
   MediaSourceKind.carPlay => Icons.phone_iphone_outlined,
   MediaSourceKind.bluetooth => Icons.bluetooth,
   MediaSourceKind.local => Icons.library_music_outlined,
+  MediaSourceKind.airPlay => Icons.airplay,
 };
 
 String mediaTime(int milliseconds) {

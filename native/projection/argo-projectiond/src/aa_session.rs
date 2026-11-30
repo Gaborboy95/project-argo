@@ -222,9 +222,23 @@ async fn run_engine(
     })?;
     media.video = Some(VideoFeed::open(socket).map_err(Failure::configuration)?);
     let mut channels = Channels::with_hevc(config.display.clone(), config.offer_hevc);
+    let cluster = crate::cluster_video::Feed::from_environment("ARGO_AA_CLUSTER_SOCKET")
+        .unwrap_or_else(|e| {
+            crate::daemon_log!(Warn, "media", "Cluster display unavailable: {e}");
+            None
+        });
+    channels.cluster = cluster.is_some();
     let mut commands = control.commands.subscribe();
+    let mut vehicle = control.telemetry.subscribe();
     let mut entertainment = control.entertainment.subscribe();
-    let mut media_gain = 1.0_f64;
+    let mut foreground = control.foreground.subscribe();
+    let mut media_gain = if foreground.borrow().is_some() {
+        0.0_f64
+    } else {
+        1.0_f64
+    };
+    let selected = |owner: &Option<String>| owner.as_deref().is_none_or(|owner| owner == id);
+    let mut in_foreground = selected(&foreground.borrow_and_update());
     control
         .entertainment_ack
         .send_replace(entertainment.borrow().0);
@@ -240,6 +254,7 @@ async fn run_engine(
     let mut discovery_sent = false;
     let mut established = false;
     let mut last_rx = None;
+    let mut cluster_warning = false;
     let mut last_reply = None;
     let mut ping_enabled = false;
 
@@ -251,6 +266,32 @@ async fn run_engine(
             let payload = liveness.request();
             send_plain(transport, 0, 0x000b, &payload).await?;
             next_ping = tokio::time::Instant::now() + Duration::from_millis(1500);
+        }
+        let (received, sample) = *vehicle.borrow_and_update();
+        let fresh = if received.elapsed() <= Duration::from_secs(3) {
+            sample
+        } else {
+            Default::default()
+        };
+        for reply in channels.update_telemetry(fresh) {
+            send(transport, &mut tls, reply).await?;
+        }
+        // Check ownership even while the phone continuously supplies buffered frames.
+        let selected_now = selected(&foreground.borrow_and_update());
+        if selected_now != in_foreground {
+            in_foreground = selected_now;
+            if !in_foreground {
+                microphone_frame = None;
+                microphone.stop();
+                if let Some(mut capture) = media.microphone.take() {
+                    capture.close().await.map_err(Failure::configuration)?;
+                }
+                for (channel, playback) in &media.audio {
+                    if *channel != 4 {
+                        playback.gain(0.0)?;
+                    }
+                }
+            }
         }
         // A continuously buffered video stream must not starve microphone capture.
         if microphone_frame.is_none()
@@ -366,7 +407,27 @@ async fn run_engine(
             {
                 continue;
             }
-            let effects = channels.handle(packet.channel, message_id, &body[2..])?;
+            let effects = match channels.handle(packet.channel, message_id, &body[2..]) {
+                Ok(effects) => effects,
+                Err(error)
+                    if channels.cluster
+                        && matches!(
+                            packet.channel,
+                            crate::aa_channels::CLUSTER_VIDEO | crate::aa_channels::CLUSTER_INPUT
+                        ) =>
+                {
+                    if !cluster_warning {
+                        crate::daemon_log!(
+                            Warn,
+                            "media",
+                            "Discarded optional AA cluster message: {error}"
+                        );
+                        cluster_warning = true;
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             last_rx = Some((packet.channel, message_id));
             // Unknown/ignored and rejected optional messages have no validated
             // effect. Neither they nor incomplete TLS/AA frames renew the timer.
@@ -397,8 +458,8 @@ async fn run_engine(
                         if let Some(mut capture) = media.microphone.take() {
                             capture.close().await.map_err(Failure::configuration)?;
                         }
-                        let mut status = 0;
-                        if open {
+                        let mut status = u64::from(open && !in_foreground);
+                        if open && in_foreground {
                             match crate::voice::Capture::open(&control.voice).await {
                                 Ok(capture) => {
                                     media.microphone = Some(capture);
@@ -494,6 +555,16 @@ async fn run_engine(
                     Effect::Metadata(update) => {
                         state.send_if_modified(|snapshot| snapshot.update_metadata(&id, update));
                     }
+                    Effect::ClusterStopped => {
+                        if let Some(feed) = &cluster {
+                            feed.writer.reset();
+                        }
+                    }
+                    Effect::Media(crate::aa_channels::CLUSTER_VIDEO, bytes) => {
+                        if let Some(feed) = &cluster {
+                            feed.writer.publish(bytes);
+                        }
+                    }
                     Effect::Media(3, bytes) => {
                         media
                             .video
@@ -534,6 +605,8 @@ async fn run_engine(
                                 } else {
                                     0.0
                                 })?;
+                            } else if !in_foreground {
+                                playback.gain(0.0)?;
                             }
                             media.audio.insert(channel, playback);
                         } else {
@@ -587,6 +660,8 @@ async fn run_engine(
         }
         tokio::select! {
             frame = async {media.microphone.as_mut().expect("capture guarded").frame().await}, if media.microphone.is_some() => {microphone_frame=Some(frame);},
+            _ = vehicle.changed() => {},
+            _ = foreground.changed() => {},
             _ = entertainment.changed() => {
                 let (generation, audible) = *entertainment.borrow_and_update();
                 if let Some(playback) = media.audio.get(&4) { playback.gain(if audible {media_gain} else {0.0})?; }
@@ -638,13 +713,22 @@ async fn run_engine(
                             Err(error)=>{crate::daemon_log!(Debug,"aa-input","Playback button unavailable: {error}");None},
                         }
                     },
+                    Command::Rotary(target,detents) if target==id=>{
+                        match channels.rotary(detents,input_timestamp_us()?) {
+                            Ok(reply)=>Some(reply),
+                            Err(error)=>{crate::daemon_log!(Debug,"aa-input","Rotary unavailable: {error}");None},
+                        }
+                    },
                     Command::Activate(target) if target==id=>{crate::daemon_log!(Debug,"aa-focus","host activation requested");channels.set_video_requested(true);awaiting_video=true;set_visibility(&state,&id,false);Some(Reply::new(3,0x8008,Proto::default().number(1,1).number(2,1).finish()))},
                     Command::Visibility(target,visible) if target==format!("{id}:main")=>{crate::daemon_log!(Debug,"aa-focus","host visibility requested: {visible}");channels.set_video_requested(visible);awaiting_video=visible;set_visibility(&state,&id,false);Some(Reply::new(3,0x8008,Proto::default().number(1,if visible{1}else{2}).number(2,1).finish()))},
                     Command::Gain(target,stream,gain) if target==id=>{let channel=match stream.as_str(){"media"=>4,"speech"=>5,"system"=>6,_=>return Err("unknown native audio stream".into())};if channel==4 {media_gain=gain as f64;}
-                    if let Some(playback)=media.audio.get(&channel){playback.gain(if channel==4 && !entertainment.borrow().1 {0.0} else {gain as f64})?;}None},
+                    if let Some(playback)=media.audio.get(&channel){playback.gain(if (channel==4 && !entertainment.borrow().1) || (channel!=4 && !in_foreground) {0.0} else {gain as f64})?;}None},
                     _=>None,
                 };
                 if let Some(reply)=reply {send(transport,&mut tls,reply).await?;}
+            },
+            _ = crate::cluster_video::Feed::keyframe_needed(cluster.as_ref()) => {
+                if let Some(focus) = channels.cluster_focus() {send(transport,&mut tls,focus).await?;}
             },
             _ = tokio::time::sleep_until(next_ping), if ping_enabled => {},
             _=tokio::time::sleep_until(setup_deadline),if !streaming=>return Err(Failure::timeout("AA video setup timeout after TLS")),

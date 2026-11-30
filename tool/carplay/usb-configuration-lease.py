@@ -7,6 +7,7 @@ No firmware, trust record, driver or persistent USB setting changes.
 """
 import argparse
 import fcntl
+import hashlib
 import select
 import os
 from pathlib import Path
@@ -15,6 +16,11 @@ import time
 
 
 LOCK_PATH = '/run/argo-carplay-usb-lease.lock'
+
+
+def matches_device_id(serial, expected):
+    udid = serial[:8] + '-' + serial[8:] if len(serial) == 24 else serial
+    return hashlib.sha256(udid.encode('ascii')).hexdigest()[:32] == expected
 
 
 def phone():
@@ -40,7 +46,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--owner-pid', type=int, required=True)
     parser.add_argument('--watch-stdin', action='store_true', help='Release when the daemon closes stdin')
+    parser.add_argument('--device-id', help='Limit this lease to the linked USB identity')
     args = parser.parse_args()
+    if args.device_id is not None and (len(args.device_id) != 32 or any(c not in '0123456789abcdef' for c in args.device_id)):
+        parser.error('Invalid USB identity')
     if os.geteuid() != 0 or args.owner_pid <= 1:
         raise RuntimeError('Administrator authorization and a live unprivileged owner are required')
     owner = process_identity(args.owner_pid)
@@ -78,11 +87,14 @@ def main():
                         break
                     raise RuntimeError('Unexpected lease control input')
                 candidate = phone()
+                serial = (candidate / 'serial').read_text()
+                if args.device_id and not matches_device_id(serial.strip(), args.device_id):
+                    break  # The owner may now resume its wireless connection.
                 if identity is None:
                     if (candidate / 'bConfigurationValue').read_text().strip() != '4':
                         raise RuntimeError('Expected normal USB configuration 4 before taking a lease')
-                    identity = (candidate / 'serial').read_text()
-                if (candidate / 'serial').read_text() != identity:
+                    identity = serial
+                if serial != identity:
                     raise RuntimeError('A different iPhone was attached; ending the lease')
                 path = candidate
                 current = (path / 'bConfigurationValue').read_text().strip()

@@ -30,8 +30,20 @@ pub async fn one_phone() -> Result<DeviceInfo> {
     }
     Ok(phone)
 }
-pub async fn expose_carplay() -> Result<()> {
+pub(crate) async fn matching_phone(serial: Option<&str>) -> Result<DeviceInfo> {
     let phone = one_phone().await?;
+    if serial.is_some() && phone.serial_number() != serial {
+        return Err(Error::State);
+    }
+    Ok(phone)
+}
+
+pub async fn expose_carplay() -> Result<()> {
+    expose_phone(None).await
+}
+
+pub(crate) async fn expose_phone(serial: Option<&str>) -> Result<()> {
+    let phone = matching_phone(serial).await?;
     let device = phone.open().await.map_err(failed)?;
     if device
         .configurations()
@@ -56,7 +68,11 @@ pub async fn expose_carplay() -> Result<()> {
     Ok(())
 }
 pub async fn select_carplay() -> Result<()> {
-    let phone = one_phone().await?;
+    select_phone(None, false).await
+}
+
+pub(crate) async fn select_phone(serial: Option<&str>, managed_lease: bool) -> Result<()> {
+    let phone = matching_phone(serial).await?;
     let device = phone.open().await.map_err(failed)?;
     if device
         .active_configuration()
@@ -65,6 +81,9 @@ pub async fn select_carplay() -> Result<()> {
         == 6
     {
         return Ok(());
+    }
+    if managed_lease {
+        return Err(Error::State);
     }
     device.set_configuration(6).await.map_err(failed)
 }
@@ -205,7 +224,11 @@ pub struct Bridge {
 }
 impl Bridge {
     pub async fn start() -> Result<Self> {
-        let phone = one_phone().await?;
+        Self::start_for(None).await
+    }
+
+    pub(crate) async fn start_for(serial: Option<&str>) -> Result<Self> {
+        let phone = matching_phone(serial).await?;
         let device = phone.open().await.map_err(failed)?;
         let config = device.active_configuration().map_err(failed)?;
         if config.configuration_value() != 6 {

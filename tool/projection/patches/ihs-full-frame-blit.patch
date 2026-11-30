@@ -1,0 +1,48 @@
+diff --git a/shell/backend/wayland_egl/gl_compositor.cc b/shell/backend/wayland_egl/gl_compositor.cc
+index 65b6769..549553e 100644
+--- a/shell/backend/wayland_egl/gl_compositor.cc
++++ b/shell/backend/wayland_egl/gl_compositor.cc
+@@ -1025,6 +1025,9 @@ void GlCompositor::CompositeToFbo(GLuint dst_fbo,
+   // An external texture has no FBO to read from and must go through its own
+   // sampler, so it never takes the blit path.
+   if (caps_ && CanBlit(*caps_, external, blend, src_fbo, dst_fbo)) {
++    // Flutter may leave its last repaint clip active. A framebuffer blit
++    // also obeys that scissor, even when copying a complete backing store.
++    glDisable(GL_SCISSOR_TEST);
+     glBindFramebuffer(kReadFramebuffer, src_fbo);
+     glBindFramebuffer(kDrawFramebuffer, dst_fbo);
+     const GLint dst_y0 = flip_y ? dst_y + dst_h : dst_y;
+diff --git a/test/unit_test/layer_draw_gl-test/test_case_layer_draw_gl.cc b/test/unit_test/layer_draw_gl-test/test_case_layer_draw_gl.cc
+index 6bcf59a..e85f847 100644
+--- a/test/unit_test/layer_draw_gl-test/test_case_layer_draw_gl.cc
++++ b/test/unit_test/layer_draw_gl-test/test_case_layer_draw_gl.cc
+@@ -534,6 +534,29 @@ TEST_F(LayerDrawGl, ALayerZeroAlreadyTakenIsDrawnNotTakenAgain) {
+   glDeleteTextures(1, &newer_tex);
+ }
+
++TEST_F(LayerDrawGlEs3, BlitCopiesFullLayerWithAStaleRendererScissor) {
++  std::vector<uint8_t> source(kW * kH * 4, 255);
++  std::vector<uint8_t> pixels(kW * kH * 4, 0);
++  GLuint textures[] = {MakeTexture(kW, kH, source), MakeTexture(kW, kH, pixels)};
++  GLuint fbos[2] = {};
++  glGenFramebuffers(2, fbos);
++  for (int i = 0; i < 2; ++i) {
++    glBindFramebuffer(GL_FRAMEBUFFER, fbos[i]);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
++                           textures[i], 0);
++    ASSERT_EQ(glCheckFramebufferStatus(GL_FRAMEBUFFER), GL_FRAMEBUFFER_COMPLETE);
++  }
++  glEnable(GL_SCISSOR_TEST);
++  glScissor(0, 0, 1, 1);
++  compositor_->CompositeToFbo(fbos[1], fbos[0], textures[0], kW, kH, 0, 0,
++                              kW, kH);
++  glBindFramebuffer(GL_FRAMEBUFFER, fbos[1]);
++  glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
++  EXPECT_EQ(pixels, source);
++  glDeleteFramebuffers(2, fbos);
++  glDeleteTextures(2, textures);
++}
++
+ TEST_F(LayerDrawGlEs3, SamplerLeftOnUnit0DoesNotBlackOutTheLayer) {
+   DrawWithMipmapSamplerOnUnit0(/*in_frame=*/false);
+ }

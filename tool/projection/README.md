@@ -44,28 +44,37 @@ is separate from an Argo build.
 
 ## Building IHS for development
 
-Current Linux development uses the upstream [IHS v3.1.0 release](https://github.com/toyota-connected/ivi-homescreen/releases/tag/v3.1.0),
-commit `090a1344e0f2e3234ed047687b8f53f6dd17c74c`, and Flutter 3.50.1's
-matched x86_64 Engine SDK. The Standard 3 reproducible-build definition under
-`tool/release/` still describes its historical toolchains and patches.
+The public development build uses IHS v3.1.0 with the Flutter 3.50.1 x86_64
+release Engine SDK. For the older bench runtime, set `IHS_TAG=v3.0.0` before
+running the same recipe. Both use the full-frame EGL blit patch. Only v3.0.0
+needs the sampler backport. The Standard 3 release build keeps its own pins
+under `tool/release/`. [Upstream IHS v3.1.0](https://github.com/toyota-connected/ivi-homescreen/releases/tag/v3.1.0)
 
-Use a dedicated checkout, build directory and prefix. Set `ENGINE_SDK` to the
-extracted release directory containing `include/flutter_embedder.h` and
-`lib/libflutter_engine.so`. The following recipe builds the Wayland EGL
-compositor used by Argo and its two native adapters on a Debian 13 build host.
-It does not start a display session.
+Use an empty source directory and a dedicated build directory and prefix for
+each version. Point `ENGINE_SDK` at the extracted release SDK containing
+`include/flutter_embedder.h` and `lib/libflutter_engine.so`.
 
 ```bash
 set -euo pipefail
-: "${ARGO:?Set the Argo checkout}"
+: "${ARGO:?Set the absolute Argo checkout path}"
 : "${ENGINE_SDK:?Set the Flutter 3.50.1 x86_64 release engine SDK path}"
-IHS_SOURCE="${IHS_SOURCE:-$HOME/dev/ivi-homescreen-3.1.0}"
-IHS_BUILD="${IHS_BUILD:-$HOME/dev/ivi-build-3.1.0}"
+IHS_TAG="${IHS_TAG:-v3.1.0}"
+case "$IHS_TAG" in
+  v3.1.0) ihs_commit=090a1344e0f2e3234ed047687b8f53f6dd17c74c ;;
+  v3.0.0) ihs_commit=05fb91a0d0e09cd0fb099299dcf2202e1a4d21e4 ;;
+  *) echo "Unsupported IHS tag: $IHS_TAG" >&2; exit 1 ;;
+esac
+IHS_SOURCE="${IHS_SOURCE:-$HOME/dev/ivi-homescreen-${IHS_TAG#v}}"
+IHS_BUILD="${IHS_BUILD:-$HOME/dev/ivi-build-${IHS_TAG#v}}"
 export IHS_PREFIX="${IHS_PREFIX:-$IHS_BUILD/usr/local}"
 
-git clone --branch v3.1.0 --recurse-submodules \
+git clone --branch "$IHS_TAG" --recurse-submodules \
   https://github.com/toyota-connected/ivi-homescreen.git "$IHS_SOURCE"
-test "$(git -C "$IHS_SOURCE" rev-parse HEAD)" = 090a1344e0f2e3234ed047687b8f53f6dd17c74c
+test "$(git -C "$IHS_SOURCE" rev-parse HEAD)" = "$ihs_commit"
+if [[ $IHS_TAG == v3.0.0 ]]; then
+  git -C "$IHS_SOURCE" apply "$ARGO/tool/projection/patches/ihs-3.0.0-gl-sampler.patch"
+fi
+git -C "$IHS_SOURCE" apply "$ARGO/tool/projection/patches/ihs-full-frame-blit.patch"
 echo "e0a9fa7b06957842c18e874ff9da293d6a6f181bf8c8b9c8a7608b12ca4e4596  $ENGINE_SDK/include/flutter_embedder.h" | sha256sum --check
 echo "e6f08bfd68e731f7da2494aa825a961fc1cab006c635f79069299d77c9f86807  $ENGINE_SDK/lib/libflutter_engine.so" | sha256sum --check
 cp "$ENGINE_SDK/include/flutter_embedder.h" \
@@ -88,7 +97,7 @@ done
 
 IHS v3.1.0 includes the Wayland EGL fix that clears a stale sampler on texture unit 0 before drawing a view. Its GLES3 tests verify the output pixels on single and batched draws. [Upstream IHS fix](https://github.com/toyota-connected/ivi-homescreen/commit/52ac349bc318efb2fa23b4ffa57ec4d763e7f404)
 
-The installed `platform_view.h` has SHA-256
+The v3.1.0 `platform_view.h` has SHA-256
 `774d34ef4604aabab08d4b4d7d008fef9930a8134d00297f519b15ebec7de6a8`
 and the shared-library ABI is 1.23. Keep the new shell, shared library and
 rebuilt adapters together. The upstream Wayland EGL backend retires sampled
@@ -134,6 +143,7 @@ test -d "$ARGO_BASE_BUNDLE"
 test ! -e "$ARGO_RELEASE"
 cp -a "$ARGO_BASE_BUNDLE" "$ARGO_RELEASE"
 install -m 755 "$ARGO/native/projection/target/release/argo-projectiond" "$ARGO_RELEASE/bin/argo-projectiond"
+install -m 755 "$ARGO/native/projection/target/release/argo-airplay-audio" "$ARGO_RELEASE/bin/argo-airplay-audio"
 install -m 755 "$ARGO/tool/connectivity/run-release.sh" "$ARGO_RELEASE/run-release.sh"
 install -m 644 "$ARGO/tool/deployment/ihs-prefix.sh" "$ARGO_RELEASE/ihs-prefix.sh"
 export ARGO_WIRELESS_BUNDLE="$ARGO_RELEASE"
@@ -163,6 +173,7 @@ for argo_library in libargo_projection_view.so libveloce_lua_native.so libsqlite
 done
 install -d "$ARGO_RELEASE/bin"
 install -m 755 "$ARGO/native/projection/target/release/argo-projectiond" "$ARGO_RELEASE/bin/argo-projectiond"
+install -m 755 "$ARGO/native/projection/target/release/argo-airplay-audio" "$ARGO_RELEASE/bin/argo-airplay-audio"
 install -m 755 "$ARGO/tool/connectivity/run-release.sh" "$ARGO_RELEASE/run-release.sh"
 install -m 644 "$ARGO/tool/deployment/ihs-prefix.sh" "$ARGO_RELEASE/ihs-prefix.sh"
 ```

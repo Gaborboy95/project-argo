@@ -6,6 +6,67 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets(
+    'dashboard guidance shares the media safe area at both widths and clears with the route',
+    (tester) async {
+      final guidance = ProjectionNavigation(
+        instruction: 'Take the exit',
+        distanceMeters: 400,
+        lanes: [
+          ProjectionLane([(angle: 0, recommended: false)]),
+          ProjectionLane([(angle: 45, recommended: true)]),
+        ],
+      );
+      Future<void> mount(double width, ProjectionNavigation? route) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.bottomCenter,
+                child: SizedBox(
+                  width: width,
+                  child: DashboardFloatingMedia(
+                    collapsedHeight: 84,
+                    expandedHeight: 420,
+                    open: false,
+                    onOpen: () {},
+                    onClose: () {},
+                    media: null,
+                    scale: 1,
+                    guidance: route,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      for (final width in [700.0, 360.0]) {
+        await mount(width, guidance);
+        expect(find.text('400 m · Take the exit'), findsOneWidget);
+        expect(
+          find.bySemanticsLabel('Recommended lanes from the left: 2'),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey('floating-media-surface')))
+              .height,
+          84,
+        );
+        expect(tester.takeException(), isNull);
+      }
+      await mount(360, null);
+      expect(find.textContaining('Take the exit'), findsNothing);
+      expect(
+        find.bySemanticsLabel('Recommended lanes from the left: 2'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
     'a tall player rests halfway and restores its settled height on drag cancel',
     (tester) async {
       var open = false;

@@ -1,5 +1,6 @@
 [package]
 name = "argo-projectiond"
+default-run = "argo-projectiond"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -33,3 +34,8 @@ gstreamer-app = { version = "0.24", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.47", features = ["test-util"] }
+
+[[bin]]
+name = "argo-airplay-audio"
+path = "src/bin/argo-airplay-audio.rs"
+required-features = ["linux-media"]

@@ -184,7 +184,9 @@ impl Metadata {
     fn update(&mut self, message: &Message, received_ms: u64) -> Result<bool, Error> {
         if matches!(
             message.id,
-            super::route_guidance::UPDATE | super::route_guidance::MANEUVER
+            super::route_guidance::UPDATE
+                | super::route_guidance::MANEUVER
+                | super::route_guidance::LANES
         ) {
             return self.route.update(message);
         }
@@ -369,15 +371,37 @@ impl Transfer {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct SessionChannels {
+    pub metadata: Option<watch::Sender<Metadata>>,
+    pub outside_temperature: Option<watch::Receiver<Option<i16>>>,
+}
+impl From<Option<watch::Sender<Metadata>>> for SessionChannels {
+    fn from(metadata: Option<watch::Sender<Metadata>>) -> Self {
+        Self {
+            metadata,
+            outside_temperature: None,
+        }
+    }
+}
+impl From<watch::Sender<Metadata>> for SessionChannels {
+    fn from(metadata: watch::Sender<Metadata>) -> Self {
+        Some(metadata).into()
+    }
+}
+
 pub struct Updates {
+    pub vehicle: super::vehicle_status::VehicleStatus,
     sender: Option<watch::Sender<Metadata>>,
     enabled: bool,
     transfer: Transfer,
 }
 impl Updates {
-    pub fn new(sender: Option<watch::Sender<Metadata>>) -> Self {
+    pub fn new(channels: impl Into<SessionChannels>) -> Self {
+        let channels = channels.into();
         Self {
-            sender,
+            sender: channels.metadata,
+            vehicle: super::vehicle_status::VehicleStatus::new(channels.outside_temperature),
             enabled: false,
             transfer: Transfer::default(),
         }
@@ -389,6 +413,7 @@ impl Updates {
     pub fn with_guidance_display(&self, mut identity: Message) -> Result<Message, Error> {
         if self.available() {
             super::route_guidance::advertise(&mut identity)?;
+            self.vehicle.advertise(&mut identity)?;
         }
         Ok(identity)
     }
@@ -431,12 +456,16 @@ impl Updates {
         ]
     }
     pub fn observe(&mut self, message: &Message) -> bool {
+        if self.enabled && self.vehicle.observe(message) {
+            return true;
+        }
         if !self.enabled
             || ![
                 UPDATE,
                 POWER_UPDATE,
                 super::route_guidance::UPDATE,
                 super::route_guidance::MANEUVER,
+                super::route_guidance::LANES,
             ]
             .contains(&message.id)
         {

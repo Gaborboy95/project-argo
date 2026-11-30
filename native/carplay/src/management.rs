@@ -148,6 +148,8 @@ pub struct State {
     /// Runtime device intent owned by the host's shared device coordinator.
     /// None opens pairing; a specific peer never falls back to another phone.
     pub target: Option<[u8; 6]>,
+    /// USB identities explicitly associated with this Bluetooth phone by the user.
+    pub linked_usb_ids: Vec<String>,
 }
 impl State {
     pub fn options(&self) -> io::Result<Options> {
@@ -251,6 +253,7 @@ impl Manager {
                 host_adapters: Default::default(),
                 appearance,
                 target: None,
+                linked_usb_ids: Vec::new(),
             })
             .0,
             path,
@@ -299,7 +302,7 @@ impl Manager {
                 settings["appearance"] = serde_json::to_value(state.appearance)?;
                 settings["silent_input"] = Value::Bool(state.settings.silent_input);
                 return Ok(
-                    json!({"ok":true,"contract":1,"settings":settings,"running":state.running,"target":state.target.map(|address| address.iter().map(|byte|format!("{byte:02X}")).collect::<Vec<_>>().join(":" )).unwrap_or_default(),"phase":*self.phase.lock().await,"wireless":cfg!(target_os="linux"),"host_wireless":cfg!(target_os="linux"),"file_identity_ready":state.file_identity_ready,"connection_error":self.connection_error.lock().await.as_ref().filter(|(generation,_)| *generation == state.generation).map(|(_,error)|error),"microphone_ownership":microphone_ownership(),"silent_input_supported":true,"viewport_supported":true,"viewport":state.viewport,"next_view_insets":state.options()?.display.view_insets,"next_safe_insets":state.options()?.display.safe_insets}),
+                    json!({"ok":true,"contract":1,"settings":settings,"running":state.running,"target":state.target.map(|address| address.iter().map(|byte|format!("{byte:02X}")).collect::<Vec<_>>().join(":" )).unwrap_or_default(),"phase":*self.phase.lock().await,"wireless":cfg!(target_os="linux"),"host_wireless":cfg!(target_os="linux"),"linked_usb_handoff":true,"foreground_available":true,"file_identity_ready":state.file_identity_ready,"connection_error":self.connection_error.lock().await.as_ref().filter(|(generation,_)| *generation == state.generation).map(|(_,error)|error),"microphone_ownership":microphone_ownership(),"silent_input_supported":true,"viewport_supported":true,"viewport":state.viewport,"next_view_insets":state.options()?.display.view_insets,"next_safe_insets":state.options()?.display.safe_insets}),
                 );
             }
             Some("viewport") => {
@@ -407,6 +410,23 @@ impl Manager {
                         "Bluetooth device selection requires wireless CarPlay",
                     ));
                 }
+                let linked_usb_ids: Vec<String> = match value.get("linked_usb_ids") {
+                    Some(value) => serde_json::from_value(value.clone())?,
+                    None => Vec::new(),
+                };
+                if linked_usb_ids.len() > 32
+                    || (!linked_usb_ids.is_empty()
+                        && (target.is_none()
+                            || state.transport.is_usb()
+                            || linked_usb_ids.iter().any(|id| {
+                                id.len() != 32
+                                    || !id
+                                        .bytes()
+                                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                            })))
+                {
+                    return Err(io::Error::other("Invalid linked CarPlay USB identity"));
+                }
                 let adapter = |key| -> io::Result<String> {
                     match value.get(key) {
                         None => Ok(String::new()),
@@ -425,12 +445,17 @@ impl Manager {
                     wifi: adapter("wifi")?,
                 };
                 adapters.validate()?;
-                if !state.running || state.target != target || state.host_adapters != adapters {
+                if !state.running
+                    || state.target != target
+                    || state.host_adapters != adapters
+                    || state.linked_usb_ids != linked_usb_ids
+                {
                     state.generation = state.generation.wrapping_add(1);
                 }
                 state.running = true;
                 state.target = target;
                 state.host_adapters = adapters;
+                state.linked_usb_ids = linked_usb_ids;
                 state.authorize = true;
             }
             Some("disconnect") => {
@@ -934,7 +959,20 @@ mod tests {
             .await
             .unwrap();
         let persisted = std::fs::read(path.join("connection.json")).unwrap();
+        let usb_id = "7ef8b163237cef808fbe82ae167a3956";
+        assert!(
+            manager
+                .request(json!({"action":"connect","linked_usb_ids":[usb_id]}))
+                .await
+                .is_err()
+        );
+        assert!(manager.request(json!({"action":"connect","target":"02:ab:cd:00:00:01","linked_usb_ids":["invalid"]})).await.is_err());
+        let mut linked = request.clone();
+        linked["linked_usb_ids"] = json!([usb_id]);
+        manager.request(linked).await.unwrap();
+        assert_eq!(manager.state.borrow().linked_usb_ids, [usb_id]);
         manager.request(request.clone()).await.unwrap();
+        assert!(manager.state.borrow().linked_usb_ids.is_empty());
         assert_eq!(manager.state.borrow().target, Some([2, 171, 205, 0, 0, 1]));
         let generation = manager.state.borrow().generation;
         assert_eq!(

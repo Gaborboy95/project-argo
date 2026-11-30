@@ -75,9 +75,11 @@ void main() {
         schema: AppSettingKeys.createSchema(),
         store: MemoryCameraSettings(),
       );
+      await settings.set(AppSettingKeys.showCameraInReverse, false);
       final vehicle = NormalizedVehicle(), camera = CameraFixture();
       final automatic = CameraPresentationService(
         vehicle,
+        settings: settings,
         policy: CameraPresentationPolicy(
           hold: Duration.zero,
           maxAge: const Duration(minutes: 1),
@@ -111,6 +113,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('home content'), findsOneWidget);
       vehicle.emit(CameraVehicleSignals.reverse, true);
+      await tester.pumpAndSettle();
+      expect(find.text('home content'), findsOneWidget);
+      await settings.set(AppSettingKeys.showCameraInReverse, true);
+      await tester.pumpAndSettle();
+      expect(find.text('camera content'), findsOneWidget);
+      await settings.set(AppSettingKeys.showCameraInReverse, false);
+      await tester.pumpAndSettle();
+      expect(find.text('home content'), findsOneWidget);
+      await settings.set(AppSettingKeys.showCameraInReverse, true);
       await tester.pumpAndSettle();
       expect(find.text('camera content'), findsOneWidget);
       vehicle.emit(CameraVehicleSignals.reverse, false);

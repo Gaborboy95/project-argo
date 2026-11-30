@@ -20,6 +20,9 @@ final class MultiplexProjectionBackend
     : _backends = List.unmodifiable(backends) {
     final protocols = <ProjectionProtocol>{};
     for (final backend in _backends) {
+      if (backend case final ProjectionForegroundControl control) {
+        control.manageForeground();
+      }
       if (backend.protocol == null || !protocols.add(backend.protocol!)) {
         throw ArgumentError('Each adapter must have a distinct protocol.');
       }
@@ -46,6 +49,8 @@ final class MultiplexProjectionBackend
   Future<void>? _start;
   Future<void>? _closing;
   String? _owner;
+  final _foregroundSent = <String, bool>{};
+  bool _foregroundPending = false;
   int _decision = 0;
   ProjectionSwitchRecovery? _recovery;
   ProjectionBackend? _preferredBackend;
@@ -168,6 +173,8 @@ final class MultiplexProjectionBackend
         break;
       }
     }
+    _foregroundSent.removeWhere((id, _) => !_isLive(id));
+    _scheduleForeground();
     for (final entry in _sessions.entries) {
       final (backend, session) = entry.value;
       sessions.add(_wrapSession(backend, session, entry.key));
@@ -192,6 +199,50 @@ final class MultiplexProjectionBackend
     if (next == _current) return;
     _current = next;
     _changes.add(next);
+  }
+
+  Future<void> _foreground(String key, bool selected) async {
+    final entry = _sessions[key];
+    if (entry == null || !_isLive(key) || _foregroundSent[key] == selected) {
+      return;
+    }
+    if (entry.$1 case final ProjectionForegroundControl control
+        when control.foregroundSupported) {
+      await control.setForeground(entry.$2.id, selected);
+      if (_isLive(key)) _foregroundSent[key] = selected;
+    }
+  }
+
+  void _scheduleForeground() {
+    if (_foregroundPending ||
+        _closed ||
+        !_sessions.entries.any(
+          (entry) =>
+              _isLive(entry.key) &&
+              entry.value.$1 is ProjectionForegroundControl &&
+              (entry.value.$1 as ProjectionForegroundControl)
+                  .foregroundSupported &&
+              _foregroundSent[entry.key] != (entry.key == _owner),
+        )) {
+      return;
+    }
+    _foregroundPending = true;
+    unawaited(
+      _enqueue(() async {
+        try {
+          for (final key in _sessions.keys.toList()) {
+            if (key != _owner) await _foreground(key, false);
+          }
+          if (_owner case final id?) await _foreground(id, true);
+        } finally {
+          _foregroundPending = false;
+        }
+        // Another receiver can announce itself while the previous grant is in flight.
+        if (!_closed) _scheduleForeground();
+      }).catchError((Object _) {
+        // A disconnected native session will be removed on its next snapshot.
+      }),
+    );
   }
 
   bool _isLive(String? id) {
@@ -219,7 +270,10 @@ final class MultiplexProjectionBackend
     state: session.state,
     failureMessage: session.failureMessage,
     hostReturnRevision: session.hostReturnRevision,
-    phoneDucking: session.phoneDucking,
+    standbySupported:
+        backend is ProjectionForegroundControl &&
+        (backend as ProjectionForegroundControl).foregroundSupported,
+    phoneDucking: id == _owner ? session.phoneDucking : null,
     metadata: session.metadata,
     videoStreams: session.videoStreams.map((stream) {
       final streamId = _streamId(backend, 'video', session.id, stream.id);
@@ -253,7 +307,9 @@ final class MultiplexProjectionBackend
         sessionId: id,
         role: stream.role,
         active: stream.active,
-        hasFocus: stream.hasFocus,
+        hasFocus:
+            stream.hasFocus &&
+            (id == _owner || stream.role == ProjectionAudioRole.media),
         sampleRate: stream.sampleRate,
         bitsPerSample: stream.bitsPerSample,
         channelCount: stream.channelCount,
@@ -315,6 +371,7 @@ final class MultiplexProjectionBackend
         if (previous != sessionId && previous != null) {
           final prior = _sessions[previous];
           if (prior != null) {
+            await _foreground(previous, false);
             _hiddenMainSessions.add(previous);
             for (final stream in prior.$2.videoStreams) {
               if (stream.role != ProjectionVideoRole.main) continue;
@@ -326,6 +383,7 @@ final class MultiplexProjectionBackend
             }
           }
         }
+        await _foreground(sessionId, true);
         await backend.activate(session.id);
         _requireOpen();
         if (decision != _decision) {

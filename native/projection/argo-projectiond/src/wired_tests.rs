@@ -638,12 +638,22 @@ async fn wireless_cancellation_and_fresh_replacement() {
 async fn early_microphone_requests_and_unavailable_capture_do_not_end_projection() {
     exercise_live_session(6, Vec::new()).await;
 }
+#[tokio::test(start_paused = true)]
+async fn fresh_vehicle_measurements_reach_a_subscribed_phone_over_tls() {
+    exercise_live_session(7, Vec::new()).await;
+}
 async fn exercise_live_session(mode: u8, old_response: Vec<u8>) -> Vec<u8> {
     crate::logging::init().unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(500), async {
         let fixture = IdentityFixture::new();
         let mut phone = fixture.server();
         let control = crate::host_control::HostControl::default();
+        let publish_speed = |value: i32| {
+            let mut payload = vec![1];
+            payload.extend(value.to_be_bytes());
+            control.command(&crate::ipc::Message {kind: 32, payload}).unwrap();
+        };
+        if mode == 7 { publish_speed(10000); }
         // Reserve only the in-process capture lease. The early-open regression
         // must never inspect or open the developer machine's actual microphone.
         let _busy_microphone = (mode == 6).then(|| control.voice.reserve_capture_for_test());
@@ -773,6 +783,19 @@ async fn exercise_live_session(mode: u8, old_response: Vec<u8>) -> Vec<u8> {
         assert_eq!(&auth[4..], [0, 4, 8, 0]);
         phone_send(&mut phone, &phone_tx, 0, 5, vec![]).await;
         assert_eq!(phone_receive(&mut phone, &mut phone_rx).await.1, 6);
+        if mode == 7 {
+            phone_send(&mut phone, &phone_tx, 1, 7, vec![8,0,16,1]).await;
+            assert_eq!(phone_receive(&mut phone, &mut phone_rx).await.1, 8);
+            phone_send(&mut phone, &phone_tx, 1, 0x8001, vec![8,3,16,1]).await;
+            assert_eq!(phone_receive(&mut phone, &mut phone_rx).await, (1,0x8002,vec![8,0]));
+            assert_eq!(phone_receive(&mut phone, &mut phone_rx).await, (1,0x8003,vec![0x1a,3,8,0x90,0x4e]));
+            publish_speed(0);
+            assert_eq!(phone_receive(&mut phone, &mut phone_rx).await, (1,0x8003,vec![0x1a,2,8,0]));
+            phone_send(&mut phone, &phone_tx, 0, 15, vec![8,1]).await;
+            assert_eq!(phone_receive(&mut phone, &mut phone_rx).await.1, 16);
+            assert!(task.await.unwrap().is_ok());
+            return Vec::new();
+        }
         if mode == 4 {
             drop(phone_tx); // Real engine EOF after completed TLS/discovery.
             let error = task.await.unwrap().unwrap_err();

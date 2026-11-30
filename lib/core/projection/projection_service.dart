@@ -322,6 +322,7 @@ final class DefaultProjectionService
     final decision = ++_entertainmentDecision;
     _entertainmentSelected = true;
     _entertainmentSession = sessionId;
+    _scheduleAudio();
     _scheduleGains();
     while (_gainOperation != null) {
       final work = _gainOperation!;
@@ -450,7 +451,10 @@ final class DefaultProjectionService
           _sourceActivity[sourceId] = stream.active;
         }
         if (_closed || generation != _generation) return;
-        final wantsFocus = stream.active && stream.hasFocus;
+        final wantsFocus =
+            stream.active &&
+            stream.hasFocus &&
+            _ownsAudio(snapshot, stream.sessionId, stream.role);
         if (wantsFocus &&
             (!_focusHandles.containsKey(sourceId) ||
                 (phoneGains.containsKey(sourceId) &&
@@ -480,6 +484,23 @@ final class DefaultProjectionService
     }
   }
 
+  bool _ownsAudio(
+    ProjectionSnapshot snapshot,
+    String sessionId,
+    ProjectionAudioRole role,
+  ) {
+    if (role == ProjectionAudioRole.media && _entertainmentSelected) {
+      return _entertainmentSession == sessionId;
+    }
+    final phones = snapshot.sessions.where(
+      (s) =>
+          s.standbySupported &&
+          s.state != ProjectionSessionState.failed &&
+          s.state != ProjectionSessionState.disconnected,
+    );
+    return phones.length < 2 || snapshot.activeSessionId == sessionId;
+  }
+
   Future<void> _applyAudioGains(
     ProjectionSnapshot snapshot,
     int generation,
@@ -494,10 +515,7 @@ final class DefaultProjectionService
           continue;
         }
         present.add(id);
-        final allowed =
-            !_entertainmentSelected ||
-            stream.role != ProjectionAudioRole.media ||
-            session.id == _entertainmentSession;
+        final allowed = _ownsAudio(snapshot, session.id, stream.role);
         final gain = allowed
             ? (audio.current.effectiveSourceGains[id] ?? 0)
             : 0.0;

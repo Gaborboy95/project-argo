@@ -29,9 +29,61 @@ impl From<std::io::Error> for Error {
     }
 }
 type Result<T> = std::result::Result<T, Error>;
+const CLUSTER_DISPLAY: &str = "20417267-6f00-4000-8000-000000000002";
+const CLUSTER_MAP: &str = "maps:/car/instrumentcluster/map";
 const MAIN_DISPLAY: &str = "20417267-6f00-4000-8000-000000000001";
 const TOUCH: &str = "6172676f";
 const MEDIA: &str = "61726770";
+const KNOB: &str = "61726771";
+
+// Multi-axis controller descriptor from LIVI's livi-cp/src/hid.rs (see NOTICE).
+const KNOB_DESCRIPTOR: &[u8] = &[
+    0x05, 0x01, 0x09, 0x08, 0xa1, 0x01, 0x05, 0x09, 0x09, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+    0x95, 0x01, 0x81, 0x02, 0x05, 0x0c, 0x0a, 0x23, 0x02, 0x0a, 0x24, 0x02, 0x95, 0x02, 0x81, 0x02,
+    0x95, 0x05, 0x81, 0x01, 0x05, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81,
+    0x25, 0x7f, 0x75, 0x08, 0x95, 0x02, 0x81, 0x02, 0xc0, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75,
+    0x08, 0x95, 0x01, 0x81, 0x06, 0xc0,
+];
+
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KnobButton {
+    Select,
+    Back,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Default)]
+struct KnobState(u8);
+
+impl KnobState {
+    fn set(&mut self, button: KnobButton, pressed: bool) {
+        let bit = 1 << button as u8;
+        if pressed {
+            self.0 |= bit;
+        } else {
+            self.0 &= !bit;
+        }
+    }
+
+    fn report(&self, detents: i8) -> Value {
+        let held = |button: KnobButton| i8::from(self.0 & (1 << button as u8) != 0);
+        let flags = held(KnobButton::Select) | (held(KnobButton::Back) << 2);
+        let x = (held(KnobButton::Right) - held(KnobButton::Left)) * 127;
+        let y = (held(KnobButton::Down) - held(KnobButton::Up)) * 127;
+        dict([
+            ("type", string("hidSendReport")),
+            ("uuid", string(KNOB)),
+            (
+                "hidReport",
+                Value::Data(vec![flags as u8, x as u8, y as u8, detents as u8]),
+            ),
+        ])
+    }
+}
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
 pub enum MediaButton {
@@ -198,11 +250,17 @@ pub enum Command {
         center_y: u16,
         radius: u16,
     },
+    Standby(bool),
     MicrophoneMute(bool),
     MicrophoneSource(String),
     ReleaseTouches,
+    ReleaseInputs,
+    Knob(KnobButton, bool),
+    Rotary(i8),
     ReleaseAudio,
     Keyframe,
+    ShowCluster,
+    ClusterKeyframe,
     Night(bool),
     Siri,
     SiriButton(bool),
@@ -260,6 +318,24 @@ fn connection_id(fields: &Dictionary) -> Result<u64> {
         .or_else(|| value.as_signed_integer().map(|v| v as u64))
         .ok_or(Error::Malformed)
 }
+/// A stale type-111 teardown belongs to the cluster but must not close a newer stream.
+fn cluster_teardown(fields: &Dictionary, active: Option<u64>) -> Result<Option<bool>> {
+    let named = fields.get("type").and_then(Value::as_unsigned_integer);
+    let connection = fields
+        .contains_key("streamConnectionID")
+        .then(|| connection_id(fields))
+        .transpose()?;
+    if named == Some(111) {
+        return Ok(Some(
+            active.is_some() && (connection.is_none() || active == connection),
+        ));
+    }
+    if !fields.contains_key("type") && active.is_some() && active == connection {
+        return Ok(Some(true));
+    }
+    Ok(None)
+}
+
 /// Stream teardown may identify a type without repeating its connection ID.
 /// Validate the selector before applying it; malformed selectors never match all.
 #[cfg(feature = "linux-audio")]
@@ -381,7 +457,7 @@ fn display_info(display: &Display) -> Value {
         ("widthPhysical", number(display.width_mm as u64)),
         ("heightPhysical", number(display.height_mm as u64)),
         ("maxFPS", number(display.fps as u64)),
-        ("features", number(8)),
+        ("features", number(8 | 2)),
         ("primaryInputDevice", number(1)),
         ("initialViewArea", number(0)),
         ("viewAreas", Value::Array(vec![view_area(display)])),
@@ -408,6 +484,21 @@ fn display_info(display: &Display) -> Value {
         fields.insert(setting.into(), number(2)); // CarPlay "Always"
     }
     description
+}
+
+fn cluster_display_info() -> Value {
+    dict([
+        ("uuid", string(CLUSTER_DISPLAY)),
+        ("type", number(111)),
+        ("widthPixels", number(800)),
+        ("heightPixels", number(480)),
+        ("widthPhysical", number(127)),
+        ("heightPhysical", number(76)),
+        ("maxFPS", number(30)),
+        ("features", number(0)),
+        ("primaryInputDevice", number(3)),
+        ("initialURL", string(CLUSTER_MAP)),
+    ])
 }
 
 fn info(
@@ -475,6 +566,15 @@ fn info(
                     ("hidProductID", number(1)),
                     ("hidCountryCode", number(0)),
                     ("hidDescriptor", Value::Data(touch_descriptor(display))),
+                ]),
+                dict([
+                    ("uuid", string(KNOB)),
+                    ("name", string("Argo Rotary Controller")),
+                    ("displayUUID", string(MAIN_DISPLAY)),
+                    ("hidVendorID", number(2)),
+                    ("hidProductID", number(1)),
+                    ("hidCountryCode", number(0)),
+                    ("hidDescriptor", Value::Data(KNOB_DESCRIPTOR.to_vec())),
                 ]),
                 dict([
                     ("uuid", string(MEDIA)),
@@ -884,6 +984,18 @@ impl Receiver {
             allow(unused_variables, unused_assignments)
         )]
         let mut microphone_source = microphone_source;
+        #[cfg_attr(
+            not(feature = "linux-audio"),
+            allow(unused_variables, unused_assignments)
+        )]
+        let mut standby = false;
+        let cluster = crate::cluster_video::Feed::from_environment("ARGO_CARPLAY_CLUSTER_SOCKET")
+            .unwrap_or_else(|e| {
+                eprintln!("CarPlay cluster display unavailable: {e}");
+                None
+            });
+        let mut cluster_tasks = JoinSet::new();
+        let mut cluster_connection = None;
         let mut screen_started = false;
         let mut iap_stream_started = false;
         let mut logged_iap_shape = false;
@@ -918,6 +1030,15 @@ impl Receiver {
                                         #[cfg(not(feature = "linux-audio"))]
                                         let _ = (connection, gain);
                                     }
+                                    Command::Standby(value) => {
+                                        standby = value;
+                                        #[cfg(feature = "linux-audio")]
+                                        for stream in &audio {
+                                            stream.set_microphone_muted(value || microphone_muted);
+                                            if value && stream.category != "media" { stream.set_gain(0.0)?; }
+                                        }
+                                        if value && active { events_tx.try_send(Command::ReleaseInputs).map_err(|_| Error::Bounds)?; }
+                                    }
                                     Command::MicrophoneSource(source) => {
                                         // A silent diagnostic can only become a physical
                                         // capture source after a new phone negotiation.
@@ -930,7 +1051,7 @@ impl Receiver {
                                         microphone_muted = muted;
                                         self.information.send_modify(|s| s.microphone_muted = muted || microphone_mode != MicrophoneMode::Device);
                                         #[cfg(feature = "linux-audio")]
-                                        for stream in &audio { stream.set_microphone_muted(muted); }
+                                        for stream in &audio { stream.set_microphone_muted(standby || muted); }
                                     }
                                     command if active => { events_tx.try_send(command).map_err(|_| Error::Bounds)?; }
                                     _ => {}
@@ -943,6 +1064,13 @@ impl Receiver {
                                     };
                                     if let Err(reason)=result && relay.fail(){eprintln!("CarPlay optional Wi-Fi iAP bridge disabled: origin=EventOutput reason={reason:?}");}
                                 }
+                            }
+                            _ = crate::cluster_video::Feed::keyframe_needed(cluster.as_ref()) => {
+                                if cluster_connection.is_some() { let _ = events_tx.try_send(Command::ClusterKeyframe); }
+                            }
+                            Some(_) = cluster_tasks.join_next(), if !cluster_tasks.is_empty() => {
+                                cluster_connection = None;
+                                if let Some(feed) = &cluster { feed.writer.reset(); }
                             }
                             Some(result) = tasks.join_next(), if !tasks.is_empty() => { result.map_err(|_| Error::Rejected)??; return Err(Error::Rejected); },
                         }
@@ -969,7 +1097,11 @@ impl Receiver {
                         authenticated = true; kind = "application/octet-stream";
                     }
                     ("GET"|"POST", "/info") => {
-                        let capabilities = info(&self.display, &device_identifier, self.device_identity, self.audio.is_some(), self.audio.as_ref().is_some_and(|a|a.input.is_some()));
+                        let mut capabilities = info(&self.display, &device_identifier, self.device_identity, self.audio.is_some(), self.audio.as_ref().is_some_and(|a|a.input.is_some()));
+                        if cluster.is_some() {
+                            capabilities.as_dictionary_mut().unwrap().get_mut("displays").unwrap()
+                                .as_array_mut().unwrap().push(cluster_display_info());
+                        }
                         let formats = capabilities.as_dictionary().and_then(|d|d.get("audioFormats")).and_then(Value::as_array);
                         let inputs = formats.map_or(0, |formats| formats.iter().filter(|format| format.as_dictionary().is_some_and(|f| f.contains_key("audioInputFormats"))).count());
                         eprintln!("CarPlay capabilities: version={}, audio={}, output_entries={}, input_entries={}", SOURCE_VERSION, self.audio.is_some(), formats.map_or(0,Vec::len), inputs);
@@ -1003,16 +1135,31 @@ impl Receiver {
                                     replies.push(dict([("type",number(130)),("streamID",number(1)),("dataPort",number(port as u64))]));
                                     continue;
                                 }
+                                let cluster_target = cluster.as_ref().filter(|_| kind == 111 && cluster_connection.is_none());
+                                if kind == 111 && cluster_target.is_none() { continue; }
                                 let connection = connection_id(fields)?;
                                 let key = pairing::derive_key(&verified.as_ref().ok_or(Error::State)?.secret, &format!("DataStream-Salt{connection}"), "DataStream-Output-Encryption-Key")?;
                                 if kind == 110 {
                                     if screen_started { return Err(Error::State); }
                                     let listener = TcpListener::bind(with_port(local, 0)).await?;
                                     let port = listener.local_addr()?.port();
-                                    let display = self.display.clone(); let video = video.clone(); let events = events_tx.clone();
-                                    tasks.spawn(async move { let result = screen(listener, peer, key, display, session, video, events).await; if let Err(e) = &result { eprintln!("CarPlay screen ended: {e}"); } result });
+                                    let target = ScreenTarget::Main { display: self.display.clone(), session, video: video.clone(), show_cluster: cluster.is_some() };
+                                    let events = events_tx.clone();
+                                    tasks.spawn(async move { let result = screen(listener, peer, key, target, events).await; if let Err(e) = &result { eprintln!("CarPlay screen ended: {e}"); } result });
                                     screen_started = true;
                                     replies.push(dict([("type", number(110)), ("dataPort", number(port as u64))]));
+                                } else if let Some(feed) = cluster_target {
+                                    let listener = TcpListener::bind(with_port(local, 0)).await?;
+                                    let port = listener.local_addr()?.port();
+                                    let target = ScreenTarget::Cluster(feed.writer.clone());
+                                    let events = events_tx.clone();
+                                    cluster_tasks.spawn(async move {
+                                        if let Err(error) = screen(listener, peer, key, target, events).await {
+                                            eprintln!("CarPlay cluster screen ended: {error}");
+                                        }
+                                    });
+                                    cluster_connection = Some(connection);
+                                    replies.push(dict([("type",number(111)), ("dataPort",number(port as u64))]));
                                 } else {
                                     #[cfg(feature = "linux-audio")]
                                     {
@@ -1039,7 +1186,7 @@ impl Receiver {
                                         let latency = fields.get("audioLatencyMs").and_then(Value::as_unsigned_integer).unwrap_or(if kind == 102 {1000} else {20});
                                         let stream = super::audio::Stream::start(with_port(local,0), peer, key, connection, u16::try_from(kind).map_err(|_|Error::Bounds)?, format, category.into(), u32::try_from(latency).map_err(|_|Error::Bounds)?, options.sink.as_deref(),capture).await?;
                                         replies.push(dict([("type",number(kind)),("dataPort",number(stream.data_port as u64)),("controlPort",number(stream.control_port as u64)),("streamConnectionID",Value::Integer((connection as i64).into()))]));
-                                        stream.set_microphone_muted(microphone_muted);
+                                        stream.set_microphone_muted(standby || microphone_muted);
                                         audio.push(stream);
                                     }
                                     #[cfg(not(feature = "linux-audio"))]
@@ -1062,7 +1209,10 @@ impl Receiver {
                             let information=self.information.clone();
                             tasks.spawn(async move { let result=event_channel(listener, peer, secret, events,Some(information)).await; if let Err(e)=&result {eprintln!("CarPlay events ended: {e}");} result });
                             let mut reply=dict([("timingPort", number(timing_bound as u64)), ("eventPort", number(event_port as u64))]);
-                            if handover.is_some(){reply.as_dictionary_mut().unwrap().insert("enabledFeatures".into(),Value::Array(vec![string("iAPChannel")]));}
+                            let mut features = Vec::new();
+                            if handover.is_some() { features.push(string("iAPChannel")); }
+                            if cluster.is_some() { features.push(string("altScreen")); }
+                            if !features.is_empty() { reply.as_dictionary_mut().unwrap().insert("enabledFeatures".into(), Value::Array(features)); }
                             body = binary(&reply)?;
                             session_setup = true;
                         }
@@ -1125,15 +1275,22 @@ impl Receiver {
                     }
                     ("TEARDOWN", _) if authenticated => {
                         if !request.body.is_empty() && let Some(streams) = parse(&request.body)?.get("streams").and_then(Value::as_array) {
-                            #[cfg(feature = "linux-audio")]
                             for stream in streams {
                                 let fields = stream.as_dictionary().ok_or(Error::Malformed)?;
-                                let (kind, connection) = teardown_selector(fields)?;
-                                eprintln!("CarPlay audio TEARDOWN: type={kind:?}, connection_present={}", connection.is_some());
-                                while let Some(index) = audio.iter().position(|s| kind.is_none_or(|kind| u64::from(s.kind) == kind) && connection.is_none_or(|connection| s.connection == connection)) { audio.remove(index).close().await; }
+                                if let Some(stop) = cluster_teardown(fields, cluster_connection)? {
+                                    if stop {
+                                        cluster_tasks.shutdown().await;
+                                        cluster_connection = None;
+                                        if let Some(feed) = &cluster { feed.writer.reset(); }
+                                    }
+                                    continue;
+                                }
+                                #[cfg(feature = "linux-audio")] {
+                                    let (kind, connection) = teardown_selector(fields)?;
+                                    eprintln!("CarPlay audio TEARDOWN: type={kind:?}, connection_present={}", connection.is_some());
+                                    while let Some(index) = audio.iter().position(|s| kind.is_none_or(|kind| u64::from(s.kind) == kind) && connection.is_none_or(|connection| s.connection == connection)) { audio.remove(index).close().await; }
+                                }
                             }
-                            #[cfg(not(feature = "linux-audio"))]
-                            let _ = streams;
                         } else { wire.respond(&request,&[],kind).await?; return Ok(()); }
                     }
                     _ => return Err(Error::Unsupported),
@@ -1148,6 +1305,7 @@ impl Receiver {
         for stream in audio.drain(..) {
             stream.close().await;
         }
+        cluster_tasks.shutdown().await;
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
         if let Some(video) = video.send_replace(None) {
@@ -1187,25 +1345,54 @@ async fn accept(listener: TcpListener, peer: SocketAddr) -> Result<TcpStream> {
     }
     Ok(socket)
 }
+enum ScreenTarget {
+    Main {
+        display: Display,
+        session: u64,
+        video: watch::Sender<Option<Video>>,
+        show_cluster: bool,
+    },
+    Cluster(crate::cluster_video::Writer),
+}
+
 async fn screen(
     listener: TcpListener,
     peer: SocketAddr,
+    key: [u8; 32],
+    target: ScreenTarget,
+    events: mpsc::Sender<Command>,
+) -> Result<()> {
+    let socket = accept(listener, peer).await?;
+    receive_screen_target(socket, key, target, events).await
+}
+
+#[cfg(test)]
+async fn receive_screen(
+    socket: impl tokio::io::AsyncRead + Unpin,
     key: [u8; 32],
     display: Display,
     session: u64,
     video: watch::Sender<Option<Video>>,
     events: mpsc::Sender<Command>,
 ) -> Result<()> {
-    let socket = accept(listener, peer).await?;
-    receive_screen(socket, key, display, session, video, events).await
+    receive_screen_target(
+        socket,
+        key,
+        ScreenTarget::Main {
+            display,
+            session,
+            video,
+            show_cluster: false,
+        },
+        events,
+    )
+    .await
 }
 
-async fn receive_screen(
+async fn receive_screen_target(
     mut socket: impl tokio::io::AsyncRead + Unpin,
     key: [u8; 32],
-    display: Display,
-    session: u64,
-    video: watch::Sender<Option<Video>>,
+    target: ScreenTarget,
     events: mpsc::Sender<Command>,
 ) -> Result<()> {
     let mut counter = 0u64;
@@ -1220,23 +1407,28 @@ async fn receive_screen(
     loop {
         // Control traffic, repeated configuration and undecodable deltas must
         // not indefinitely hold a session that has never produced a picture.
-        if !ready && Instant::now() >= first_video_deadline {
+        let alt = matches!(target, ScreenTarget::Cluster(_));
+        if !alt && !ready && Instant::now() >= first_video_deadline {
             return Err(Error::Timeout);
         }
         let read_budget = |idle: Duration| {
-            if ready {
+            if ready || alt {
                 idle
             } else {
                 idle.min(first_video_deadline.saturating_duration_since(Instant::now()))
             }
         };
         let mut header = [0; 128];
-        timeout(
-            read_budget(Duration::from_secs(15)),
-            socket.read_exact(&mut header),
-        )
-        .await
-        .map_err(|_| Error::Timeout)??;
+        if alt {
+            socket.read_exact(&mut header).await?;
+        } else {
+            timeout(
+                read_budget(Duration::from_secs(15)),
+                socket.read_exact(&mut header),
+            )
+            .await
+            .map_err(|_| Error::Timeout)??;
+        }
         let parsed = ScreenHeader::parse(&header).inspect_err(|_| {
             eprintln!(
                 "Screen header rejected: opcode={}, length={}",
@@ -1263,6 +1455,18 @@ async fn receive_screen(
                 }
                 configuration = Some(config.clone());
                 nalu_length = usize::from((config[4] & 3) + 1);
+                let (display, session, video) = match &target {
+                    ScreenTarget::Main {
+                        display,
+                        session,
+                        video,
+                        ..
+                    } => (display, session, video),
+                    ScreenTarget::Cluster(writer) => {
+                        writer.publish(cluster_parameters(&config)?);
+                        continue;
+                    }
+                };
                 let description = media::Description {
                     protocol: media::Protocol::CarPlay,
                     plane: media::Plane::Main,
@@ -1274,7 +1478,7 @@ async fn receive_screen(
                     height: display.height,
                     fps_num: display.fps,
                     fps_den: 1,
-                    session,
+                    session: *session,
                 };
                 let stream =
                     media::VideoStream::new(description, &config).map_err(|_| Error::Malformed)?;
@@ -1287,7 +1491,9 @@ async fn receive_screen(
                 output = Some(stream);
             }
             ScreenKind::EncryptedAccessUnit => {
-                let stream = output.as_ref().ok_or(Error::State)?;
+                if configuration.is_none() {
+                    return Err(Error::State);
+                }
                 if counter == u64::MAX {
                     return Err(Error::Bounds);
                 }
@@ -1296,10 +1502,32 @@ async fn receive_screen(
                 let plain = pairing::open(&key, &nonce, &header, &body)?;
                 counter += 1;
                 let keyframe = is_keyframe(&plain, nalu_length)?;
+                if let ScreenTarget::Cluster(writer) = &target {
+                    if ready || keyframe {
+                        writer.publish(cluster_annex_b(&plain, nalu_length)?);
+                        ready = true;
+                    } else if last_keyframe_request.elapsed() >= Duration::from_secs(1) {
+                        let _ = events.try_send(Command::ClusterKeyframe);
+                        last_keyframe_request = Instant::now();
+                    }
+                    continue;
+                }
+                let stream = output.as_ref().ok_or(Error::State)?;
                 let outcome = stream
                     .publish(&plain, started.elapsed().as_nanos() as u64, keyframe)
                     .map_err(|_| Error::Malformed)?;
                 if !matches!(outcome, media::PublishOutcome::NeedKeyframe) {
+                    if !ready
+                        && matches!(
+                            target,
+                            ScreenTarget::Main {
+                                show_cluster: true,
+                                ..
+                            }
+                        )
+                    {
+                        let _ = events.try_send(Command::ShowCluster);
+                    }
                     ready = true;
                     first_frame.send_replace(true);
                 }
@@ -1315,6 +1543,53 @@ async fn receive_screen(
         }
     }
 }
+/// Convert the already authenticated alternative screen to H.264 Annex B.
+fn cluster_annex_b(mut bytes: &[u8], length: usize) -> Result<Vec<u8>> {
+    let mut output = Vec::new();
+    while !bytes.is_empty() {
+        let size = bytes
+            .get(..length)
+            .ok_or(Error::Bounds)?
+            .iter()
+            .fold(0usize, |value, b| (value << 8) | *b as usize);
+        let unit = bytes.get(length..length + size).ok_or(Error::Bounds)?;
+        if size == 0 || output.len() + 4 + size > media::ACCESS_UNIT_LIMIT {
+            return Err(Error::Bounds);
+        }
+        output.extend_from_slice(&[0, 0, 0, 1]);
+        output.extend_from_slice(unit);
+        bytes = &bytes[length + size..];
+    }
+    Ok(output)
+}
+
+fn cluster_parameters(config: &[u8]) -> Result<Vec<u8>> {
+    let mut data = config.get(6..).ok_or(Error::Bounds)?;
+    let mut count = config[5] & 31;
+    let mut output = Vec::new();
+    for kind in [7, 8] {
+        if kind == 8 {
+            count = *data.first().ok_or(Error::Bounds)?;
+            data = &data[1..];
+        }
+        if count == 0 {
+            return Err(Error::Malformed);
+        }
+        for _ in 0..count {
+            let size = u16::from_be_bytes(data.get(..2).ok_or(Error::Bounds)?.try_into().unwrap())
+                as usize;
+            let nal = data.get(2..2 + size).ok_or(Error::Bounds)?;
+            if nal.first().map(|b| b & 31) != Some(kind) {
+                return Err(Error::Malformed);
+            }
+            output.extend_from_slice(&[0, 0, 0, 1]);
+            output.extend_from_slice(nal);
+            data = &data[2 + size..];
+        }
+    }
+    Ok(output)
+}
+
 fn avcc(body: &[u8]) -> Result<&[u8]> {
     if body.first() == Some(&1) && body.len() >= 9 && body[4] & 0xfc == 0xfc {
         return Ok(body);
@@ -1493,7 +1768,9 @@ async fn event_channel(
     )?));
     let mut contacts = [0u8; 12];
     contacts[6] = 1;
+    let mut knob = KnobState::default();
     let mut sequence = 0u32;
+    let mut optional = std::collections::VecDeque::new();
     loop {
         let next = wire.input.receive();
         tokio::pin!(next);
@@ -1501,11 +1778,12 @@ async fn event_channel(
             tokio::select! {
                 command = commands.recv() => {
                     let command = command.ok_or(Error::State)?;
+                    let cluster_event = matches!(command, Command::ShowCluster | Command::ClusterKeyframe);
                     let click = matches!(command, Command::Siri);
                     let media_release = matches!(command, Command::Media(_));
                     let payload = match command {
                         Command::Iap(data) => dict([("type",string("iAPSendMessage")),("params",dict([("data",Value::Data(data))]))]),
-                        Command::AudioGain { .. } | Command::MicrophoneMute(_) | Command::MicrophoneSource(_) => return Err(Error::State),
+                        Command::AudioGain { .. } | Command::Standby(_) | Command::MicrophoneMute(_) | Command::MicrophoneSource(_) => return Err(Error::State),
                         Command::Touch {slot, down, x, y} => {
                             if slot > 1 { return Err(Error::Bounds); }
                             let i = slot as usize * 6; contacts[i+1] = u8::from(down);
@@ -1518,8 +1796,16 @@ async fn event_channel(
                             }
                             continue;
                         }
-                        Command::ReleaseTouches => { contacts[1] = 0; contacts[7] = 0; touch_report(&contacts) }
+                        Command::Knob(button, pressed) => { knob.set(button, pressed); knob.report(0) }
+                        Command::Rotary(detents) => knob.report(detents),
+                        Command::ReleaseInputs | Command::ReleaseTouches => {
+                            if matches!(command, Command::ReleaseInputs) && knob.0 != 0 {
+                                knob = KnobState::default();
+                                send_event(&mut wire.output, &mut sequence, knob.report(0)).await?;
+                            } contacts[1] = 0; contacts[7] = 0; touch_report(&contacts) }
                         Command::ReleaseAudio => dict([("type",string("changeModes")),("params",dict([("resources",Value::Array(vec![dict([("resourceID",number(2)),("transferType",number(2))])]))]))]),
+                        Command::ShowCluster => dict([("type", string("showUI")), ("params", dict([("uuid", string(CLUSTER_DISPLAY)), ("url",string(CLUSTER_MAP))]))]),
+                        Command::ClusterKeyframe => dict([("type",string("forceKeyFrame")), ("params", dict([("uuid", string(CLUSTER_DISPLAY))]))]),
                         Command::Keyframe => dict([("type", string("forceKeyFrame")), ("params", dict([("uuid", string(MAIN_DISPLAY))]))]),
                         Command::Night(value) => dict([("type", string("setNightMode")), ("params", dict([("nightMode", Value::Boolean(value))]))]),
                         Command::Siri => siri_button(true),
@@ -1529,9 +1815,17 @@ async fn event_channel(
                     let payloads = if click { vec![payload, siri_button(false)] } else if media_release {vec![payload,media_report(0)]} else { vec![payload] };
                     for payload in payloads {
                         send_event(&mut wire.output, &mut sequence, payload).await?;
+                        if cluster_event {
+                            if optional.len() == 16 {optional.pop_front();}
+                            optional.push_back(sequence);
+                        }
                     }
                 }
-                request = &mut next => { let request = request?; if !request.method.starts_with("RTSP/") && !request.method.starts_with("HTTP/") { wire.output.respond(&request, &[], "application/x-apple-binary-plist").await?; } else if request.target != "200" { eprintln!("CarPlay event response status: {:?}",request.target.parse::<u16>().ok()); return Err(Error::Rejected); } break; }
+                request = &mut next => { let request = request?; if !request.method.starts_with("RTSP/") && !request.method.starts_with("HTTP/") { wire.output.respond(&request, &[], "application/x-apple-binary-plist").await?; } else {
+                        let cseq = request.headers.get("cseq").and_then(|s| s.parse::<u32>().ok());
+                        let cluster_event = cseq.and_then(|n| optional.iter().position(|v| *v == n)).and_then(|i| optional.remove(i)).is_some();
+                        if request.target != "200" && !cluster_event { eprintln!("CarPlay event response status: {:?}",request.target.parse::<u16>().ok()); return Err(Error::Rejected); }
+                    } break; }
             }
         }
     }
@@ -2168,9 +2462,12 @@ mod tests {
             listener,
             "127.0.0.1:1".parse().unwrap(),
             [8; 32],
-            display(),
-            5,
-            video,
+            ScreenTarget::Main {
+                display: display(),
+                session: 5,
+                video,
+                show_cluster: false,
+            },
             events,
         ));
         let mut phone = TcpStream::connect(address).await.unwrap();
@@ -2215,6 +2512,70 @@ mod tests {
         phone.write_all(&header).await.unwrap();
         phone.write_all(body).await.unwrap();
         tokio::task::yield_now().await;
+    }
+
+    #[test]
+    fn alt_screen_teardown_targets_current_cluster_only() {
+        for (kind, id, expected) in [
+            (Some(111), None, Some(true)),
+            (Some(111), Some(18), Some(true)),
+            (None, Some(18), Some(true)),
+            (Some(111), Some(17), Some(false)),
+            (Some(110), Some(17), None),
+            (Some(101), Some(18), None),
+            (None, Some(17), None),
+        ] {
+            let mut fields = Dictionary::new();
+            if let Some(kind) = kind {
+                fields.insert("type".into(), number(kind));
+            }
+            if let Some(id) = id {
+                fields.insert("streamConnectionID".into(), number(id));
+            }
+            assert_eq!(cluster_teardown(&fields, Some(18)).unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn cluster_delivers_only_its_authenticated_screen_with_replay_and_eof() {
+        use tokio::net::UnixStream;
+        let path =
+            std::env::temp_dir().join(format!("argo-alt-fixture-{}.sock", std::process::id()));
+        let feed = crate::cluster_video::Feed::bind(&path).unwrap();
+        let (host, mut phone) = tokio::io::duplex(4096);
+        let (events, _rx) = mpsc::channel(8);
+        let task = tokio::spawn(receive_screen_target(
+            host,
+            [9; 32],
+            ScreenTarget::Cluster(feed.writer.clone()),
+            events,
+        ));
+        let config = [1, 66, 0, 30, 255, 225, 0, 2, 0x67, 2, 1, 0, 2, 0x68, 3];
+        screen_packet(&mut phone, 1, &config).await;
+        let au = [0, 0, 0, 2, 0x65, 89];
+        let mut header = [0; 128];
+        header[..4].copy_from_slice(&22u32.to_le_bytes());
+        let sealed = pairing::seal(&[9; 32], &[0; 12], &header, &au).unwrap();
+        screen_packet(&mut phone, 0, &sealed).await;
+        let expected = [
+            0, 0, 0, 1, 0x67, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 89,
+        ];
+        for _ in 0..2 {
+            let mut viewer = UnixStream::connect(&path).await.unwrap();
+            let mut bytes = [0; 18];
+            timeout(Duration::from_secs(2), viewer.read_exact(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(bytes, expected);
+        }
+        let mut viewer = UnixStream::connect(&path).await.unwrap();
+        let mut preload = [0; 18];
+        viewer.read_exact(&mut preload).await.unwrap();
+        feed.writer.reset();
+        assert_eq!(viewer.read(&mut [0; 1]).await.unwrap(), 0);
+        drop(phone);
+        assert!(task.await.unwrap().is_err());
     }
 
     #[tokio::test(start_paused = true)]
@@ -2359,6 +2720,25 @@ mod tests {
                     assert_eq!(payload["uuid"].as_string(), Some(MEDIA));
                     assert_eq!(payload["hidReport"].as_data(), Some([expected].as_slice()));
                 }
+            }
+            for (command, expected) in [
+                (Command::Knob(KnobButton::Select, true), [1, 0, 0, 0]),
+                (Command::Knob(KnobButton::Left, true), [1, 129, 0, 0]),
+                (Command::Rotary(-2), [1, 129, 0, 254]),
+                (Command::Knob(KnobButton::Select, false), [0, 129, 0, 0]),
+                (Command::Knob(KnobButton::Left, false), [0, 0, 0, 0]),
+            ] {
+                commands.send(command).await.unwrap();
+                let mut header = [0; 2];
+                phone.read_exact(&mut header).await.unwrap();
+                let mut packet = vec![0; u16::from_le_bytes(header) as usize + 18];
+                packet[..2].copy_from_slice(&header);
+                phone.read_exact(&mut packet[2..]).await.unwrap();
+                let plain = receiver.decrypt(&packet).unwrap();
+                let boundary = plain.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                let payload = parse(&plain[boundary..]).unwrap();
+                assert_eq!(payload["uuid"].as_string(), Some(KNOB));
+                assert_eq!(payload["hidReport"].as_data(), Some(expected.as_slice()));
             }
             for zoom_in in [true, false] {
                 commands

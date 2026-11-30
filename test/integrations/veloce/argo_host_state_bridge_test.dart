@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:argo/core/connectivity/connectivity_service.dart';
 import 'package:argo/core/media/media_session_service.dart';
 import 'package:argo/core/media/media_state.dart';
 import 'package:argo/core/projection/projection_models.dart';
@@ -46,6 +47,7 @@ void main() {
       final bridge = ArgoHostStateBridge()..register(manager);
       final projection = _Projection();
       final media = CachedMediaSessionService();
+      final connectivity = _Connectivity();
       final source = ProjectionMediaSource(projection, media);
       addTearDown(() async {
         await bridge.close();
@@ -53,6 +55,7 @@ void main() {
         await source.close();
         await media.close();
         await projection.close();
+        await connectivity.close();
         await root.delete(recursive: true);
       });
       const id = 'dev.example.host_media';
@@ -72,10 +75,19 @@ void main() {
         ),
         isTrue,
       );
-      projection.emit(
-        'First track',
-      ); // source is already running before bridge attachment
-      bridge.attach(projection, media);
+      final route = ProjectionNavigation(
+        instruction: 'Turn right',
+        road: 'Main Street',
+        distanceMeters: 150,
+        destination: 'Station',
+        eta: '12:45',
+        lanes: [
+          ProjectionLane(const [(angle: -90, recommended: false)]),
+          ProjectionLane(const [(angle: 0, recommended: true)]),
+        ],
+      );
+      projection.emit('First track', navigation: route);
+      bridge.attach(projection, media, connectivity: connectivity);
       Map<String, Object?> read(String generation) =>
           manager.apiRegistry.invoke(
             PluginApiCall(
@@ -89,6 +101,28 @@ void main() {
       final generation = manager.pluginRegistry[id]!.generation!;
       final initial = read(generation);
       expect((initial['media'] as Map)['activeSourceId'], isNotNull);
+      expect(initial['navigation'], {
+        'instruction': 'Turn right',
+        'road': 'Main Street',
+        'distanceMeters': 150,
+        'destination': 'Station',
+        'eta': '12:45',
+        'rerouting': false,
+        'lanes': [
+          [
+            {'angle': -90, 'recommended': false},
+          ],
+          [
+            {'angle': 0, 'recommended': true},
+          ],
+        ],
+      });
+      const disconnectedCalls = {
+        'connected': false,
+        'deviceName': null,
+        'states': <String>[],
+      };
+      expect(initial['calls'], disconnectedCalls);
       final hints = <PluginEvent>[];
       final hintSub = manager.eventBus.subscribe(
         ownerId: 'test.host.hints',
@@ -98,6 +132,7 @@ void main() {
       addTearDown(hintSub.cancel);
       projection.emit('Second track');
       projection.emit('Final track');
+      expect(read(generation)['navigation'], isNull);
       await Future<void>.delayed(const Duration(milliseconds: 300));
       await manager.eventBus.flush();
       expect(hints, hasLength(1));
@@ -132,12 +167,60 @@ void main() {
         manager.logManager.recent.lastWhere((e) => e.pluginId == id).message,
         contains('Final track'),
       );
+      // HFP can update independently of projection. Only call states and the
+      // connected device's display name are part of the plugin contract.
+      const callEntries = [
+        {'state': 'active', 'number': '+15550100123', 'name': 'Fixture caller'},
+        {'state': 'waiting', 'number': '+15550100456'},
+      ];
+      const devices = [
+        ConnectivityDevice('hci0/AA:BB:CC:DD:EE:FF', 'Bench phone', true, true),
+      ];
+      const calls = {
+        'phase': 'connected',
+        'device': 'hci0/aa_bb_cc_dd_ee_ff',
+        'calls': callEntries,
+      };
+      connectivity.emit(
+        const ConnectivitySnapshot(
+          daemonConnected: true,
+          devices: devices,
+          calls: calls,
+        ),
+      );
+      final withCalls = read(nextGeneration);
+      expect(withCalls['calls'], {
+        'connected': true,
+        'deviceName': 'Bench phone',
+        'states': ['active', 'waiting'],
+      });
+      final encoded = jsonEncode(withCalls);
+      expect(encoded, isNot(contains('+15550100')));
+      expect(encoded, isNot(contains('Fixture caller')));
+      connectivity.emit(
+        const ConnectivitySnapshot(devices: devices, calls: calls),
+      );
+      expect(read(nextGeneration)['calls'], disconnectedCalls);
+      connectivity.emit(
+        ConnectivitySnapshot(
+          daemonConnected: true,
+          devices: devices,
+          calls: {...calls, 'phase': 'disconnected'},
+        ),
+      );
+      expect(read(nextGeneration)['calls'], disconnectedCalls);
+      projection.emit(
+        'Final track',
+        navigation: const ProjectionNavigation(rerouting: true),
+      );
+      expect((read(nextGeneration)['navigation'] as Map)['rerouting'], isTrue);
       final staleMedia = media.current;
       projection.emitDisconnected();
       final delayed = media.register('delayed-fixture')
         ..publish(1, staleMedia.sources);
 
       expect((read(nextGeneration)['media'] as Map)['sources'], isEmpty);
+      expect(read(nextGeneration)['navigation'], isNull);
       expect(read(nextGeneration)['phones'], isEmpty);
       await Future<void>.delayed(const Duration(milliseconds: 300));
       await manager.eventBus.flush();
@@ -204,7 +287,7 @@ final class _Projection implements ProjectionService {
   ProjectionSnapshot get current => _current;
   @override
   Stream<ProjectionSnapshot> get changes => _changes.stream;
-  void emit(String title) {
+  void emit(String title, {ProjectionNavigation? navigation}) {
     const device = ProjectionDevice(
       id: 'synthetic-device',
       displayName: 'Synthetic phone',
@@ -213,6 +296,7 @@ final class _Projection implements ProjectionService {
     );
     _current = ProjectionSnapshot(
       backendAvailable: true,
+      activeSessionId: 'synthetic-session',
       sessions: [
         ProjectionSession(
           id: 'synthetic-session',
@@ -221,6 +305,7 @@ final class _Projection implements ProjectionService {
           metadata: ProjectionSessionMetadata(
             revision: title.hashCode & 0xffff,
             updatedAtMs: 1700000000000,
+            navigation: navigation,
             media: MediaDetails(
               title: title,
               artist: 'Synthetic artist',
@@ -242,4 +327,18 @@ final class _Projection implements ProjectionService {
   Future<void> close() => _changes.close();
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _Connectivity extends Fake implements ConnectivityService {
+  @override
+  ConnectivitySnapshot connectivity = const ConnectivitySnapshot();
+  final _changes = StreamController<ConnectivitySnapshot>.broadcast(sync: true);
+  @override
+  Stream<ConnectivitySnapshot> get connectivityChanges => _changes.stream;
+  void emit(ConnectivitySnapshot snapshot) {
+    connectivity = snapshot;
+    _changes.add(snapshot);
+  }
+
+  Future<void> close() => _changes.close();
 }

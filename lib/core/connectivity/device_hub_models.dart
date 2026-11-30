@@ -162,6 +162,12 @@ final class DeviceHubDevice {
   final bool bluetoothOnly;
   final bool audioSource, mediaConnected;
 
+  bool get hasDisplayName =>
+      name.trim().isNotEmpty &&
+      name != identifier &&
+      name != id &&
+      _addressOfReference(name) == null;
+
   ConnectivityDevice? forAdapter(String adapter) =>
       endpoints.where((endpoint) => endpoint.adapterId == adapter).firstOrNull;
   ConnectivityDevice? connectTargetFor(String adapter) => forAdapter(adapter);
@@ -233,6 +239,27 @@ Set<String> _projectionAliases(ProjectionProtocol protocol, String id) {
 
 Set<String> projectionDeviceIdentities(ProjectionDevice device) =>
     Set.unmodifiable(_projectionAliases(device.protocol, device.id));
+
+/// Cable handover accepts only opaque USB identities explicitly linked in Devices.
+/// A Bluetooth-derived projection id cannot establish a USB association.
+List<String> linkedCarPlayUsbIds(
+  RememberedPhone phone,
+  Iterable<RememberedPhone> all,
+) {
+  final address = phone.address;
+  if (address == null) return const [];
+  Set<String> nativeIds(RememberedPhone row) => {
+    for (final id
+        in row.projectionIds[ProjectionProtocol.carPlay] ?? const <String>{})
+      for (final alias in _projectionAliases(ProjectionProtocol.carPlay, id))
+        if (RegExp(r'^[a-f0-9]{32}$').hasMatch(alias)) alias,
+  };
+  final ids = nativeIds(phone)..remove(carPlayWirelessDeviceId(address));
+  for (final other in all) {
+    if (other.id != phone.id) ids.removeAll(nativeIds(other));
+  }
+  return ids.toList()..sort();
+}
 
 final class _PhoneRow {
   _PhoneRow(this.id, this.address);

@@ -1,5 +1,6 @@
 enum AudioBackendType {
   disabled('disabled'),
+  memory('memory'),
   pipewire('pipewire');
 
   const AudioBackendType(this.wireValue);
@@ -12,7 +13,7 @@ enum AudioBackendType {
       if (backend.wireValue == value) return backend;
     }
     throw FormatException(
-      'Invalid ARGO_AUDIO_BACKEND "$value"; expected disabled or pipewire.',
+      'Invalid ARGO_AUDIO_BACKEND "$value"; expected disabled, memory or pipewire.',
     );
   }
 }

@@ -11,18 +11,21 @@ import '../../core/projection/projection_models.dart';
 import '../../core/projection/projection_preferences.dart';
 import '../../core/projection/projection_types.dart';
 import '../../core/projection/projection_configuration.dart';
+import '../../core/projection/projection_vehicle_telemetry.dart';
 import 'projection_ipc.dart';
 
 final class AndroidAutoProjectionBackend
     implements
         ProjectionBackend,
         ProjectionConfigurationBackend,
+        ProjectionForegroundControl,
         ConnectivityService {
   AndroidAutoProjectionBackend({
     required this.socketPath,
     required this.preferences,
     required this.diagnostics,
     this.connectivityOnly = false,
+    this.vehicleTelemetry,
     ProjectionControlTransportFactory? transportFactory,
   }) : _transportFactory =
            transportFactory ?? UnixProjectionControlTransport.connect;
@@ -61,7 +64,64 @@ final class AndroidAutoProjectionBackend
     );
   }
 
+  bool _manageForeground = false;
+  @override
+  bool foregroundSupported = false;
+  @override
+  void manageForeground() => _manageForeground = true;
+  @override
+  Future<void> setForeground(String sessionId, bool selected) => _send(
+    ProjectionIpcKind.foreground,
+    ProjectionIpcWriter()..string(selected ? sessionId : ''),
+  );
+
   final bool connectivityOnly;
+  final ProjectionVehicleTelemetry Function()? vehicleTelemetry;
+  Timer? _telemetryTimer;
+  bool _sendingTelemetry = false;
+  ProjectionVehicleTelemetry? _lastTelemetry;
+  final _heartbeat = Stopwatch();
+  Future<void> _sendTelemetry() async {
+    final transport = _transport;
+    if (_sendingTelemetry || _closed || !_hello || transport == null) return;
+    _sendingTelemetry = true;
+    try {
+      final sample = vehicleTelemetry!();
+      if (sample == _lastTelemetry &&
+          _heartbeat.elapsed < const Duration(seconds: 1)) {
+        return;
+      }
+      final values = [
+        sample.speedMmPerSecond,
+        sample.rpmMilli,
+        sample.temperatureMilliCelsius,
+      ];
+      final mask =
+          (values[0] == null ? 0 : 1) |
+          (values[1] == null ? 0 : 2) |
+          (values[2] == null ? 0 : 4);
+      if (sample == _lastTelemetry && mask == 0) return;
+      final payload = ProjectionIpcWriter()..uint8(mask);
+      for (final value in values.nonNulls) {
+        payload.uint32(value.toUnsigned(32));
+      }
+      await transport.send(
+        ProjectionIpcMessage(
+          ProjectionIpcKind.vehicleTelemetry,
+          payload.takeBytes(),
+        ),
+      );
+      _lastTelemetry = sample;
+      _heartbeat
+        ..reset()
+        ..start();
+    } on Object {
+      // The transport listener reports connection loss. Retry the newest snapshot.
+    } finally {
+      _sendingTelemetry = false;
+    }
+  }
+
   final String socketPath;
   ProjectionPreferences preferences;
   ProjectionConfigurationState _configuration =
@@ -70,6 +130,8 @@ final class AndroidAutoProjectionBackend
       StreamController<ProjectionConfigurationState>.broadcast(sync: true);
   int _revision = 0;
   bool _hello = false;
+  bool _requestedLanes = false;
+  bool _awaitingLaneSnapshot = false;
   bool _metadataWarning = false;
   @override
   ProjectionConfigurationState get configuration => _configuration;
@@ -135,9 +197,60 @@ final class AndroidAutoProjectionBackend
       final reader = ProjectionIpcReader(message.payload);
       switch (message.kind) {
         case ProjectionIpcKind.connectivity:
-          _connectivity = ConnectivitySnapshot.fromJson(
-            jsonDecode(utf8.decode(message.payload)) as Map<String, dynamic>,
-          );
+          final info =
+              jsonDecode(utf8.decode(message.payload)) as Map<String, dynamic>;
+          if (!foregroundSupported &&
+              _manageForeground &&
+              info['projection_foreground_available'] == true) {
+            foregroundSupported = true;
+            // Retain this gate across sessions; a newly plugged-in Android
+            // phone needs a fresh foreground grant before opening a microphone.
+            unawaited(
+              _transport!
+                  .send(
+                    ProjectionIpcMessage(
+                      ProjectionIpcKind.foreground,
+                      (ProjectionIpcWriter()..string('')).takeBytes(),
+                    ),
+                  )
+                  .catchError((Object error) {
+                    _fail('Could not initialize foreground selection.', error);
+                  }),
+            );
+          }
+          _connectivity = ConnectivitySnapshot.fromJson(info);
+          if (_hello &&
+              !connectivityOnly &&
+              vehicleTelemetry != null &&
+              info['vehicle_telemetry_available'] == true &&
+              _telemetryTimer == null) {
+            _telemetryTimer = Timer.periodic(
+              const Duration(milliseconds: 250),
+              (_) => _sendTelemetry(),
+            );
+            unawaited(_sendTelemetry());
+          }
+          if (_hello &&
+              !_requestedLanes &&
+              !connectivityOnly &&
+              info['navigation_lanes_available'] == true) {
+            _requestedLanes = true;
+            _awaitingLaneSnapshot = true;
+            unawaited(
+              _transport!
+                  .send(
+                    const ProjectionIpcMessage(
+                      ProjectionIpcKind.subscribeNavigationLanes,
+                    ),
+                  )
+                  .catchError((Object error) {
+                    diagnostics.warning(
+                      'projection.navigation',
+                      'Could not subscribe to lane guidance: $error',
+                    );
+                  }),
+            );
+          }
           _connectivityChanges.add(_connectivity);
           return;
         case ProjectionIpcKind.connectivityCommand:
@@ -183,6 +296,9 @@ final class AndroidAutoProjectionBackend
             }
           }
           return;
+        case ProjectionIpcKind.vehicleTelemetry:
+        case ProjectionIpcKind.foreground:
+        case ProjectionIpcKind.subscribeNavigationLanes:
         case ProjectionIpcKind.configure:
           throw const FormatException(
             'Daemon sent client configuration request.',
@@ -464,6 +580,32 @@ final class AndroidAutoProjectionBackend
     if (commands & ~2047 != 0) {
       throw const FormatException('Invalid input capabilities');
     }
+    var hasLaneTail = false;
+    List<ProjectionLane> readLanes() {
+      if (r.isDone) return const [];
+      if (!_requestedLanes) throw const FormatException('Unexpected lane data');
+      hasLaneTail = true;
+      final count = r.uint8();
+      if (count > 12) throw const FormatException('Too many lanes');
+      return List.unmodifiable(
+        List.generate(count, (_) {
+          final arrows = r.uint8();
+          if (arrows > 8) {
+            throw const FormatException('Too many lane directions');
+          }
+          return ProjectionLane(
+            List.generate(arrows, (_) {
+              final angle = r.int16();
+              if (angle < -360 || angle > 360) {
+                throw const FormatException('Invalid lane direction');
+              }
+              return (angle: angle, recommended: present());
+            }),
+          );
+        }),
+      );
+    }
+
     final navigation = switch (r.uint8()) {
       0 => null,
       1 => ProjectionNavigation(
@@ -472,6 +614,7 @@ final class AndroidAutoProjectionBackend
         destination: text(),
         eta: text(),
         distanceMeters: present() ? r.uint32() : null,
+        lanes: readLanes(),
       ),
       2 => const ProjectionNavigation(rerouting: true),
       _ => throw const FormatException('Invalid navigation status'),
@@ -482,9 +625,14 @@ final class AndroidAutoProjectionBackend
         timestamp > 9007199254740991) {
       throw const FormatException('Invalid phone state');
     }
-    if (session.metadata != null && revision <= session.metadata!.revision) {
+    final currentRevision = session.metadata?.revision;
+    if (currentRevision != null &&
+        (revision < currentRevision ||
+            (revision == currentRevision &&
+                !(hasLaneTail && _awaitingLaneSnapshot)))) {
       return;
     }
+    if (hasLaneTail) _awaitingLaneSnapshot = false;
     _sessions[sessionId] = ProjectionSession(
       id: session.id,
       device: session.device,
@@ -659,6 +807,12 @@ final class AndroidAutoProjectionBackend
   void _fail(String message, [Object? error, StackTrace? stackTrace]) {
     if (_closed) return;
     _hello = false;
+    _telemetryTimer?.cancel();
+    _telemetryTimer = null;
+    _lastTelemetry = null;
+    foregroundSupported = false;
+    _requestedLanes = false;
+    _awaitingLaneSnapshot = false;
     _connectivity = const ConnectivitySnapshot();
     _connectivityChanges.add(_connectivity);
     _configuration = ProjectionConfigurationState(message: message);
@@ -785,6 +939,7 @@ final class AndroidAutoProjectionBackend
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _telemetryTimer?.cancel();
     await _subscription?.cancel();
     await _transport?.close();
     await _connectivityChanges.close();

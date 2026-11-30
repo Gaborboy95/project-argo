@@ -94,6 +94,10 @@ async fn handle_client(
     impl Drop for ClientCleanup {
         fn drop(&mut self) {
             self.0.projection_enabled.send_replace(false);
+            self.0.foreground.send_replace(None);
+            self.0
+                .telemetry
+                .send_replace((std::time::Instant::now(), Default::default()));
             self.0
                 .connectivity
                 .calls_cancel
@@ -112,6 +116,7 @@ async fn handle_client(
     let mut decoder = Decoder::default();
     let mut buffer = [0_u8; 16 * 1024];
     let mut hello_complete = false;
+    let mut navigation_lanes = false;
     let mut lease = None;
     let mut configuration = control.configuration.subscribe();
     let mut connectivity = control.connectivity.state.subscribe();
@@ -144,7 +149,17 @@ async fn handle_client(
                 };
                 for message in messages {
                     if hello_complete {
-                        if message.kind == 31 {
+                        if message.kind == 12 && message.payload.is_empty() {
+                            if !navigation_lanes {
+                                navigation_lanes = true;
+                                let current = state.borrow().clone();
+                                if let Some(session) = &current.session {
+                                    let Ok(mut metadata) = current.metadata.message(&session.id, &session.device_id) else { return; };
+                                    append_lanes(&mut metadata, &current);
+                                    if send(&mut client, &metadata).await.is_err() { return; }
+                                }
+                            }
+                        } else if message.kind == 31 {
                             if let Err(error) = control.connectivity.request(&message.payload) { control.connectivity.state.send_modify(|s| s.detail = error); }
                         } else if message.kind==28 {
                             let mut r=PayloadReader::new(&message.payload);
@@ -179,12 +194,25 @@ async fn handle_client(
                         return;
                     }
                     hello_complete = true;
-                    if send(&mut client, &control.connectivity.message()).await.is_err() { return; }
+                    // Existing IPC10 readers ignore optional fields of the extensible JSON snapshot.
+                    // Only clients that explicitly subscribe receive the extra metadata tail.
+                    #[derive(serde::Serialize)]
+                    struct InitialSnapshot<'a> {
+                        #[serde(flatten)]
+                        connectivity: &'a crate::connectivity::Snapshot,
+                        navigation_lanes_available: bool,
+                        vehicle_telemetry_available: bool,
+                        projection_foreground_available: bool,
+                    }
+                    let initial = Message {kind: 30, payload: serde_json::to_vec(&InitialSnapshot {
+                        connectivity: &control.connectivity.state.borrow(), navigation_lanes_available: true, vehicle_telemetry_available: true, projection_foreground_available: true,
+                    }).expect("initial connectivity snapshot")};
+                    if send(&mut client, &initial).await.is_err() { return; }
                     if send(&mut client,&crate::configuration::capabilities(control.readiness,&control.readiness_detail)).await.is_err(){return;}
                     if send(&mut client,&control.configuration_message(revision,accepted,&reason)).await.is_err(){return;}
                     configuration.borrow_and_update();
                     let current = state.borrow().clone();
-                    if send_state_change(&mut client, &sent_state, &current).await.is_err() {
+                    if send_state_change(&mut client, &sent_state, &current, navigation_lanes).await.is_err() {
                         return;
                     }
                     sent_state = current;
@@ -205,7 +233,7 @@ async fn handle_client(
                     return;
                 }
                 let current = state.borrow().clone();
-                if send_state_change(&mut client, &sent_state, &current).await.is_err() {
+                if send_state_change(&mut client, &sent_state, &current, navigation_lanes).await.is_err() {
                     return;
                 }
                 sent_state = current;
@@ -218,13 +246,32 @@ async fn send_state_change(
     client: &mut UnixStream,
     previous: &ProjectionRuntimeSnapshot,
     current: &ProjectionRuntimeSnapshot,
+    navigation_lanes: bool,
 ) -> io::Result<()> {
     let messages = snapshot_messages(previous, current)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{error:?}")))?;
-    for message in messages {
+    for mut message in messages {
+        if navigation_lanes && message.kind == 11 {
+            append_lanes(&mut message, current);
+        }
         send(client, &message).await?;
     }
     Ok(())
+}
+
+fn append_lanes(message: &mut Message, current: &ProjectionRuntimeSnapshot) {
+    if let crate::metadata::navigation::Navigation::Active(guidance) =
+        &current.metadata.data.navigation
+    {
+        message.payload.push(guidance.lanes.len() as u8);
+        for lane in &guidance.lanes {
+            message.payload.push(lane.len() as u8);
+            for &(angle, recommended) in lane {
+                message.payload.extend_from_slice(&angle.to_be_bytes());
+                message.payload.push(u8::from(recommended));
+            }
+        }
+    }
 }
 
 async fn send_error(client: &mut UnixStream, text: &str) -> io::Result<()> {
@@ -300,6 +347,57 @@ mod tests {
             }
         }
     }
+    #[tokio::test]
+    async fn lane_tail_is_sent_only_after_a_client_subscribes() {
+        use crate::metadata::navigation::{Guidance, Navigation};
+        let mut live =
+            ProjectionRuntimeSnapshot::connecting("phone".into(), "Phone".into()).ready();
+        live.metadata.data.navigation = Navigation::Active(Guidance {
+            lanes: vec![vec![(-90, true), (0, false)], vec![(30, false)]],
+            ..Default::default()
+        });
+        let original = live.metadata.message("aa-wired:phone", "phone").unwrap();
+        let (updates, snapshot) = watch::channel(live);
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let task = tokio::spawn(handle_client(server, snapshot, HostControl::default()));
+        send(
+            &mut client,
+            &Message {
+                kind: IPC_HELLO,
+                payload: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(receive_kind(&mut client, 11).await, original);
+        send(
+            &mut client,
+            &Message {
+                kind: 12,
+                payload: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        let extended = receive_kind(&mut client, 11).await;
+        assert_eq!(
+            extended.payload.strip_prefix(original.payload.as_slice()),
+            Some(&[2, 2, 255, 166, 1, 0, 0, 0, 1, 0, 30, 0][..])
+        );
+        updates.send_modify(|s| {
+            s.metadata.data.navigation = Navigation::Rerouting;
+            s.metadata.revision += 1;
+        });
+        let reroute = updates
+            .borrow()
+            .metadata
+            .message("aa-wired:phone", "phone")
+            .unwrap();
+        assert_eq!(receive_kind(&mut client, 11).await, reroute);
+        drop(client);
+        task.await.unwrap();
+    }
+
     #[tokio::test]
     async fn credential_free_configuration_is_validated_frozen_and_single_owner() {
         let control = HostControl::default();

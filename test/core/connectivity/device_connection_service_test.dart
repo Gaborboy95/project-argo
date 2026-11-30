@@ -25,6 +25,145 @@ const _cpEndpoint = 'hci1/$_cpAddress';
 const _otherEndpoint = 'hci0/$_otherAddress';
 
 void main() {
+  test(
+    'wireless connect supplies only the selected phone’s unambiguous cable ID',
+    () async {
+      const usb = '7ef8b163237cef808fbe82ae167a3956';
+      const shared = '00000000000000000000000000000001';
+      final fixture = await _Fixture.create(
+        selected: _cp,
+        remembered: [
+          RememberedPhone(
+            id: _cp,
+            name: 'iPhone',
+            address: _cpAddress,
+            protocol: ProjectionProtocol.carPlay,
+            projectionIds: {
+              ProjectionProtocol.carPlay: {
+                usb,
+                shared,
+                carPlayWirelessDeviceId(_cpAddress),
+              },
+            },
+          ),
+          RememberedPhone(
+            id: _other,
+            name: 'Another iPhone',
+            address: _otherAddress,
+            protocol: ProjectionProtocol.carPlay,
+            projectionIds: {
+              ProjectionProtocol.carPlay: {shared},
+            },
+          ),
+        ],
+      );
+      addTearDown(fixture.close);
+      fixture.carPlay.current['linked_usb_handoff'] = true;
+      await fixture.hub.connect(_cp);
+      expect(fixture.calls, contains('cp.usb:$_cpAddress:$usb'));
+    },
+  );
+
+  test('incoming USB Android Auto stays warm beside CarPlay and both survive foreground switches', () async {
+    final fixture = await _Fixture.create(
+      selected: _cp,
+      remembered: [
+        RememberedPhone(
+          id: _aa,
+          name: 'Android',
+          address: _aaAddress,
+          protocol: ProjectionProtocol.androidAuto,
+          projectionIds: {
+            ProjectionProtocol.androidAuto: {'usb-android'},
+          },
+        ),
+      ],
+    );
+    addTearDown(fixture.close);
+    fixture.projection.show(
+      ProjectionProtocol.carPlay,
+      _cpAddress,
+      standby: true,
+    );
+    fixture.projection.show(
+      ProjectionProtocol.androidAuto,
+      _aaAddress,
+      deviceId: 'usb-android',
+      transport: ProjectionTransport.usb,
+      standby: true,
+      keep: true,
+    );
+    await _drain();
+    expect(fixture.hub.selectedId, _cp);
+    await fixture.hub.connect(_aa);
+    await fixture.hub.connect(_cp);
+    expect(fixture.hub.error, isNull);
+    expect(fixture.calls.where((s) => s.startsWith('projection.activate:')), [
+      'projection.activate:session-androidAuto',
+      'projection.activate:session-carPlay',
+    ]);
+    expect(fixture.calls.where((s) => s.contains('disconnect')), isEmpty);
+    expect(fixture.projection.current.sessions.length, 2);
+  });
+
+  test('cycling shows only a ready peer and a stale show command cannot reconnect a phone', () async {
+    final fixture = await _Fixture.create(selected: _cp);
+    addTearDown(fixture.close);
+    final receiver = fixture.projection;
+    receiver.show(ProjectionProtocol.carPlay, _cpAddress, standby: true);
+    await _drain();
+    await fixture.hub.cycleProjectionSession();
+    expect(
+      fixture.calls.where((s) => s.startsWith('projection.activate')),
+      isEmpty,
+    );
+    receiver.show(
+      ProjectionProtocol.androidAuto,
+      _aaAddress,
+      deviceId: 'usb-android',
+      transport: ProjectionTransport.usb,
+      standby: true,
+      keep: true,
+      state: ProjectionSessionState.connecting,
+    );
+    await _drain();
+    await fixture.hub.cycleProjectionSession();
+    expect(
+      fixture.calls.where((s) => s.startsWith('projection.activate')),
+      isEmpty,
+    );
+    receiver.clear();
+    await _drain();
+    receiver.show(ProjectionProtocol.carPlay, _cpAddress, standby: true);
+    receiver.show(
+      ProjectionProtocol.androidAuto,
+      _aaAddress,
+      deviceId: 'usb-android',
+      transport: ProjectionTransport.usb,
+      standby: true,
+      keep: true,
+    );
+    await _drain();
+    fixture.calls.clear();
+    await fixture.hub.cycleProjectionSession();
+    await fixture.hub.cycleProjectionSession();
+    expect(fixture.calls.where((s) => s.startsWith('projection.activate:')), [
+      'projection.activate:session-androidAuto',
+      'projection.activate:session-carPlay',
+    ]);
+    final deviceId = fixture.hub.devices
+        .firstWhere((d) => d.sessions.any((s) => s.id == 'session-androidAuto'))
+        .id;
+    fixture.calls.clear();
+    final stale = fixture.hub.showProjectionSession(
+      deviceId,
+      'session-androidAuto',
+    );
+    receiver.clear();
+    await stale;
+    expect(fixture.calls, isEmpty);
+  });
+
   test('startup requests only the selected Android Auto phone once', () async {
     final fixture = await _Fixture.create(selected: _aa, auto: true);
     addTearDown(fixture.close);
@@ -1178,6 +1317,9 @@ class _Projection implements ProjectionService {
     ProjectionTransport transport = ProjectionTransport.wifi,
     String? deviceId,
     String name = 'Projection fixture',
+    ProjectionSessionState state = ProjectionSessionState.streaming,
+    bool keep = false,
+    bool standby = false,
   }) {
     final device = ProjectionDevice(
       id:
@@ -1191,12 +1333,17 @@ class _Projection implements ProjectionService {
     );
     current = ProjectionSnapshot(
       backendAvailable: true,
-      devices: [device],
+      devices: [if (keep) ...current.devices, device],
+      activeSessionId: keep
+          ? current.activeSessionId
+          : 'session-${protocol.name}',
       sessions: [
+        if (keep) ...current.sessions,
         ProjectionSession(
+          standbySupported: standby,
           id: 'session-${protocol.name}',
           device: device,
-          state: ProjectionSessionState.streaming,
+          state: state,
         ),
       ],
     );
@@ -1205,6 +1352,18 @@ class _Projection implements ProjectionService {
 
   void clear() {
     current = ProjectionSnapshot(backendAvailable: true);
+    events.add(current);
+  }
+
+  @override
+  Future<void> activate(String sessionId) async {
+    calls.add('projection.activate:$sessionId');
+    current = ProjectionSnapshot(
+      backendAvailable: true,
+      devices: current.devices,
+      sessions: current.sessions,
+      activeSessionId: sessionId,
+    );
     events.add(current);
   }
 
@@ -1282,6 +1441,17 @@ class _CarPlay implements CarPlaySettingsService {
   }) async {
     calls.add('host:$adapter:$interface');
     await connectDevice(address ?? '');
+  }
+
+  @override
+  Future<void> connectLinkedPhone({
+    required String address,
+    required List<String> usbIds,
+    String adapter = '',
+    String interface = '',
+  }) async {
+    calls.add('cp.usb:$address:${usbIds.join(",")}');
+    await connectDevice(address);
   }
 
   @override

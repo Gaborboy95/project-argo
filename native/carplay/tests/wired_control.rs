@@ -119,7 +119,9 @@ async fn request_certificate(phone: &mut DuplexStream, metadata: bool) -> Vec<u8
         let ids: Vec<_> = pairs.iter().copied().map(u16::from_be_bytes).collect();
         assert_eq!(ids.contains(&first), metadata);
         assert_eq!(ids.contains(&last), metadata);
-        assert!(!ids.contains(&0x5204));
+        // LaneGuidanceInformation is sent by the phone and only consumed
+        // when the host registered a route display.
+        assert_eq!(ids.contains(&0x5204), metadata && parameter == 7);
     }
     send(phone, 0, csm::Message::empty(csm::IDENTIFICATION_ACCEPTED)).await;
     send(phone, 1, csm::Message::empty(csm::REQUEST_CERTIFICATE)).await;
@@ -193,6 +195,7 @@ async fn wired_handshake(metadata: bool) {
         let (cancel, cancel_rx) = watch::channel(false);
         let (state, mut state_rx) = watch::channel(wired::State::Synchronizing);
         let (updates, mut received_metadata) = watch::channel(now_playing::Metadata::default());
+        let (temperature, samples) = watch::channel(Some(-3i16));
         let driver = tokio::spawn(async move {
             wired::run_with_updates(
                 host,
@@ -200,7 +203,10 @@ async fn wired_handshake(metadata: bool) {
                 config(),
                 cancel_rx,
                 state,
-                metadata.then_some(updates),
+                now_playing::SessionChannels {
+                    metadata: metadata.then_some(updates),
+                    outside_temperature: metadata.then_some(samples),
+                },
             )
             .await
         });
@@ -325,6 +331,8 @@ async fn wired_handshake(metadata: bool) {
                     parameters: vec![
                         csm::Parameter::new(1, [1]),
                         csm::Parameter::string(4, "Wired destination").unwrap(),
+                        csm::Parameter::new(16, 2_u16.to_be_bytes()),
+                        csm::Parameter::new(18, [1]),
                     ],
                 },
             )
@@ -340,13 +348,54 @@ async fn wired_handshake(metadata: bool) {
                 })
                 .await
                 .unwrap();
-            next_sequence = 10;
+            send(
+                &mut phone,
+                10,
+                csm::Message {
+                    id: 0x5204,
+                    parameters: vec![
+                        csm::Parameter::new(1, 2_u16.to_be_bytes()),
+                        csm::Parameter::group(
+                            2,
+                            &[
+                                csm::Parameter::new(0, 0_u16.to_be_bytes()),
+                                csm::Parameter::new(2, 0_i16.to_be_bytes()),
+                                csm::Parameter::new(2, (-45_i16).to_be_bytes()),
+                                csm::Parameter::new(3, (-45_i16).to_be_bytes()),
+                            ],
+                        )
+                        .unwrap(),
+                    ],
+                },
+            )
+            .await;
+            received_metadata
+                .wait_for(|state| {
+                    state
+                        .route
+                        .visible
+                        .as_ref()
+                        .is_some_and(|route| route.lanes == [vec![(0, false), (-45, true)]])
+                })
+                .await
+                .unwrap();
+            next_sequence = 11;
         }
         expect_start_session(&mut phone, next_sequence).await;
         state_rx
             .wait_for(|v| *v == wired::State::StartSessionSent)
             .await
             .unwrap();
+        if metadata {
+            send(&mut phone, next_sequence + 1, csm::Message::empty(0xa100)).await;
+            let update = csm::Message::decode(&read_frame(&mut phone).await.payload).unwrap();
+            assert_eq!(update.id, 0xa101);
+            assert_eq!(update.one(4).unwrap(), (-3i16).to_be_bytes());
+            temperature.send_replace(Some(21));
+            let update = csm::Message::decode(&read_frame(&mut phone).await.payload).unwrap();
+            assert_eq!(update.one(4).unwrap(), 21i16.to_be_bytes());
+            send(&mut phone, next_sequence + 2, csm::Message::empty(0xa102)).await;
+        }
         cancel.send(true).unwrap();
         assert!(matches!(
             driver.await.unwrap(),

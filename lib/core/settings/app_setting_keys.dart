@@ -39,6 +39,16 @@ abstract final class AppSettingKeys {
     deserialize: _cameraIdentity,
   );
 
+  static final showCameraInReverse = SettingKey<bool>(
+    id: 'camera.showInReverse',
+    defaultValue: true,
+    serialize: (value) => value,
+    deserialize: (value) {
+      if (value is bool) return value;
+      throw const FormatException('Expected a boolean.');
+    },
+  );
+
   static SettingKey<String> _connectivityReference(String name) =>
       SettingKey<String>(
         id: 'connectivity.$name',
@@ -57,6 +67,15 @@ abstract final class AppSettingKeys {
   static final autoConnectPhone = SettingKey<bool>(
     id: 'connectivity.autoConnectPhone',
     defaultValue: true,
+    serialize: (v) => v,
+    deserialize: (v) {
+      if (v is bool) return v;
+      throw const FormatException('Expected boolean');
+    },
+  );
+  static final showAllBluetoothDevices = SettingKey<bool>(
+    id: 'connectivity.showAllBluetoothDevices',
+    defaultValue: false,
     serialize: (v) => v,
     deserialize: (v) {
       if (v is bool) return v;
@@ -260,6 +279,7 @@ abstract final class AppSettingKeys {
 
   static SettingsSchema createSchema() => SettingsSchema()
     ..register(cameraRear)
+    ..register(showCameraInReverse)
     ..register(setupStep)
     ..register(cameraConfiguration)
     ..register(connectivityAdapter)
@@ -268,6 +288,7 @@ abstract final class AppSettingKeys {
     ..register(selectedDevice)
     ..register(deviceInventory)
     ..register(autoConnectPhone)
+    ..register(showAllBluetoothDevices)
     ..register(microphoneInput)
     ..register(connectivityBand)
     ..register(appearanceThemeMode)

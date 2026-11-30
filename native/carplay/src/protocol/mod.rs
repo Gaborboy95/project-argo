@@ -27,6 +27,7 @@ pub mod route_guidance;
 pub mod usb_mux;
 #[cfg(all(feature = "linux-usbmuxd", target_os = "linux"))]
 pub mod usbmux;
+pub mod vehicle_status;
 pub mod wired;
 pub mod wireless;
 

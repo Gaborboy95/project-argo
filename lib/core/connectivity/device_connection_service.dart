@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../projection/carplay_settings_service.dart';
+import '../projection/projection_backend.dart';
 import '../projection/projection_models.dart';
 import '../projection/projection_service.dart';
 import '../projection/projection_types.dart';
@@ -59,6 +60,8 @@ class DeviceConnectionService {
         if (change.keyId == AppSettingKeys.autoConnectPhone.id) {
           if (!autoConnect) _cancelStartup();
           _notify();
+        } else if (change.keyId == AppSettingKeys.showAllBluetoothDevices.id) {
+          _notify();
         }
       }),
     );
@@ -85,6 +88,10 @@ class DeviceConnectionService {
   ConnectivitySnapshot get connectivity => backend.connectivity;
   String get selectedId => _selectedId;
   bool get autoConnect => settings.get(AppSettingKeys.autoConnectPhone);
+  bool get showAllBluetoothDevices =>
+      settings.get(AppSettingKeys.showAllBluetoothDevices);
+  Future<void> setShowAllBluetoothDevices(bool value) =>
+      settings.set(AppSettingKeys.showAllBluetoothDevices, value);
   bool get carPlayAvailable => carPlay?.available == true;
   String? get carPlayTransport =>
       carPlay?.current['settings']?['transport'] as String?;
@@ -93,6 +100,7 @@ class DeviceConnectionService {
   ProjectionProtocol? pairingProtocol;
   String _selectedId = '';
   String? _requestingId;
+  String? _foregroundRequestId;
   String? _pairedAndroidId;
   String? _hostCarPlayInterface;
   bool get _wirelessReady =>
@@ -306,13 +314,36 @@ class DeviceConnectionService {
     _seenSessions
       ..clear()
       ..addAll(live.map((s) => s.id));
-    if (busy || _pendingIncoming.isEmpty) return;
+    if (busy) return;
+    if (_activateRequestedPhone()) return;
+    if (_pendingIncoming.isEmpty) return;
     final session = live.lastWhere((s) => _pendingIncoming.contains(s.id));
     _pendingIncoming.clear();
     final device = _devices
         .where((d) => d.sessions.any((s) => s.id == session.id))
         .firstOrNull;
-    if (device == null || device.id == _selectedId) return;
+    if (device == null) return;
+    final peers = live.where((s) => _canShare(s, session)).toList();
+    if (peers.isNotEmpty) {
+      final pair = {session.id, ...peers.map((s) => s.id)};
+      final phones = _devices.where(
+        (d) => d.liveSessions.any((s) => pair.contains(s.id)),
+      );
+      final current = projection.current.activeSessionId;
+      final owner = phones
+          .where((d) => d.liveSessions.any((s) => s.id == current))
+          .firstOrNull;
+      final wanted =
+          phones.where((d) => d.id == _selectedId).firstOrNull ??
+          owner ??
+          device;
+      if (owner?.id != wanted.id || wanted.id != _selectedId) {
+        _foregroundRequestId = wanted.id;
+        _activateRequestedPhone();
+      }
+      return;
+    }
+    if (device.id == _selectedId) return;
     _cancelStartup();
     final intent = ++_intent;
     unawaited(
@@ -328,6 +359,136 @@ class DeviceConnectionService {
         _requestingId = device.id;
       }),
     );
+  }
+
+  bool _activateRequestedPhone() {
+    if (_foregroundRequestId case final requested?) {
+      final ready = _devices
+          .where((d) => d.id == requested)
+          .firstOrNull
+          ?.sessions
+          .where(
+            (s) => _live(s) && s.state != ProjectionSessionState.connecting,
+          )
+          .firstOrNull;
+      if (ready != null) {
+        _foregroundRequestId = null;
+        _pendingIncoming.remove(ready.id);
+        final intent = _intent;
+        unawaited(
+          _enqueue(() async {
+            _check(intent);
+            await projection.activate(ready.id);
+            _check(intent);
+            await _select(requested);
+          }),
+        );
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _independent(ProjectionTransport first, ProjectionTransport second) =>
+      first == ProjectionTransport.usb ||
+      second == ProjectionTransport.usb ||
+      carPlayTransport == 'wireless';
+
+  bool _canShare(ProjectionSession first, ProjectionSession second) =>
+      first.standbySupported &&
+      second.standbySupported &&
+      first.device.protocol != second.device.protocol &&
+      _independent(first.device.transport, second.device.transport);
+
+  static bool _readyForHandoff(ProjectionSession session) =>
+      switch (session.state) {
+        ProjectionSessionState.ready ||
+        ProjectionSessionState.streaming ||
+        ProjectionSessionState.suspended => true,
+        _ => false,
+      };
+
+  bool canSwitchProjection(ProjectionSession session) {
+    final snapshot = projection.current;
+    final owner = snapshot.activeSession;
+    if (session.id == snapshot.activeSessionId || !_readyForHandoff(session)) {
+      return false;
+    }
+    if (owner != null) {
+      return _readyForHandoff(owner) && _canShare(owner, session);
+    }
+    return snapshot.sessions.any(
+      (s) => _readyForHandoff(s) && _canShare(s, session),
+    );
+  }
+
+  /// Present only this existing session. If a phone leaves while the command
+  /// is queued, the request expires without starting any transport.
+  Future<void> showProjectionSession(String deviceId, String sessionId) async {
+    if (busy || _closed || _exiting || _unavailableSources.isNotEmpty) return;
+    final previous = projection.current.activeSessionId;
+    bool available() {
+      final session = projection.current.sessions
+          .where((s) => s.id == sessionId)
+          .firstOrNull;
+      return session != null &&
+          canSwitchProjection(session) &&
+          devices.any(
+            (d) =>
+                d.id == deviceId &&
+                d.liveSessions.any((s) => s.id == sessionId),
+          );
+    }
+
+    if (!available()) return;
+    final intent = ++_intent;
+    _foregroundRequestId = null;
+    _cancelStartup();
+    await _enqueue(() async {
+      _check(intent);
+      if (previous != projection.current.activeSessionId || !available()) {
+        return;
+      }
+      await projection.activate(sessionId);
+      _check(intent);
+      await _select(deviceId);
+    });
+  }
+
+  Future<void> cycleProjectionSession() async {
+    final snapshot = projection.current;
+    final owner = snapshot.activeSession;
+    if (owner == null) return;
+    final sessions = snapshot.sessions;
+    final currentIndex = sessions.indexWhere((s) => s.id == owner.id);
+    for (var offset = 1; offset < sessions.length; offset++) {
+      final peer = sessions[(currentIndex + offset) % sessions.length];
+      if (!canSwitchProjection(peer)) continue;
+      final row = devices
+          .where((d) => d.liveSessions.any((s) => s.id == peer.id))
+          .firstOrNull;
+      if (row != null) return showProjectionSession(row.id, peer.id);
+    }
+  }
+
+  bool _canStartAlongside(ProjectionSession existing, DeviceHubDevice target) {
+    if (!existing.standbySupported ||
+        target.protocol == null ||
+        target.protocol == existing.device.protocol) {
+      return false;
+    }
+    final usb = target.protocol == ProjectionProtocol.carPlay
+        ? carPlayTransport == 'usb'
+        : !target.paired && _usbDevice(target) != null;
+    final supported = target.protocol == ProjectionProtocol.carPlay
+        ? carPlay?.current['foreground_available'] == true
+        : backend is ProjectionForegroundControl &&
+              (backend as ProjectionForegroundControl).foregroundSupported;
+    return supported &&
+        _independent(
+          existing.device.transport,
+          usb ? ProjectionTransport.usb : ProjectionTransport.wifi,
+        );
   }
 
   void _schedulePersist() {
@@ -418,6 +579,7 @@ class DeviceConnectionService {
       } on _Superseded {
         // New device/disconnect intent owns the queued replacement.
       } on Object catch (cause) {
+        _foregroundRequestId = null;
         if (!_closed) error = '$cause'.replaceFirst('Bad state: ', '');
       } finally {
         busy = _exiting;
@@ -508,12 +670,30 @@ class DeviceConnectionService {
   }) async {
     final interface = connectivity.interface;
     final handoff = interface.isNotEmpty && _wirelessReady;
-    await cp.connectHost(
-      address: address,
-      adapter: connectivity.adapter,
-      interface: interface,
-    );
+    final linked = _linkedUsb(cp, address);
+    if (address != null && linked.isNotEmpty) {
+      await cp.connectLinkedPhone(
+        address: address,
+        usbIds: linked,
+        adapter: connectivity.adapter,
+        interface: interface,
+      );
+    } else {
+      await cp.connectHost(
+        address: address,
+        adapter: connectivity.adapter,
+        interface: interface,
+      );
+    }
     _hostCarPlayInterface = handoff && cp.failure == null ? interface : null;
+  }
+
+  List<String> _linkedUsb(CarPlaySettingsService cp, String? address) {
+    final saved = _remembered['bluetooth:$address'];
+    if (saved == null || cp.current['linked_usb_handoff'] != true) {
+      return const [];
+    }
+    return linkedCarPlayUsbIds(saved, _remembered.values);
   }
 
   Future<void> _stopCarPlay() async {
@@ -580,6 +760,7 @@ class DeviceConnectionService {
   }
 
   Future<void> connect(String id) {
+    _foregroundRequestId = null;
     _cancelStartup();
     final intent = ++_intent;
     _notify();
@@ -614,17 +795,31 @@ class DeviceConnectionService {
         connectivity.wirelessAvailable == false;
     if (!liveSession && device.protocol == ProjectionProtocol.androidAuto) {
       if (device.paired && !_wirelessReady && !handOffWifi) {
-        throw StateError('Enable wireless Android Auto in its settings first.');
+        throw StateError(
+          connectivity.wirelessRequested
+              ? 'Wireless Android Auto needs a free projection Wi-Fi interface.'
+              : 'Enable wireless Android Auto in its settings first.',
+        );
       }
       if (!device.paired && _usbDevice(device) == null) {
         throw StateError('The phone’s Bluetooth pairing is unavailable.');
       }
     }
+    final ready = device.liveSessions
+        .where((s) => s.state != ProjectionSessionState.connecting)
+        .firstOrNull;
+    if (ready != null &&
+        projection.current.sessions.any(
+          (s) => _live(s) && _canShare(s, ready),
+        )) {
+      await projection.activate(ready.id);
+      _check(intent);
+      await _select(id);
+      return;
+    }
     await _select(id);
     _check(intent);
-    if (device.sessions.any(
-      (s) => _live(s) && s.state != ProjectionSessionState.connecting,
-    )) {
+    if (ready != null) {
       if (device.protocol == ProjectionProtocol.carPlay) {
         await _stopAndroidAuto();
       } else {
@@ -634,8 +829,16 @@ class DeviceConnectionService {
     }
     _requestingId = id;
     pairingProtocol = null;
-    await _stopCarPlay();
-    await _stopAndroidAuto();
+    final keep = projection.current.sessions
+        .where((s) => _live(s) && _canStartAlongside(s, device))
+        .toList();
+    if (keep.isNotEmpty) _foregroundRequestId = id;
+    if (!keep.any((s) => s.device.protocol == ProjectionProtocol.carPlay)) {
+      await _stopCarPlay();
+    }
+    if (!keep.any((s) => s.device.protocol == ProjectionProtocol.androidAuto)) {
+      await _stopAndroidAuto();
+    }
     await _stopDiscovery();
     _check(intent);
     for (final other
@@ -643,6 +846,9 @@ class DeviceConnectionService {
             .where(
               (d) =>
                   d.id != id &&
+                  !d.liveSessions.any(
+                    (s) => keep.any((kept) => kept.id == s.id),
+                  ) &&
                   (d.protocol != null || d.bluetoothOnly && d.audioSource) &&
                   d.connected,
             )
@@ -682,7 +888,12 @@ class DeviceConnectionService {
             ? () => _connectHost(cp, address: address)
             : address == null
             ? cp.connect
-            : () => cp.connectDevice(address),
+            : () {
+                final linked = _linkedUsb(cp, address);
+                return linked.isEmpty
+                    ? cp.connectDevice(address)
+                    : cp.connectLinkedPhone(address: address, usbIds: linked);
+              },
       );
       await _wait(
         'CarPlay to accept this phone',
@@ -722,7 +933,11 @@ class DeviceConnectionService {
         }, intent: intent);
       }
       if (!_wirelessReady) {
-        throw StateError('Enable wireless Android Auto in its settings first.');
+        throw StateError(
+          connectivity.wirelessRequested
+              ? 'Wireless Android Auto needs a free projection Wi-Fi interface.'
+              : 'Enable wireless Android Auto in its settings first.',
+        );
       }
       if (endpoint.adapterId != connectivity.adapter) {
         await backend.connectivityCommand(
@@ -819,6 +1034,7 @@ class DeviceConnectionService {
   }
 
   Future<void> disconnect(String id) {
+    _foregroundRequestId = null;
     _cancelStartup();
     ++_intent;
     _notify();

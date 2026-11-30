@@ -676,7 +676,8 @@ impl Music {
                 self.snapshot.detail = "Music stopped; Connect starts a new attempt".into();
             }
             "musicSelect" => {
-                if r.target == "projection" && self.snapshot.selected == "projection" {
+                let external = matches!(r.target.as_str(), "projection" | "airplay");
+                if external && self.snapshot.selected == r.target {
                     return Ok(());
                 }
                 if self.snapshot.selected == "bluetooth"
@@ -688,7 +689,7 @@ impl Music {
                 {
                     return Ok(());
                 }
-                if r.target != "projection"
+                if !external
                     && !self
                         .snapshot
                         .source
@@ -703,9 +704,9 @@ impl Music {
                     let _ = self.player_command(&source.id, "pause").await;
                 }
                 self.silence().await?;
-                if r.target == "projection" {
-                    self.gate_projection(true).await?;
-                    self.snapshot.selected = "projection".into();
+                if external {
+                    self.gate_projection(r.target == "projection").await?;
+                    self.snapshot.selected = r.target.clone();
                 } else {
                     self.gate_projection(false).await?;
                     self.gain = 0.0;

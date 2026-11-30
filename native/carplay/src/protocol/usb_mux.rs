@@ -94,20 +94,28 @@ pub struct UsbMux {
     task: JoinHandle<Result<()>>,
     pub udid: String,
 }
+pub(crate) fn phone_udid(serial: &str) -> Result<String> {
+    if !(8..=128).contains(&serial.len())
+        || !serial.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+    {
+        return Err(Error::Malformed);
+    }
+    Ok(if serial.len() == 24 {
+        format!("{}-{}", &serial[..8], &serial[8..])
+    } else {
+        serial.to_owned()
+    })
+}
+
 impl UsbMux {
     pub async fn start() -> Result<Self> {
-        let phone = ncm::one_phone().await?;
+        Self::start_for(None).await
+    }
+
+    pub(crate) async fn start_for(serial: Option<&str>) -> Result<Self> {
+        let phone = ncm::matching_phone(serial).await?;
         let serial = phone.serial_number().ok_or(Error::Malformed)?;
-        if !(8..=128).contains(&serial.len())
-            || !serial.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-        {
-            return Err(Error::Malformed);
-        }
-        let udid = if serial.len() == 24 {
-            format!("{}-{}", &serial[..8], &serial[8..])
-        } else {
-            serial.to_owned()
-        };
+        let udid = phone_udid(serial)?;
         let device = phone.open().await.map_err(failure)?;
         let config = device.active_configuration().map_err(failure)?;
         if config.configuration_value() != 6 {

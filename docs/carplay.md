@@ -1,14 +1,8 @@
 # Native CarPlay development
 
-**Wired CarPlay is under physical acceptance testing; it is not complete.**
-A real iPhone has completed iAP2/MFi and AirPlay authentication using the prepared
-LIVI Link. The shared wired receiver decrypts H.264 and the native renderer decodes 1280×720
-frames through IHS. On 2026-09-20 the user confirmed that the CarPlay picture is
-visible inside Argo, app-icon/app-grid touch works, and returning from an Argo
-page through Home restores picture and touch. Automatic physical replug has also been confirmed. With a selected Corsair
-microphone, the phone now sends a 44.1 kHz stereo music stream to the native
-receiver. The user confirmed Spotify through Dzsibilee and pause/resume after
-the native playback pacing fix. This is not full CarPlay completion.
+Connect an iPhone from **Settings → Devices** after configuring CarPlay. The receiver
+supports USB, wireless with the computer's adapters, and wireless through LIVI Link.
+Set up authentication and the transport before the first connection. [File-backed authentication](#file-backed-carplay-authentication) · [Host wireless setup](#wireless-carplay-with-the-computers-adapters) · [LIVI Link setup](#wireless-carplay-with-current-livi-link)
 
 ## Implemented scope
 
@@ -28,9 +22,7 @@ the native playback pacing fix. This is not full CarPlay completion.
 The managed application, AA daemon and CarPlay daemon have explicit startup,
 readiness and owned-cleanup contracts. CarPlay settings and shared microphone
 selection are implemented.
-Fresh USB authorization, wireless sessions, metadata, cluster and long-running
-physical coexistence acceptance remain separate limitations. Unsupported features
-must not be described as usable based on the reference implementation.
+Hardware coverage by transport is recorded in [Physical validation](#physical-validation).
 
 ### Shared audio selection and wireless codecs
 
@@ -249,6 +241,25 @@ A USB identity can be linked to its saved Bluetooth phone through explicit user
 confirmation in Devices. CarPlay settings configure the receiver without separate
 Connect, Reconnect or Disconnect buttons.
 
+### Moving a connected iPhone to USB
+
+1. Save the iPhone in **Settings → Devices**. On its first wired connection, choose **Link device** to associate its USB identity with that phone.
+2. Select wireless CarPlay and connect the saved iPhone. Once the projection is visible, plug the iPhone into USB. The picture returns after the receiver authenticates the cable session.
+
+Handover requires one connected USB iPhone with a known identity. Managed USB also needs
+the [USB configuration helper](#automatic-usb-configuration-lease) and initial authorization.
+If cable setup fails before video starts, the receiver retries wireless. With automatic
+reconnection enabled, unplugging the cable also resumes wireless.
+
+### Switching between connected phones
+
+To keep an Android Auto phone and a CarPlay phone connected, use USB for either phone,
+or use LIVI Link wireless CarPlay alongside host wireless Android Auto. In
+**Settings → Devices**, choose **Show on dashboard** on the standby phone. This
+switches control, the microphone and navigation audio to that phone. Music follows
+the source selected in Media. Two phones using the same host wireless radio connect
+one at a time.
+
 ## Managed release integration
 
 Build a **new** bundle using the [matched SDK/IHS recipes](../tool/projection/README.md).
@@ -462,13 +473,15 @@ view margins, and touch adds the view origin back to the full-display HID axes.
 Resizing an active connection aspect-fits its frozen content; reconnect applies
 new geometry without an automatic phone disconnect.
 
-### Navigation on the Media page
+### Navigation on the dashboard and Media page
 
-While a wired or wireless CarPlay session is connected, an iPhone running a
-compatible navigation app can send directions to the Media page. The receiver
-subscribes to iAP2 route and maneuver updates after accessory authentication.
-It requests only text guidance for its main display. The active maneuver is
-selected by the phone's index, even when descriptions arrive out of order.
+During a wired or wireless CarPlay session, compatible iPhone navigation apps
+can supply directions to the compact Home card, split view and Media page.
+After accessory authentication the receiver subscribes to iAP2 routes,
+maneuvers and lane guidance for the main display. The phone selects the
+current maneuver and lane group by index. Descriptions and groups can arrive
+before the route selects them. The card shows lanes when the phone marks the
+group visible, preserving their left-to-right order and highlighted directions.
 The panel can show the instruction, road after the turn (or the current road),
 distance to the next maneuver in metres, destination, and estimated arrival time.
 The destination's time zone is used when supplied, otherwise the host's local time.
@@ -520,9 +533,11 @@ projection identities. Forget removes the phone's catalog entry and available
 Bluetooth bonds; a missing controller must return before its bonds can be removed.
 Phone HEVC negotiation and physical 60 fps acceptance remain unfinished. Synthetic H.265 decoder tests do not establish phone HEVC support.
 
-CarPlay metadata/artwork/navigation and forwarding of typed fresh vehicle/GPS
-signals remain unimplemented. No data is fabricated. Cluster is a separate reserved
-plane, rejected by the main-view factory rather than composited into its frame.
+The live session reports Now Playing, artwork and route guidance through its control
+socket. CarPlay can also send fresh outside temperature to a subscribed iPhone.
+See the [vehicle sensor contract](vehicle-integrations.md#vehicle-sensors-in-phone-projection).
+Instrument-cluster map video is disabled by default.
+
 Physical reverse-camera coverage/restoration, automatic replug, long-running
 resource/performance checks and Android Auto coexistence acceptance remain pending.
 

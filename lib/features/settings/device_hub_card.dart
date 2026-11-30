@@ -24,6 +24,15 @@ class DeviceHubCard extends StatefulWidget {
 class _DeviceHubCardState extends State<DeviceHubCard> {
   bool _pending = false;
   String? _error;
+  // Updating an existing entry preserves its position in this insertion-ordered map.
+  final _rows = <String, ({DeviceHubDevice device, String label})>{};
+  String? _adapter;
+
+  @override
+  void didUpdateWidget(DeviceHubCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.service != widget.service) _rows.clear();
+  }
 
   Future<void> _run(Future<void> Function() action) async {
     if (_pending || widget.service.busy) return;
@@ -51,6 +60,31 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
           ? 'Device status is temporarily unavailable.'
           : _error ?? service.error;
       final pairing = service.pairingProtocol;
+      final radio = service.connectivity;
+      if (_adapter != radio.adapter) {
+        _rows.clear();
+        _adapter = radio.adapter;
+      }
+      final current = {for (final device in service.devices) device.id: device};
+      final scanning = pairing != null || radio.discovering;
+      final showAll = service.showAllBluetoothDevices;
+      // During pairing, keep a missing result in place with its actions disabled.
+      // This keeps the next phone under the user's finger across scan updates.
+      _rows.removeWhere(
+        (id, row) =>
+            (!scanning && !current.containsKey(id)) ||
+            (!showAll && row.label.isEmpty),
+      );
+      for (final device in current.values) {
+        final bluetooth =
+            device.bluetoothAddress != null || device.endpoints.isNotEmpty;
+        final label = !bluetooth || device.hasDisplayName
+            ? device.name
+            : _rows[device.id]?.label ?? '';
+        if (label.isNotEmpty || showAll) {
+          _rows[device.id] = (device: device, label: label);
+        }
+      }
       return Card(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -139,14 +173,34 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
                 ),
               ],
               const SizedBox(height: 16),
-              if (service.devices.isEmpty)
+              SwitchListTile(
+                key: const ValueKey('show-all-bluetooth-devices'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Show all Bluetooth devices'),
+                subtitle: const Text('Include devices without a name.'),
+                value: showAll,
+                onChanged: (value) async {
+                  try {
+                    await service.setShowAllBluetoothDevices(value);
+                  } on Object catch (error) {
+                    if (mounted) setState(() => _error = '$error');
+                  }
+                },
+              ),
+              if (_rows.isEmpty)
                 Text(
                   pairing == null
                       ? 'No remembered devices. Add a phone to get started.'
                       : 'Waiting for a phone…',
                 ),
-              for (final device in service.devices)
-                _phone(device, ready: ready, pairing: pairing != null),
+              for (final row in _rows.values)
+                _phone(
+                  row.device,
+                  label: row.label.isEmpty ? row.device.identifier : row.label,
+                  present: current.containsKey(row.device.id),
+                  ready: ready && current.containsKey(row.device.id),
+                  pairing: pairing != null,
+                ),
               const Divider(height: 32),
               Wrap(
                 spacing: 8,
@@ -196,11 +250,16 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
 
   Widget _phone(
     DeviceHubDevice device, {
+    required String label,
+    required bool present,
     required bool ready,
     required bool pairing,
   }) {
     final service = widget.service;
     final active = device.connected || device.connecting;
+    final standby = device.liveSessions
+        .where((s) => s.standbySupported && service.canSwitchProjection(s))
+        .firstOrNull;
     final projectionActive =
         device.connecting || device.liveSessions.isNotEmpty;
     final partialProjection =
@@ -242,7 +301,18 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
               ? 'Bluetooth'
               : 'Choose connection type'
         : deviceProtocolLabel(device.protocol!);
-    final status = device.connecting
+    final radio = service.connectivity;
+    final wirelessFailure =
+        present &&
+        device.protocol == ProjectionProtocol.androidAuto &&
+        !projectionActive &&
+        radio.phase == 'failed' &&
+        device.endpoints.any((endpoint) => endpoint.id == radio.selected);
+    final status = wirelessFailure
+        ? 'Connection failed'
+        : standby != null
+        ? 'Connected · Standby'
+        : device.connecting
         ? 'Connecting…'
         : device.connected
         ? partialMedia
@@ -257,15 +327,23 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
         : 'Nearby';
     return ArgoDeviceChoice(
       key: ValueKey(device.id),
-      name: device.name,
+      name: label,
       identifier: device.identifier,
       selected: device.selected,
-      status: '$type · $status',
+      status: present ? '$type · $status' : 'No longer nearby',
       actions: Padding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (wirelessFailure && radio.detail.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  radio.detail,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
             if (chooseProtocol) ...[
               DropdownButtonFormField<String>(
                 key: ValueKey(
@@ -318,6 +396,20 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
                         : null,
                     icon: const Icon(Icons.link),
                     label: const Text('Connect device'),
+                  ),
+                if (standby != null)
+                  FilledButton.icon(
+                    key: ValueKey('device-show:${device.id}'),
+                    onPressed: ready
+                        ? () => _run(
+                            () => service.showProjectionSession(
+                              device.id,
+                              standby.id,
+                            ),
+                          )
+                        : null,
+                    icon: const Icon(Icons.screen_share),
+                    label: const Text('Show on dashboard'),
                   ),
                 if (active)
                   OutlinedButton.icon(

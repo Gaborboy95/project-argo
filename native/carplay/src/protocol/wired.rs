@@ -109,7 +109,17 @@ struct Control<S> {
 impl<S: AsyncRead + AsyncWrite + Unpin> Control<S> {
     async fn frame(&mut self) -> Result<iap2::Frame, Error> {
         let mut header = [0; 9];
-        self.stream.read_exact(&mut header[..2]).await?;
+        // Only race a single-byte read. Once a frame has started, consume its
+        // entire body before another outgoing update can interrupt it.
+        loop {
+            tokio::select! {
+                result = self.stream.read_exact(&mut header[..1]) => { result?; break; }
+                next = self.updates.vehicle.changed() => {
+                    if let Some(message) = next { self.send(message).await?; }
+                }
+            }
+        }
+        self.stream.read_exact(&mut header[1..2]).await?;
         if header[..2] == iap2::DETECT[..2] {
             let mut rest = [0; 4];
             self.stream.read_exact(&mut rest).await?;
@@ -308,7 +318,7 @@ pub async fn run_with_updates<S: AsyncRead + AsyncWrite + Unpin>(
     configuration: Configuration,
     mut cancelled: watch::Receiver<bool>,
     state: watch::Sender<State>,
-    updates: Option<watch::Sender<now_playing::Metadata>>,
+    updates: impl Into<now_playing::SessionChannels>,
 ) -> Result<(), Error> {
     let mut control = Control {
         stream,
@@ -400,7 +410,7 @@ async fn bring_up<S: AsyncRead + AsyncWrite + Unpin>(
 async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
     control: &mut Control<S>,
     link: &LinkClient,
-    identity: csm::Message,
+    mut identity: csm::Message,
     state: &watch::Sender<State>,
 ) -> Result<(), Error> {
     state.send_replace(State::Synchronizing);
@@ -409,8 +419,21 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
     if control.message().await? != csm::Message::empty(csm::START_IDENTIFICATION) {
         return Err(ProtocolError::State.into());
     }
-    control.send(identity).await?;
-    csm::identification_accepted(&control.message().await?)?;
+    loop {
+        control.send(identity.clone()).await?;
+        let response = control.message().await?;
+        if !control
+            .updates
+            .vehicle
+            .withdraw_if_rejected(&response, &mut identity)
+        {
+            csm::identification_accepted(&response)?;
+            break;
+        }
+        if control.message().await? != csm::Message::empty(csm::START_IDENTIFICATION) {
+            return Err(ProtocolError::State.into());
+        }
+    }
     state.send_replace(State::Authenticating);
     let started = Instant::now();
     let mut auth = csm::Authentication::new(Duration::ZERO);

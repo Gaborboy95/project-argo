@@ -1,3 +1,4 @@
+import '../core/audio/audio_service.dart';
 import 'camera_integration.dart';
 import '../core/camera/camera_provider.dart';
 import '../core/camera/unavailable_camera_service.dart';
@@ -43,6 +44,7 @@ import '../integrations/simulation/simulation_scenario.dart';
 import '../integrations/simulation/simulation_service.dart';
 import '../integrations/veloce/veloce_can_provider_selection.dart';
 import '../integrations/veloce/veloce_runtime.dart';
+import '../integrations/veloce/vehicle_input_bridge.dart';
 import '../integrations/veloce/veloce_vehicle_data_service.dart';
 import 'app.dart';
 import 'assistant_composition.dart';
@@ -250,6 +252,7 @@ Future<Widget> bootstrapArgoApplication({
     if (provider != CameraProvider.disabled) {
       final automatic = CameraPresentationService(
         vehicleData,
+        settings: settings,
         policy: CameraPresentationPolicy(
           enabled: processEnvironment['ARGO_CAMERA_AUTOMATIC'] != '0',
           sideViews: processEnvironment['ARGO_CAMERA_INDICATOR_VIEWS'] == '1',
@@ -290,7 +293,7 @@ Future<Widget> bootstrapArgoApplication({
       activeVehicleIntegration: activeIntegration,
       transportLifecycle: canSelection.transportLifecycle,
     );
-    await registerAudioServices(
+    final vehicleAudio = await registerAudioServices(
       services: services,
       lifecycle: lifecycle,
       diagnostics: diagnostics,
@@ -309,14 +312,30 @@ Future<Widget> bootstrapArgoApplication({
       diagnostics: diagnostics,
       environment: processEnvironment,
     );
+    final connectivity = services.contains<ConnectivityService>()
+        ? services.get<ConnectivityService>()
+        : null;
     veloceRuntime.hostState.attach(
       services.get<ProjectionService>(),
       services.get<MediaSessionService>(),
+      audio: services.get<AudioService>(),
+      connectivity: connectivity,
     );
     lifecycle.registerShutdown(
       name: 'veloce.hostState',
       phase: AppShutdownPhase.stopActivity,
       shutdown: veloceRuntime.hostState.close,
+    );
+    final vehicleInput = VehicleInputBridge(
+      eventBus: veloceRuntime.pluginManager.eventBus,
+      authorizer: vehicleAudio.authorizer,
+      diagnostics: diagnostics,
+    );
+    services.register(vehicleInput);
+    lifecycle.registerShutdown(
+      name: 'veloce.vehicleInput',
+      phase: AppShutdownPhase.stopActivity,
+      shutdown: vehicleInput.close,
     );
     final simulationProvider = canSelection.simulationProvider;
     if (simulationProvider != null) {
@@ -342,9 +361,6 @@ Future<Widget> bootstrapArgoApplication({
         await simulation.startScenario(configuredScenario);
       }
     }
-    final connectivity = services.contains<ConnectivityService>()
-        ? services.get<ConnectivityService>()
-        : null;
     final managed = ManagedApplication(processEnvironment, connectivity);
     final exitService = ApplicationExitService(
       beforeQuit: services.contains<DeviceConnectionService>()

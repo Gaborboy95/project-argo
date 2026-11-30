@@ -35,7 +35,14 @@ fn ap_settings(ap: &AccessPoint) -> Settings {
             ("ssid", value(ap.ssid.as_bytes().to_vec())),
             ("mode", value("ap")),
             // D-Bus differs from nmcli/libnm: the legacy cloned field is ay.
-            ("assigned-mac-address", value("permanent")),
+            (
+                "assigned-mac-address",
+                value(if ap.shared_radio {
+                    "preserve"
+                } else {
+                    "permanent"
+                }),
+            ),
             ("band", value(ap.band.nm_band())),
             ("channel", value(u32::from(ap.channel))),
         ]),
@@ -119,6 +126,7 @@ pub struct AccessPoint {
     pub address: Ipv4Addr,
     pub channel: u16,
     pub band: ApBand,
+    shared_radio: bool,
     pub ssid: String,
     pub password: String,
     pub bssid: String,
@@ -168,6 +176,79 @@ impl Network {
             }
         }
         Ok(result)
+    }
+    async fn permitted_channel(
+        &self,
+        interface: &str,
+        band: ApBand,
+    ) -> Result<(u16, bool), String> {
+        let phy = std::fs::read_link(format!("/sys/class/net/{interface}/phy80211"))
+            .map_err(|e| e.to_string())?;
+        // A second interface on the same radio may be the desktop's Internet link.
+        // Keep it on its current channel, including when preparing a saved AP profile.
+        let mut station_frequency = None;
+        let mut shared_radio = false;
+        for peer in self.interfaces().await? {
+            if peer.id == interface {
+                continue;
+            }
+            let peer_phy = std::fs::read_link(format!("/sys/class/net/{}/phy80211", peer.id))
+                .map_err(|e| e.to_string())?;
+            if peer_phy != phy {
+                continue;
+            }
+            shared_radio = true;
+            let path = self.device_path(&peer.id).await?;
+            let wifi = self
+                .proxy(
+                    path.as_str(),
+                    "org.freedesktop.NetworkManager.Device.Wireless",
+                )
+                .await?;
+            let ap: OwnedObjectPath = wifi
+                .get_property("ActiveAccessPoint")
+                .await
+                .map_err(|e| e.to_string())?;
+            if ap.as_str() == "/" {
+                continue;
+            }
+            let point = self
+                .proxy(ap.as_str(), "org.freedesktop.NetworkManager.AccessPoint")
+                .await?;
+            let frequency: u32 = point
+                .get_property("Frequency")
+                .await
+                .map_err(|e| e.to_string())?;
+            if station_frequency.is_some_and(|current| current != frequency) {
+                return Err(
+                    "Other active Wi-Fi interfaces use different channels on this radio".into(),
+                );
+            }
+            station_frequency = Some(frequency);
+        }
+        let phy = phy
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("No Wi-Fi phy")?;
+        let output = tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::process::Command::new("/usr/sbin/iw")
+                .args(["phy", phy, "info"])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| "Regulatory inspection timed out")?
+        .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err("Cannot inspect regulatory channel permissions".into());
+        }
+        choose_channel(
+            &String::from_utf8_lossy(&output.stdout),
+            band,
+            station_frequency,
+        )
+        .map(|channel| (channel, shared_radio))
     }
     async fn device_path(&self, interface: &str) -> Result<OwnedObjectPath, String> {
         self.proxy(ROOT, NM)
@@ -230,7 +311,7 @@ impl Network {
         if caps & required != required {
             return Err(format!("No AP / {} capability", band.label()));
         }
-        permitted_channel(interface, band).await?;
+        self.permitted_channel(interface, band).await?;
         Ok(())
     }
     async fn profiles(&self) -> Result<Vec<(OwnedObjectPath, Settings)>, String> {
@@ -410,7 +491,7 @@ impl Network {
                 band.label()
             ));
         }
-        let channel = permitted_channel(interface, band).await?;
+        let (channel, shared_radio) = self.permitted_channel(interface, band).await?;
         let mut random = [0; 24];
         std::fs::File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(&mut random))
@@ -441,6 +522,7 @@ impl Network {
             }
         }
         Ok(AccessPoint {
+            shared_radio,
             interface: interface.into(),
             address,
             channel,
@@ -686,29 +768,7 @@ fn dhcp_for_address(address: Ipv4Addr) -> bool {
 
 /// Read-only regulatory inspection. Control always uses NM D-Bus. Fail closed
 /// if iw output or sysfs cannot prove a non-DFS channel without NO-IR.
-async fn permitted_channel(interface: &str, band: ApBand) -> Result<u16, String> {
-    let phy = std::fs::read_link(format!("/sys/class/net/{interface}/phy80211"))
-        .map_err(|e| e.to_string())?;
-    let phy = phy
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or("No Wi-Fi phy")?;
-    let output = tokio::time::timeout(
-        Duration::from_secs(3),
-        tokio::process::Command::new("/usr/sbin/iw")
-            .args(["phy", phy, "info"])
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .map_err(|_| "Regulatory inspection timed out")?
-    .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err("Cannot inspect regulatory channel permissions".into());
-    }
-    choose_channel(&String::from_utf8_lossy(&output.stdout), band)
-}
-fn choose_channel(info: &str, band: ApBand) -> Result<u16, String> {
+fn choose_channel(info: &str, band: ApBand, station_frequency: Option<u32>) -> Result<u16, String> {
     // No automatic cross-band fallback. Exclude DFS and indoor-only channels
     // because this deployment does not establish indoor operation or perform CAC.
     let candidates: &[u16] = match band {
@@ -716,6 +776,9 @@ fn choose_channel(info: &str, band: ApBand) -> Result<u16, String> {
         ApBand::Ghz5 => &[149, 153, 157, 161, 165],
     };
     for &channel in candidates {
+        if station_frequency.is_some_and(|freq| freq != band.frequency(channel)) {
+            continue;
+        }
         if info.lines().any(|line| {
             let fields: Vec<_> = line.split_whitespace().collect();
             // Match frequency too: 6 GHz reuses 2.4/5 GHz channel numbers.
@@ -731,6 +794,11 @@ fn choose_channel(info: &str, band: ApBand) -> Result<u16, String> {
         }) {
             return Ok(channel);
         }
+    }
+    if let Some(frequency) = station_frequency {
+        return Err(format!(
+            "The shared Wi-Fi radio uses {frequency} MHz. Select the same band and an upstream channel permitted for a projection hotspot."
+        ));
     }
     Err(format!(
         "No proven permitted non-DFS {} AP channel. Regulatory settings were not changed; select another AP band if permitted.",
@@ -895,6 +963,13 @@ pub(crate) mod tests {
             "permanent"
         );
         assert!(!wifi.contains_key("cloned-mac-address"));
+        let mut shared = ap();
+        shared.shared_radio = true;
+        let settings = ap_settings(&shared);
+        assert_eq!(
+            <&str>::try_from(&settings["802-11-wireless"]["assigned-mac-address"]).unwrap(),
+            "preserve"
+        );
         let err = zbus::Error::MethodError(
             zbus::names::OwnedErrorName::try_from(
                 "org.freedesktop.NetworkManager.Settings.InvalidConnection",
@@ -946,8 +1021,15 @@ pub(crate) mod tests {
     #[test]
     fn channels_respect_selected_band_and_regulatory_restrictions() {
         let info = "* 2412 MHz [1] (20.0 dBm) (no IR)\n* 2437.0 MHz [6] (20.0 dBm)\n* 2462 MHz [11] (disabled)\n* 5745.0 MHz [149] (13.0 dBm)\n* 5955 MHz [1] (23.0 dBm)";
-        assert_eq!(choose_channel(info, ApBand::Ghz2).unwrap(), 6);
-        assert_eq!(choose_channel(info, ApBand::Ghz5).unwrap(), 149);
+        assert_eq!(choose_channel(info, ApBand::Ghz2, None).unwrap(), 6);
+        assert_eq!(choose_channel(info, ApBand::Ghz5, None).unwrap(), 149);
+        let shared = "* 2412 MHz [1] (20.0 dBm)\n* 2462 MHz [11] (22.0 dBm)";
+        assert_eq!(
+            choose_channel(shared, ApBand::Ghz2, Some(2462)).unwrap(),
+            11
+        );
+        assert!(choose_channel(info, ApBand::Ghz2, Some(2462)).is_err());
+        assert!(choose_channel(info, ApBand::Ghz5, Some(2462)).is_err());
         for restriction in [
             "no IR",
             "disabled",
@@ -958,9 +1040,9 @@ pub(crate) mod tests {
             let blocked = format!(
                 "* 2412 MHz [1] (20.0 dBm) ({restriction})\n* 5955 MHz [1] (23.0 dBm)\n* 5745.0 MHz [149] (13.0 dBm)"
             );
-            assert!(choose_channel(&blocked, ApBand::Ghz2).is_err());
+            assert!(choose_channel(&blocked, ApBand::Ghz2, None).is_err());
         }
-        assert!(choose_channel("* 2412 MHz [1] (20.0 dBm)", ApBand::Ghz5).is_err());
+        assert!(choose_channel("* 2412 MHz [1] (20.0 dBm)", ApBand::Ghz5, None).is_err());
         assert!(ApBand::parse("auto").is_err());
         assert_eq!(ApBand::Ghz2.nm_band(), "bg");
         assert_eq!(ApBand::Ghz5.nm_band(), "a");
@@ -989,6 +1071,7 @@ pub(crate) mod tests {
     }
     pub(crate) fn ap() -> AccessPoint {
         AccessPoint {
+            shared_radio: false,
             interface: "testwifi".into(),
             address: Ipv4Addr::new(10, 77, 1, 1),
             channel: 149,

@@ -10,6 +10,7 @@ pub const START: u16 = 0x5200;
 pub const UPDATE: u16 = 0x5201;
 pub const MANEUVER: u16 = 0x5202;
 pub const STOP: u16 = 0x5203;
+pub const LANES: u16 = 0x5204;
 
 const DISPLAY_ID: u16 = 0;
 const TEXT_LIMIT: u16 = 128;
@@ -24,18 +25,20 @@ pub fn display_component() -> Result<Parameter, Error> {
         fields.push(Parameter::new(id, TEXT_LIMIT.to_be_bytes()));
     }
     fields.push(Parameter::new(6, TURN_LIMIT.to_be_bytes()));
+    fields.push(Parameter::new(7, TEXT_LIMIT.to_be_bytes()));
+    fields.push(Parameter::new(8, TURN_LIMIT.to_be_bytes()));
     Parameter::group(30, &fields)
 }
 
 pub fn advertise(identity: &mut Message) -> Result<(), Error> {
-    for (id, messages) in [(6, [START, STOP]), (7, [UPDATE, MANEUVER])] {
+    for (id, messages) in [(6, &[START, STOP][..]), (7, &[UPDATE, MANEUVER, LANES][..])] {
         let list = identity
             .parameters
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or(Error::Malformed)?;
         list.value
-            .extend(messages.into_iter().flat_map(u16::to_be_bytes));
+            .extend(messages.iter().copied().flat_map(u16::to_be_bytes));
     }
     identity.parameters.push(display_component()?);
     Ok(())
@@ -58,9 +61,13 @@ pub fn stop() -> Message {
     }
 }
 
+/// Angles in degrees from straight ahead, each with the phone's highlight flag.
+pub type Lane = Vec<(i16, bool)>;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Guidance {
     pub rerouting: bool,
+    pub lanes: Vec<Lane>,
     pub instruction: Option<String>,
     pub road: Option<String>,
     pub destination: Option<String>,
@@ -74,6 +81,9 @@ pub struct Route {
     pub visible: Option<Guidance>,
     current: Option<u16>,
     current_road: Option<String>,
+    lane_index: Option<u16>,
+    lanes_shown: bool,
+    lane_groups: VecDeque<(u16, Vec<Lane>)>,
     // The phone can send turn descriptions before selecting the current index.
     turns: VecDeque<(u16, Maneuver)>,
 }
@@ -124,9 +134,19 @@ impl Route {
         match message.id {
             UPDATE => self.summary(message)?,
             MANEUVER => self.maneuver(message)?,
+            LANES => self.lanes(message)?,
             _ => return Err(Error::Unsupported),
         }
         if let Some(view) = &mut self.visible {
+            view.lanes = if self.lanes_shown && !view.rerouting {
+                self.lane_groups
+                    .iter()
+                    .find(|(i, _)| Some(*i) == self.lane_index)
+                    .map(|(_, group)| group.clone())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let turn = self
                 .current
                 .and_then(|id| self.turns.iter().find(|(i, _)| *i == id))
@@ -170,6 +190,13 @@ impl Route {
         }
         let distance = field(m, 10, bytes)?.map(u32::from_be_bytes);
         let count = field(m, 14, bytes)?.map(u16::from_be_bytes);
+        let lane_index = field(m, 16, bytes)?.map(u16::from_be_bytes);
+        let lane_count = field(m, 17, bytes)?.map(u16::from_be_bytes);
+        let lanes_shown = field(m, 18, |v| match v {
+            [0] => Ok(false),
+            [1] => Ok(true),
+            _ => Err(Error::Malformed),
+        })?;
         let current = field(m, 13, |list| {
             let (indices, remainder) = list.as_chunks::<2>();
             if !remainder.is_empty() {
@@ -190,6 +217,15 @@ impl Route {
         {
             // Some apps replace the route without first publishing an idle state.
             *self = Self::default();
+        }
+        if let Some(count) = lane_count {
+            self.lane_groups.retain(|(index, _)| *index < count);
+        }
+        self.lane_index = lane_index
+            .or(self.lane_index)
+            .filter(|index| lane_count.is_none_or(|count| *index < count));
+        if let Some(shown) = lanes_shown {
+            self.lanes_shown = shown;
         }
         let view = self.visible.get_or_insert_with(Guidance::default);
         view.rerouting = false;
@@ -218,6 +254,54 @@ impl Route {
         if let Some(value) = distance {
             view.distance_meters = Some(value);
         }
+        Ok(())
+    }
+
+    fn lanes(&mut self, m: &Message) -> Result<(), Error> {
+        let index = field(m, 1, bytes)?
+            .map(u16::from_be_bytes)
+            .ok_or(Error::Malformed)?;
+        let mut lanes = Vec::new();
+        for group in m.parameters.iter().filter(|p| p.id == 2) {
+            if lanes.len() == 12 {
+                return Err(Error::Bounds);
+            }
+            let lane = Message {
+                id: LANES,
+                parameters: super::csm::decode_parameters(&group.value)?,
+            };
+            let position = field(&lane, 0, bytes)?
+                .map(u16::from_be_bytes)
+                .unwrap_or(lanes.len() as u16);
+            let highlighted = field(&lane, 3, bytes)?.map(i16::from_be_bytes);
+            let mut arrows = Vec::new();
+            for parameter in lane.parameters.iter().filter(|p| p.id == 2) {
+                let angle = i16::from_be_bytes(bytes(&parameter.value)?);
+                if arrows.len() == 8 || !(-360..=360).contains(&angle) {
+                    return Err(Error::Bounds);
+                }
+                arrows.push((angle, highlighted == Some(angle)));
+            }
+            lanes.push((position, arrows));
+        }
+        lanes.sort_by_key(|(position, _)| *position);
+        if lanes.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(Error::Malformed);
+        }
+        self.lane_groups.retain(|(i, _)| *i != index);
+        if self.lane_groups.len() >= usize::from(TURN_LIMIT)
+            && let Some(slot) = self
+                .lane_groups
+                .iter()
+                .position(|(i, _)| Some(*i) != self.lane_index)
+        {
+            self.lane_groups.remove(slot);
+        }
+        if lanes.iter().all(|(_, arrows)| arrows.is_empty()) {
+            lanes.clear();
+        }
+        self.lane_groups
+            .push_back((index, lanes.into_iter().map(|(_, arrows)| arrows).collect()));
         Ok(())
     }
 
@@ -379,6 +463,60 @@ mod tests {
     }
 
     #[test]
+    fn only_selected_visible_lanes_survive_until_rerouting_or_stop() {
+        let mut route = Route::default();
+        let lane = |order: u16, angles: &[i16], recommended: i16| {
+            let mut params = vec![
+                Parameter::new(0, order.to_be_bytes()),
+                Parameter::new(3, recommended.to_be_bytes()),
+            ];
+            params.extend(angles.iter().map(|a| Parameter::new(2, a.to_be_bytes())));
+            Parameter::group(2, &params).unwrap()
+        };
+        let group = msg(
+            LANES,
+            vec![
+                Parameter::new(1, 2_u16.to_be_bytes()),
+                lane(1, &[0, 90], 90),
+                lane(0, &[-90], 0),
+            ],
+        );
+        assert!(!route.update(&group).unwrap());
+        let selecting = msg(
+            UPDATE,
+            vec![
+                Parameter::new(1, [1]),
+                Parameter::new(16, 2_u16.to_be_bytes()),
+                Parameter::new(17, 3_u16.to_be_bytes()),
+                Parameter::new(18, [1]),
+            ],
+        );
+        route.update(&selecting).unwrap();
+        assert_eq!(
+            route.visible.as_ref().unwrap().lanes,
+            vec![vec![(-90, false)], vec![(0, false), (90, true)]]
+        );
+        let mut duplicate_position = group.clone();
+        duplicate_position.parameters.push(lane(1, &[180], 180));
+        let before = route.clone();
+        assert!(route.update(&duplicate_position).is_err());
+        assert_eq!(route, before);
+        for field in [
+            Parameter::new(18, [0]),
+            Parameter::new(16, 1_u16.to_be_bytes()),
+        ] {
+            route.update(&msg(UPDATE, vec![field])).unwrap();
+            assert!(route.visible.as_ref().unwrap().lanes.is_empty());
+            route.update(&selecting).unwrap();
+        }
+        route
+            .update(&msg(UPDATE, vec![Parameter::new(1, [5])]))
+            .unwrap();
+        route.update(&selecting).unwrap();
+        assert!(route.visible.as_ref().unwrap().lanes.is_empty());
+    }
+
+    #[test]
     fn unsupported_components_and_malformed_updates_preserve_valid_route() {
         let mut route = Route::default();
         route
@@ -430,6 +568,7 @@ mod tests {
         let component = display_component().unwrap();
         let fields = super::super::csm::decode_parameters(&component.value).unwrap();
         assert_eq!(component.id, 30);
-        assert!(!fields.iter().any(|p| p.id == 7 || p.id == 8));
+        assert!(fields.contains(&Parameter::new(7, TEXT_LIMIT.to_be_bytes())));
+        assert!(fields.contains(&Parameter::new(8, TURN_LIMIT.to_be_bytes())));
     }
 }

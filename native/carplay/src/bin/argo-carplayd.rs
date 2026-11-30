@@ -184,6 +184,41 @@ async fn refresh_link_health(client: &LinkClient, latest: &RwLock<Health>) {
     }
 }
 
+#[cfg(all(feature = "airplay", feature = "linux-usb"))]
+async fn wait_for_linked_cable<P, A>(
+    mut progress: tokio::sync::watch::Receiver<argo_carplay::session_runtime::Progress>,
+    previously_attempted: &mut Option<String>,
+    mut probe: impl FnMut() -> P,
+    mut allowed: impl FnMut() -> A,
+) -> argo_carplay::wired_runtime::CablePhone
+where
+    P: Future<Output = Option<argo_carplay::wired_runtime::CablePhone>>,
+    A: Future<Output = bool>,
+{
+    use argo_carplay::session_runtime::Progress;
+    loop {
+        if progress
+            .wait_for(|value| *value == Progress::Connected)
+            .await
+            .is_err()
+        {
+            return std::future::pending().await;
+        }
+        match probe().await {
+            Some(phone)
+                if previously_attempted.as_ref() != Some(&phone.id)
+                    && allowed().await
+                    && *progress.borrow() == Progress::Connected =>
+            {
+                return phone;
+            }
+            None => *previously_attempted = None,
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
 #[tokio::main]
 async fn main() -> io::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--version") {
@@ -327,10 +362,20 @@ async fn main() -> io::Result<()> {
                     }
                 }
                 let mut delay = 2u64;
+                // Runtime cable preference is scoped to one explicit connect intent.
+                let mut cable: Option<argo_carplay::wired_runtime::CablePhone> = None;
+                let mut attempted: Option<String> = None;
+                let mut last_generation = None;
                 loop {
                     if *stopping.borrow() { return Ok(()); }
                     let current = changes.borrow_and_update().clone();
-                    let host = current.transport == argo_carplay::runtime_control::SessionTransport::HostWireless;
+                    if last_generation != Some(current.generation) {
+                        cable = None;
+                        attempted = None;
+                        last_generation = Some(current.generation);
+                    }
+                    let usb_phone = cable.take();
+                    let host = usb_phone.is_none() && current.transport == argo_carplay::runtime_control::SessionTransport::HostWireless;
                     monitor_mode.send_if_modified(|enabled| { if *enabled == host { *enabled = !host; true } else { false } });
                     if !current.running || !current.settings.enabled {
                         if let Some(mut active) = lease.take() { active.release().await?; }
@@ -343,9 +388,12 @@ async fn main() -> io::Result<()> {
                         continue;
                     }
                     *manager.connection_error.lock().await = None;
-                    let wireless = !current.transport.is_usb();
+                    let wireless = usb_phone.is_none() && !current.transport.is_usb();
                     if wireless && let Some(mut active) = lease.take() { active.release().await?; }
                     if !wireless && automatic_usb && lease.is_none() {
+                        if usb_phone.is_some() && !argo_carplay::usb_lease::UsbLease::authorized().await.unwrap_or(false) {
+                            continue;
+                        }
                         if !current.authorize && !argo_carplay::usb_lease::UsbLease::authorized().await? {
                             *manager.phase.lock().await = "USB permission required — select Connect to authorize".into();
                             tokio::select! {
@@ -355,7 +403,7 @@ async fn main() -> io::Result<()> {
                             }
                             continue;
                         }
-                        lease = Some(argo_carplay::usb_lease::UsbLease::start()?);
+                        lease = Some(argo_carplay::usb_lease::UsbLease::start_for(usb_phone.as_ref().map(|phone| phone.id.as_str()))?);
                     }
                     if !host {
                         tokio::select! {
@@ -369,58 +417,89 @@ async fn main() -> io::Result<()> {
                     let started=tokio::time::Instant::now();
                     let (session_stop, session_stopping)=tokio::sync::watch::channel(false);
                     let (progress,mut phases)=tokio::sync::watch::channel(argo_carplay::session_runtime::Progress::PreparingNetwork);
-                    let mut progress_open=wireless;
+                    let mut progress_open=true;
+                    let mut displayed_usb = false;
                     let selection=manager.state.subscribe();
                     let session_pairing=pairing.clone();
                     let session_link=client.clone();
                     let device_manager=manager.clone();
-                    let session=async move {
-                        if wireless {
-                            let network=argo_carplay::wireless_network::WirelessNetwork::load_or_create(&session_pairing)?;
-                            let reconnect_selection=selection.clone();
-                            let phone_selection=selection.clone();
-                            let device_selection=argo_carplay::wireless_runtime::PhoneSelection::new(move ||phone_selection.borrow().target,move |peer|device_manager.bind_phone(current.generation,peer));
-                            argo_carplay::wireless_runtime::run_on_radios(move || selection.borrow().options(),session_pairing,session_link,network,device_selection,host.then_some(current.host_adapters),session_stopping,move || reconnect_selection.borrow().settings.auto_connect,progress).await
-                        } else {
-                            argo_carplay::wired_runtime::run_with_options(move || selection.borrow().options(),session_pairing,session_link,session_stopping).await
-                        }
-                    };
-                    tokio::pin!(session);
-                    let outcome=loop {
-                        tokio::select! {
-                            result=&mut session=>break result,
-                            changed=phases.changed(), if progress_open=>{
-                                if changed.is_ok() {
-                                    let label=phases.borrow_and_update().label();
-                                    *manager.phase.lock().await=label.into();
-                                } else {progress_open=false;}
-                            },
-                            _=wait_stop(&mut stopping)=>{session_stop.send_replace(true);break session.await;},
-                            change=changes.changed()=>{
-                                change.map_err(io::Error::other)?;
-                                let next=changes.borrow_and_update().clone();
-                                if !next.running || next.generation!=current.generation {session_stop.send_replace(true);break session.await;}
-                            },
-                            ended=async {match &mut lease {Some(l)=>l.ended().await,None=>std::future::pending().await}}=>{
-                                session_stop.send_replace(true);
-                                let cleanup = session.await;
-                                if let Err(error) = cleanup { return Err(io::Error::other(format!("USB lease ended: {ended:?}; receiver: {error}"))); }
-                                return Err(io::Error::other(format!("USB lease ended: {ended:?}")));
-                            },
-                            result=&mut server=>{
-                                session_stop.send_replace(true);
-                                let cleanup = session.await;
-                                if let Err(error) = cleanup { return Err(io::Error::other(format!("Settings service stopped: {result:?}; receiver: {error}"))); }
-                                return Err(io::Error::other(format!("Settings service stopped: {result:?}")));
-                            },
-                        }
+                    let linked = current.linked_usb_ids.clone();
+                    let progress_for_cable = phases.clone();
+                    let (outcome, next_cable) = {
+                        let watch_cable = wait_for_linked_cable(progress_for_cable, &mut attempted,
+                            || argo_carplay::wired_runtime::attached_linked_phone(&linked),
+                            || async { !automatic_usb || argo_carplay::usb_lease::UsbLease::allows_cable_handoff().await });
+                        tokio::pin!(watch_cable);
+                        let mut next_cable = None;
+                        let selected_serial = usb_phone.as_ref().map(|phone| phone.serial.clone());
+                        let session=async move {
+                            if wireless {
+                                let network=argo_carplay::wireless_network::WirelessNetwork::load_or_create(&session_pairing)?;
+                                let reconnect_selection=selection.clone();
+                                let phone_selection=selection.clone();
+                                let device_selection=argo_carplay::wireless_runtime::PhoneSelection::new(move ||phone_selection.borrow().target,move |peer|device_manager.bind_phone(current.generation,peer));
+                                argo_carplay::wireless_runtime::run_on_radios(move || selection.borrow().options(),session_pairing,session_link,network,device_selection,host.then_some(current.host_adapters),session_stopping,move || reconnect_selection.borrow().settings.auto_connect,progress).await
+                            } else {
+                                argo_carplay::wired_runtime::run_selected(move || selection.borrow().options(),session_pairing,session_link,session_stopping, selected_serial.as_deref(), automatic_usb, Some(progress)).await
+                            }
+                        };
+                        tokio::pin!(session);
+                        let outcome=loop {
+                            tokio::select! {
+                                biased;
+                                result=&mut session=>break result,
+                                phone=&mut watch_cable, if wireless && !linked.is_empty()=>{
+                                    next_cable = Some(phone);
+                                    session_stop.send_replace(true);
+                                    break session.await;
+                                },
+                                changed=phases.changed(), if progress_open=>{
+                                    if changed.is_ok() {
+                                        let phase = *phases.borrow_and_update();
+                                        displayed_usb |= usb_phone.is_some() && phase == argo_carplay::session_runtime::Progress::Connected;
+                                        *manager.phase.lock().await=phase.label().into();
+                                    } else {progress_open=false;}
+                                },
+                                _=wait_stop(&mut stopping)=>{session_stop.send_replace(true);break session.await;},
+                                change=changes.changed()=>{
+                                    change.map_err(io::Error::other)?;
+                                    let next=changes.borrow_and_update().clone();
+                                    if !next.running || next.generation!=current.generation {session_stop.send_replace(true);break session.await;}
+                                },
+                                ended=async {match &mut lease {Some(l)=>l.ended().await,None=>std::future::pending().await}}=>{
+                                    session_stop.send_replace(true);
+                                    let cleanup = session.await;
+                                    if usb_phone.is_some() && ended.as_ref().is_ok_and(|status| status.success()) {
+                                        break cleanup;
+                                    }
+                                    if let Err(error) = cleanup { return Err(io::Error::other(format!("USB lease ended: {ended:?}; receiver: {error}"))); }
+                                    return Err(io::Error::other(format!("USB lease ended: {ended:?}")));
+                                },
+                                result=&mut server=>{
+                                    session_stop.send_replace(true);
+                                    let cleanup = session.await;
+                                    if let Err(error) = cleanup { return Err(io::Error::other(format!("Settings service stopped: {result:?}; receiver: {error}"))); }
+                                    return Err(io::Error::other(format!("Settings service stopped: {result:?}")));
+                                },
+                            }
+                        };
+                        (outcome, next_cable)
                     };
                     if let Err(error) = &outcome
                         && (error.downcast_ref::<argo_carplay::wireless_runtime::CleanupUnconfirmed>().is_some()
                             || error.downcast_ref::<argo_carplay::wireless_bluetooth::ControllerCleanupUnconfirmed>().is_some())
                     {return Err(io::Error::other(error.to_string()));}
+                    if usb_phone.is_some() && let Some(mut active) = lease.take() {
+                        active.release().await?;
+                    }
                     if *stopping.borrow() {return Ok(());}
                     if changes.borrow().generation!=current.generation {continue;}
+                    if matches!(outcome, Ok(false)) && let Some(phone) = next_cable {
+                        attempted = Some(phone.id.clone());
+                        cable = Some(phone);
+                        continue;
+                    }
+
                     match outcome {
                         Ok(true)=>{manager.state.send_modify(|s|s.running=false);continue;},
                         Ok(false)=>*manager.phase.lock().await="Reconnecting".into(),
@@ -440,7 +519,10 @@ async fn main() -> io::Result<()> {
                         },
                     }
                     let auto_connect=changes.borrow().settings.auto_connect;
-                    if !auto_connect {manager.state.send_modify(|s|s.running=false);continue;}
+                    // Restore the user's original wireless connection if the cable
+                    // failed before it showed any video, even for a manual Connect.
+                    let failed_handoff = usb_phone.is_some() && !displayed_usb;
+                    if !auto_connect && !failed_handoff {manager.state.send_modify(|s|s.running=false);continue;}
                     if started.elapsed()>=Duration::from_secs(60){delay=2;}
                     tokio::select! {
                         _=tokio::time::sleep(Duration::from_secs(delay))=>{},
@@ -515,6 +597,44 @@ async fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "airplay", feature = "linux-usb"))]
+    #[tokio::test(start_paused = true)]
+    async fn cable_watch_waits_for_video_permission_and_a_new_insertion() {
+        use argo_carplay::{session_runtime::Progress, wired_runtime::CablePhone};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (phase, phases) = tokio::sync::watch::channel(Progress::Authenticating);
+        let probes = AtomicUsize::new(0);
+        let attached = AtomicBool::new(true);
+        let permitted = AtomicBool::new(false);
+        let mut attempted = Some("fixture".to_owned());
+        let watcher = wait_for_linked_cable(
+            phases,
+            &mut attempted,
+            || {
+                probes.fetch_add(1, Ordering::Relaxed);
+                std::future::ready(attached.load(Ordering::Relaxed).then(|| CablePhone {
+                    serial: "fixture-serial".into(),
+                    id: "fixture".into(),
+                }))
+            },
+            || std::future::ready(permitted.load(Ordering::Relaxed)),
+        );
+        tokio::pin!(watcher);
+        assert!(timeout(Duration::from_secs(3), &mut watcher).await.is_err());
+        assert_eq!(probes.load(Ordering::Relaxed), 0);
+        phase.send_replace(Progress::Connected);
+        assert!(timeout(Duration::from_secs(3), &mut watcher).await.is_err());
+        attached.store(false, Ordering::Relaxed);
+        assert!(timeout(Duration::from_secs(3), &mut watcher).await.is_err());
+        attached.store(true, Ordering::Relaxed);
+        assert!(timeout(Duration::from_secs(3), &mut watcher).await.is_err());
+        permitted.store(true, Ordering::Relaxed);
+        assert_eq!(
+            timeout(Duration::from_secs(3), watcher).await.unwrap().id,
+            "fixture"
+        );
+    }
 
     #[test]
     fn mfi_directory_is_explicit_and_separate_from_transport_options() {

@@ -20,7 +20,7 @@ present assignment, the dock Camera button opens it directly. Leaving Camera
 stops capture even though the page remains in the shell's IndexedStack. A saved
 Camera destination does not activate capture at application startup.
 
-Automatic reverse/PDC activation uses the shared fresh-signal presentation policy for basic and surround providers. Without fresh signals only manual activation is available. Parking remains a separate destination. The core role IDs are rear/front/left/right; only
+The **Settings → Camera → Show rear camera in reverse** switch is enabled by default. It controls rear-camera activation on a fresh reverse signal in both basic and surround editions. Manual Camera access and PDC use their existing controls. Without fresh signals only manual activation is available. Parking remains a separate destination. The core role IDs are rear/front/left/right; only
 rear assignment and display are currently exposed. There are no vehicle-specific
 IDs, parking guidelines, audio capture or simulated production pictures.
 
@@ -307,9 +307,7 @@ python3 -m unittest discover -s tool/deployment -p 'test_*.py'
 remain the existing Argo application and projection daemon; it does not start,
 stop or restart the independent surround recorder. New release directories are
 staged for review. Selecting a live Mu release or installing the optional
-`surround-camerad.service` requires deployment authorization. The standalone
-[deployment runbook](/home/phaeton/dev/surround-camera/docs/deployment.md) records
-build, run, stage, stop/disable, update and rollback commands.
+`surround-camerad.service` requires deployment authorization. In the sibling `surround-camera` checkout, `docs/deployment.md` covers the recorder's build, installation, updates and rollback.
 
 ## Lens profiles, checkerboard mats and AI & Models
 
@@ -350,16 +348,15 @@ Camera parking controls show the selected model and Start/Stop/Manage models.
 Relative depth is not metres, unknown coverage is not clear, and no output actuates
 the vehicle. The downloadable Small model's measured Intel N100 CPU median inference
 was 1668 ms, so a responsive parking-overlay claim would be incorrect. See the engine
-[workflow guide](/home/phaeton/dev/surround-camera/docs/calibration-workflows.md) and
-[verified artifact/benchmark](/home/phaeton/dev/surround-camera/docs/model-manager.md).
+`docs/calibration-workflows.md` and `docs/model-manager.md` in the sibling `surround-camera` checkout.
 
-Validation commands for this change (matched Flutter SDK; no IHS/Engine rebuild):
+Run the camera checks from the Argo checkout with the matched Flutter SDK.
 
 ```sh
-FLUTTER=/home/phaeton/dev/infotainment/flutter/bin/flutter
+FLUTTER="${FLUTTER_WORKSPACE:?Select the matched Flutter workspace}/flutter/bin/flutter"
 "$FLUTTER" analyze --no-pub
 "$FLUTTER" test --no-pub test/core/camera test/features/camera test/features/settings
-SURROUND_TEST_DAEMON=/home/phaeton/dev/surround-camera/target/debug/surround-camerad \
+SURROUND_TEST_DAEMON="$PWD/../surround-camera/target/debug/surround-camerad" \
   "$FLUTTER" test --no-pub test/core/camera/surround_camera_test.dart
 "$FLUTTER" build bundle --no-pub --target-platform linux-x64
 cmake --build native/camera/argo-camera-view/build -j2

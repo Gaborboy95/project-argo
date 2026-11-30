@@ -36,6 +36,7 @@ case ${1:-} in
       echo 'Stop the previous homescreen before launching this bundle.' >&2; exit 1
     fi
     [[ -S "$ARGO_PROJECTION_SOCKET" ]] || { echo 'Start this bundle’s daemon first.' >&2; exit 1; }
+    export ARGO_WIRELESS_BUNDLE="$argo_bundle"
     export ARGO_PROJECTION_VIEW_LIBRARY="$argo_bundle/lib/libargo_projection_view.so"
     export VELOCE_LUA_LIBRARY="$argo_bundle/lib/libveloce_lua_native.so"
     export LD_LIBRARY_PATH="$argo_ihs/lib:$argo_bundle/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

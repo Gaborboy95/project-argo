@@ -1,5 +1,16 @@
 import 'dart:io';
 
+import 'package:argo/app/argo_environment.dart';
+import 'package:argo/core/camera/camera_service.dart';
+import 'package:argo/core/connectivity/device_connection_service.dart';
+import 'package:argo/app/navigation/app_module.dart';
+import 'package:argo/app/navigation/app_module_registry.dart';
+import 'package:argo/app/shell/app_shell.dart';
+import 'package:argo/core/media/media_session_service.dart';
+import 'package:argo/core/media/media_state.dart';
+import 'package:argo/core/services/service_registry.dart';
+import 'package:argo/features/projection/projection_input_scope.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:argo/core/audio/audio_service.dart';
 import 'package:argo/core/audio/in_memory_audio_backend.dart';
 import 'package:argo/core/audio/audio_types.dart';
@@ -8,6 +19,7 @@ import 'package:argo/core/settings/app_setting_keys.dart';
 import 'package:argo/core/settings/settings_service.dart';
 import 'package:argo/core/settings/settings_store.dart';
 import 'package:argo/integrations/veloce/vehicle_audio_control_bridge.dart';
+import 'package:argo/integrations/veloce/vehicle_input_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veloce_lua_core/veloce_lua_core.dart';
 
@@ -16,6 +28,175 @@ void main() {
 
   setUp(() async => fixture = await _Fixture.create());
   tearDown(() => fixture.close());
+
+  test('input actions require the selected plugin, bounded data and an attached shell', () async {
+    final input = VehicleInputBridge(
+      eventBus: fixture.bus,
+      authorizer: fixture.bridge.authorizer,
+      diagnostics: fixture.diagnostics,
+    );
+    addTearDown(input.close);
+    final delivered = <(VehicleInputAction, int)>[];
+    Future<void> receive(VehicleInputAction action, int detents) async =>
+        delivered.add((action, detents));
+    input.attach(receive);
+    fixture.registerAuthorized();
+    Future<void> publish(Object? payload, [String? id]) async {
+      fixture.bus.publish('controls.action.v1', payload, sourcePluginId: id);
+      await fixture.bus.flush();
+    }
+
+    await publish({'action': 'next'});
+    await publish({'action': 'voice'}, 'other.plugin');
+    for (final payload in [
+      {'action': 'rotary', 'detents': 0},
+      {'action': 'rotary', 'detents': -17},
+      {'action': 'rotary', 'detents': 1.5},
+      {'action': 'rotary'},
+      {'action': 'back', 'detents': 1},
+      {'action': 'setVolume'},
+    ]) {
+      await publish(payload, fixture.pluginId);
+    }
+    await publish({'action': 'select'}, fixture.pluginId);
+    await publish({'action': 'rotary', 'detents': -2}, fixture.pluginId);
+    input.detach(receive);
+    await publish({'action': 'voice'}, fixture.pluginId);
+    expect(delivered, [
+      (VehicleInputAction.select, 0),
+      (VehicleInputAction.rotary, -2),
+    ]);
+  });
+
+  testWidgets(
+    'steering traverses visible controls, selects media and respects global modals',
+    (tester) async {
+      final bridge = VehicleInputBridge(
+        eventBus: fixture.bus,
+        authorizer: fixture.bridge.authorizer,
+        diagnostics: fixture.diagnostics,
+      );
+      addTearDown(bridge.close);
+      fixture.registerAuthorized();
+      final focus = [FocusNode(), FocusNode(), FocusNode()];
+      for (final node in focus) {
+        addTearDown(node.dispose);
+      }
+      final activations = <int>[];
+      final commands = <String>[];
+      final media = CachedMediaSessionService();
+
+      final provider = media.register(
+        'test',
+        select: (_) async {},
+        execute: (source, command) async =>
+            commands.add('${source.id}/$command'),
+      );
+      provider.publish(1, [
+        for (final id in ['first', 'selected'])
+          MediaSourceState(
+            id: id,
+            kind: MediaSourceKind.local,
+            deviceId: id,
+            sessionId: id,
+            details: const MediaDetails(),
+            revision: 1,
+            updatedAtMs: 0,
+            commands: const ['next'],
+          ),
+      ]);
+      await media.selectSource('selected');
+      final hub = _CyclingHub();
+      final services = ServiceRegistry()
+        ..register<DeviceConnectionService>(hub)
+        ..register<CameraService>(_ReadyCamera())
+        ..register(fixture.settings)
+        ..register(bridge)
+        ..register<MediaSessionService>(media);
+      final environment = ArgoEnvironment(
+        services: services,
+        moduleRegistry: AppModuleRegistry()
+          ..register(
+            AppModule(
+              id: 'camera',
+              label: 'Camera',
+              icon: Icons.videocam,
+              builder: (_, _) => const Text('Rear image'),
+            ),
+          )
+          ..register(
+            AppModule(
+              id: 'home',
+              label: 'Home',
+              icon: Icons.home,
+              builder: (_, _) => Row(
+                children: [
+                  for (var index = 0; index < focus.length; index++)
+                    TextButton(
+                      focusNode: focus[index],
+                      onPressed: () => activations.add(index),
+                      child: Text('Action $index'),
+                    ),
+                ],
+              ),
+            ),
+          ),
+      );
+      Widget host(bool blocked) => MaterialApp(
+        home: ProjectionInputScope(
+          active: true,
+          blocked: blocked,
+          child: AppShell(environment: environment),
+        ),
+      );
+      Future<void> send(Map<String, Object> payload) async {
+        await tester.runAsync(() async {
+          fixture.bus.publish(
+            'controls.action.v1',
+            payload,
+            sourcePluginId: fixture.pluginId,
+          );
+          await fixture.bus.flush();
+        });
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpWidget(host(false));
+      focus.first.requestFocus();
+      await tester.pumpAndSettle();
+      await send({'action': 'rotary', 'detents': 2});
+      expect(focus.last.hasPrimaryFocus, isTrue);
+      await send({'action': 'select'});
+      expect(activations, [2]);
+      await send({'action': 'next'});
+      expect(commands, ['selected/next']);
+      await send({'action': 'cycleSession'});
+      expect(hub.cycles, 1);
+      await tester.tap(find.byTooltip('Apps'));
+      await tester.pumpAndSettle();
+      await send({'action': 'cycleSession'});
+      expect(hub.cycles, 1);
+      await send({'action': 'back'});
+      await tester.tap(find.byTooltip('Camera'));
+      await tester.pumpAndSettle();
+      expect(find.text('Rear image'), findsOneWidget);
+      await send({'action': 'cycleSession'});
+      expect(hub.cycles, 1);
+      await tester.pumpWidget(host(true));
+      await send({'action': 'cycleSession'});
+      expect(hub.cycles, 1);
+      await send({'action': 'next'});
+      await send({'action': 'select'});
+      expect(commands, ['selected/next']);
+      expect(activations, [2]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await media.close();
+      // Finish controller futures in the widget test clock that queued them.
+      await fixture.settings.close();
+      await bridge.close();
+    },
+  );
 
   test('rejects anonymous audio commands', () async {
     await fixture.publish();
@@ -178,4 +359,31 @@ final class _MemoryStore implements SettingsStore {
   @override
   Future<void> write(SettingsDocument document) async =>
       this.document = document;
+}
+
+class _CyclingHub extends Fake implements DeviceConnectionService {
+  int cycles = 0;
+  @override
+  Future<void> cycleProjectionSession() async => cycles++;
+}
+
+class _ReadyCamera extends Fake implements CameraService {
+  @override
+  CameraSnapshot get current => const CameraSnapshot(
+    available: true,
+    devices: [
+      CameraDevice(
+        stableId: 'rear',
+        displayName: 'Rear',
+        currentVideoNode: 'test',
+      ),
+    ],
+    assignments: {CameraRole.rear: 'rear'},
+  );
+  @override
+  Stream<CameraSnapshot> get changes => const Stream.empty();
+  @override
+  Future<void> start(CameraRole role) async {}
+  @override
+  Future<void> stop() async {}
 }

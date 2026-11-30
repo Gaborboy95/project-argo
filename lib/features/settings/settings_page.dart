@@ -18,6 +18,7 @@ import '../../core/connectivity/connectivity_service.dart';
 import '../../core/connectivity/device_connection_service.dart';
 import '../../core/projection/projection_settings_service.dart';
 import '../../core/settings/settings_service.dart';
+import '../../core/settings/app_setting_keys.dart';
 import 'appearance_settings_card.dart';
 import 'audio_settings_card.dart';
 import 'connectivity_settings_card.dart';
@@ -153,6 +154,34 @@ class _SettingsPageState extends State<SettingsPage> {
           'Appearance',
           Icons.palette_outlined,
           AppearanceSettingsCard(settings: widget.settings!),
+        ),
+      if (widget.settings case final settings? when widget.camera != null)
+        (
+          'Camera',
+          Icons.videocam_outlined,
+          StreamBuilder<SettingChange>(
+            stream: settings.changes,
+            builder: (context, _) => SwitchListTile(
+              title: const Text('Show rear camera in reverse'),
+              subtitle: const Text(
+                'Return to the previous view after leaving R.',
+              ),
+              value: settings.get(AppSettingKeys.showCameraInReverse),
+              onChanged: (value) async {
+                try {
+                  await settings.set(AppSettingKeys.showCameraInReverse, value);
+                } on Object {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Could not save camera settings.'),
+                      ),
+                    );
+                  }
+                }
+              },
+            ),
+          ),
         ),
       if (widget.modelsPage != null)
         ('AI & Models', Icons.model_training, widget.modelsPage!),

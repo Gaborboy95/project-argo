@@ -1,7 +1,8 @@
+import '../list_equals.dart';
 import '../projection/projection_types.dart';
 
 /// Cached facts only: unknown values are null; times are integer milliseconds.
-enum MediaSourceKind { androidAuto, carPlay, bluetooth, local }
+enum MediaSourceKind { androidAuto, carPlay, bluetooth, local, airPlay }
 
 enum MediaPlaybackState { unknown, stopped, playing, paused, error, seeking }
 
@@ -115,9 +116,24 @@ final class PhoneDetails {
 }
 
 /// Guidance currently reported by a connected phone.
+typedef ProjectionLaneArrow = ({int angle, bool recommended});
+
+/// Directions are ordered within a lane, and lanes are ordered left to right.
+final class ProjectionLane {
+  ProjectionLane(Iterable<ProjectionLaneArrow> arrows)
+    : arrows = List.unmodifiable(arrows);
+  final List<ProjectionLaneArrow> arrows;
+  @override
+  bool operator ==(Object other) =>
+      other is ProjectionLane && listEquals(arrows, other.arrows);
+  @override
+  int get hashCode => Object.hashAll(arrows);
+}
+
 final class ProjectionNavigation {
   const ProjectionNavigation({
     this.rerouting = false,
+    this.lanes = const [],
     this.instruction,
     this.road,
     this.destination,
@@ -125,6 +141,7 @@ final class ProjectionNavigation {
     this.distanceMeters,
   });
   final bool rerouting;
+  final List<ProjectionLane> lanes;
   final String? instruction, road, destination, eta;
   final int? distanceMeters;
 
@@ -132,6 +149,7 @@ final class ProjectionNavigation {
   bool operator ==(Object other) =>
       other is ProjectionNavigation &&
       rerouting == other.rerouting &&
+      listEquals(lanes, other.lanes) &&
       instruction == other.instruction &&
       road == other.road &&
       destination == other.destination &&
@@ -141,6 +159,7 @@ final class ProjectionNavigation {
   @override
   int get hashCode => Object.hash(
     rerouting,
+    Object.hashAll(lanes),
     instruction,
     road,
     destination,

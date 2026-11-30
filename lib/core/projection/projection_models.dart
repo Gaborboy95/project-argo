@@ -1,3 +1,4 @@
+import '../list_equals.dart';
 import 'projection_recovery.dart';
 import '../diagnostics/service_failure.dart';
 
@@ -105,10 +106,7 @@ final class ProjectionVideoStream {
       (nativeViewParameters == null
           ? other.nativeViewParameters == null
           : other.nativeViewParameters != null &&
-                _listEquals(
-                  nativeViewParameters!,
-                  other.nativeViewParameters!,
-                ));
+                listEquals(nativeViewParameters!, other.nativeViewParameters!));
 
   @override
   int get hashCode => Object.hash(
@@ -197,6 +195,7 @@ final class ProjectionSession {
     this.failureMessage,
     this.metadata,
     this.hostReturnRevision = 0,
+    this.standbySupported = false,
     this.phoneDucking,
   }) : videoStreams = List.unmodifiable(videoStreams),
        audioStreams = List.unmodifiable(audioStreams);
@@ -209,6 +208,7 @@ final class ProjectionSession {
 
   /// Session-scoped phone requests to relinquish presentation, not AV stops.
   final int hostReturnRevision;
+  final bool standbySupported;
   final ProjectionDucking? phoneDucking;
   final ProjectionSessionMetadata? metadata;
   final String? failureMessage;
@@ -221,10 +221,11 @@ final class ProjectionSession {
       state == other.state &&
       failureMessage == other.failureMessage &&
       hostReturnRevision == other.hostReturnRevision &&
+      standbySupported == other.standbySupported &&
       phoneDucking == other.phoneDucking &&
       metadata == other.metadata &&
-      _listEquals(videoStreams, other.videoStreams) &&
-      _listEquals(audioStreams, other.audioStreams);
+      listEquals(videoStreams, other.videoStreams) &&
+      listEquals(audioStreams, other.audioStreams);
 
   @override
   int get hashCode => Object.hash(
@@ -234,6 +235,7 @@ final class ProjectionSession {
     failureMessage,
     metadata,
     hostReturnRevision,
+    standbySupported,
     phoneDucking,
     Object.hashAll(videoStreams),
     Object.hashAll(audioStreams),
@@ -304,8 +306,8 @@ final class ProjectionSnapshot {
       switchRecovery == other.switchRecovery &&
       activeSessionId == other.activeSessionId &&
       failureMessage == other.failureMessage &&
-      _listEquals(devices, other.devices) &&
-      _listEquals(sessions, other.sessions);
+      listEquals(devices, other.devices) &&
+      listEquals(sessions, other.sessions);
 
   @override
   int get hashCode => Object.hash(
@@ -320,10 +322,28 @@ final class ProjectionSnapshot {
   );
 }
 
-bool _listEquals<T>(List<T> left, List<T> right) {
-  if (left.length != right.length) return false;
-  for (var index = 0; index < left.length; index++) {
-    if (left[index] != right[index]) return false;
+(ProjectionProtocol, ProjectionNavigation)? activeNavigation(
+  ProjectionSnapshot? snapshot,
+) {
+  final session = snapshot?.activeSession;
+  final guidance = session?.metadata?.navigation;
+  if (snapshot?.backendAvailable != true ||
+      snapshot?.switchRecovery != null ||
+      session == null ||
+      guidance == null ||
+      session.state == ProjectionSessionState.connecting ||
+      session.state == ProjectionSessionState.failed ||
+      session.state == ProjectionSessionState.disconnected) {
+    return null;
   }
-  return true;
+  if (!guidance.rerouting &&
+      guidance.instruction == null &&
+      guidance.road == null &&
+      guidance.distanceMeters == null &&
+      guidance.destination == null &&
+      guidance.eta == null &&
+      guidance.lanes.isEmpty) {
+    return null;
+  }
+  return (session.device.protocol, guidance);
 }

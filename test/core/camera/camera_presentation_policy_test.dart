@@ -5,6 +5,20 @@ import 'package:flutter_test/flutter_test.dart';
 CameraSignalValue<T> value<T>(T value, int ms) =>
     CameraSignalValue(value, Duration(milliseconds: ms));
 void main() {
+  test('disabling reverse releases its hold and leaves PDC available', () {
+    final policy = CameraPresentationPolicy()..reverse = value(true, 0);
+    expect(policy.evaluate(Duration.zero)?.role, CameraRole.rear);
+    policy.showCameraInReverse = false;
+    expect(policy.evaluate(const Duration(milliseconds: 50)), isNull);
+    policy
+      ..pdc = value(true, 80)
+      ..speed = value(0.0, 80);
+    expect(
+      policy.evaluate(const Duration(milliseconds: 80))?.role,
+      CameraRole.front,
+    );
+  });
+
   test('clock discontinuity invalidation cancels held ownership and stale measurements', () {
     final policy = CameraPresentationPolicy()
       ..reverse = value(true, 0)

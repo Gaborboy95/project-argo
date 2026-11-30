@@ -270,11 +270,26 @@ fn varint(input: &mut &[u8]) -> Result<u64, String> {
 }
 type Fields<'a> = std::collections::BTreeMap<u32, Value<'a>>;
 
-fn fields<'a>(mut input: &'a [u8], first_repeated: &[u32]) -> Result<Fields<'a>, String> {
+fn fields<'a>(input: &'a [u8], first_repeated: &[u32]) -> Result<Fields<'a>, String> {
     if input.len() > 4 * 1024 * 1024 {
         return Err("metadata size limit".into());
     }
-    let mut result = std::collections::BTreeMap::new();
+    let mut result = Fields::new();
+    visit_fields(input, |key, value| {
+        if first_repeated.contains(&key) {
+            result.entry(key).or_insert(value);
+        } else {
+            result.insert(key, value);
+        }
+        Ok(())
+    })?;
+    Ok(result)
+}
+
+fn visit_fields<'a>(
+    mut input: &'a [u8],
+    mut visit: impl FnMut(u32, Value<'a>) -> Result<(), String>,
+) -> Result<(), String> {
     let mut count = 0;
     while !input.is_empty() {
         count += 1;
@@ -303,15 +318,9 @@ fn fields<'a>(mut input: &'a [u8], first_repeated: &[u32]) -> Result<Fields<'a>,
             }
             _ => return Err("unsupported wire type".into()),
         };
-        // Borrow first; only the supported, bounded artwork field is copied below.
-        let key = (tag >> 3) as u32;
-        if first_repeated.contains(&key) {
-            result.entry(key).or_insert(value);
-        } else {
-            result.insert(key, value);
-        }
+        visit((tag >> 3) as u32, value)?;
     }
-    Ok(result)
+    Ok(())
 }
 fn text_field(f: &Fields<'_>, key: u32) -> Result<Option<String>, String> {
     match f.get(&key) {

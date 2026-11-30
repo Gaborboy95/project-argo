@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/media/media_session_service.dart';
 import 'dashboard_media_strip.dart';
+import '../../core/media/media_state.dart';
+import '../../features/projection/projection_guidance.dart';
 import 'dashboard_panel.dart';
 
 /// One persistent surface: changing its height never changes projection layout.
@@ -16,11 +18,13 @@ class DashboardFloatingMedia extends StatefulWidget {
     required this.media,
     required this.scale,
     this.onDevices,
+    this.guidance,
   });
   final double collapsedHeight, expandedHeight, scale;
   final bool open;
   final VoidCallback onOpen, onClose;
   final VoidCallback? onDevices;
+  final ProjectionNavigation? guidance;
   final MediaSessionService? media;
   @override
   State<DashboardFloatingMedia> createState() => _DashboardFloatingMediaState();
@@ -117,6 +121,32 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
     super.dispose();
   }
 
+  Widget _withGuidance(Widget player) {
+    final guidance = widget.guidance;
+    if (guidance == null) return player;
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth >= 560) {
+          return Row(
+            children: [
+              Expanded(flex: 2, child: DashboardNavigationCard(guidance)),
+              Expanded(flex: 3, child: player),
+            ],
+          );
+        }
+        return Column(
+          children: [
+            SizedBox(
+              height: box.maxHeight * .4,
+              child: DashboardNavigationCard(guidance, singleLine: true),
+            ),
+            Expanded(child: player),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _extent,
@@ -160,11 +190,13 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
                         ignoring: blend >= .5,
                         child: Opacity(
                           opacity: 1 - blend,
-                          child: DashboardMediaStrip(
-                            media: widget.media,
-                            scale: widget.scale,
-                            onOpen: () => _snap(1),
-                            dragEnabled: false,
+                          child: _withGuidance(
+                            DashboardMediaStrip(
+                              media: widget.media,
+                              scale: widget.scale,
+                              onOpen: () => _snap(1),
+                              dragEnabled: false,
+                            ),
                           ),
                         ),
                       ),
@@ -178,12 +210,21 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
                       child: SingleChildScrollView(
                         controller: _scroll,
                         physics: const NeverScrollableScrollPhysics(),
-                        child: DashboardMediaStrip(
-                          media: widget.media,
-                          scale: widget.scale,
-                          expanded: true,
-                          onDevices: widget.onDevices,
-                          onDismiss: () => _snap(0),
+                        child: Column(
+                          children: [
+                            if (widget.guidance case final guidance?)
+                              SizedBox(
+                                height: 62,
+                                child: DashboardNavigationCard(guidance),
+                              ),
+                            DashboardMediaStrip(
+                              media: widget.media,
+                              scale: widget.scale,
+                              expanded: true,
+                              onDevices: widget.onDevices,
+                              onDismiss: () => _snap(0),
+                            ),
+                          ],
                         ),
                       ),
                     ),

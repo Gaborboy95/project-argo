@@ -35,6 +35,77 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'the live navigation card follows Home and split view while the dock remains available',
+    (tester) async {
+      final backend = InMemoryProjectionBackend();
+      final service = _DirectProjectionService(backend);
+      final settings = await SettingsService.load(
+        schema: AppSettingKeys.createSchema(),
+        store: _GeometryStore(),
+      );
+      final modules = AppModuleRegistry();
+      for (final id in ['home', 'settings', 'camera']) {
+        modules.register(
+          AppModule(
+            id: id,
+            label: id,
+            icon: Icons.circle,
+            builder: (_, _) => Text('$id content'),
+          ),
+        );
+      }
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppShell(
+            environment: ArgoEnvironment(
+              services: ServiceRegistry()
+                ..register(settings)
+                ..register<ProjectionService>(service),
+              moduleRegistry: modules,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      backend.emit(
+        _liveSnapshot(
+          metadata: const ProjectionSessionMetadata(
+            revision: 1,
+            updatedAtMs: 1,
+            navigation: ProjectionNavigation(
+              instruction: 'Take the next exit',
+              distanceMeters: 400,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final cue = find.text('400 m · Take the next exit');
+      expect(cue, findsOneWidget);
+      final dock = tester.getRect(find.byType(DashboardDock));
+      expect(tester.getRect(cue).bottom, lessThan(dock.top));
+      await tester.tap(find.byTooltip('Media strip'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Expand media'), findsNothing);
+      expect(cue, findsOneWidget);
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('settings content'), findsOneWidget);
+      expect(cue, findsOneWidget);
+      expect(tester.getRect(cue).bottom, lessThan(dock.top));
+      backend.emit(_liveSnapshot());
+      await tester.pumpAndSettle();
+      expect(cue, findsNothing);
+      expect(find.text('settings content'), findsOneWidget);
+      expect(tester.getRect(find.byType(DashboardDock)), dock);
+      expect(service.visibility, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await service.close();
+      await settings.close();
+    },
+  );
+
   testWidgets('Apps sends only advertised shortcuts to the visible phone', (
     tester,
   ) async {

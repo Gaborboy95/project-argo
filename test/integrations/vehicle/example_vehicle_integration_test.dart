@@ -25,6 +25,7 @@ void main() {
       discovery.plugins.map((plugin) => plugin.manifest.id),
       containsAll({
         'dev.example.vehicle.can_decoder',
+        'dev.example.steering_controls',
         'dev.example.vehicle.battery_protection',
         'dev.example.vehicle.power_policy',
         'dev.example.vehicle.audio_policy',
@@ -54,6 +55,29 @@ void main() {
       expect(source, isNot(contains('can.subscribe')));
       expect(source, isNot(contains('can.send')));
     },
+  );
+
+  final explicitSource = Platform.environment['VELOCE_STEERING_SOURCE'];
+  final sourcePlugin = Directory(
+    explicitSource ?? '../veloce/plugins/steering_controls',
+  );
+  test(
+    'bundled steering controls match the Veloce source',
+    () async {
+      final bundle = await _exampleBundle();
+      for (final name in ['manifest.json', 'main.lua']) {
+        final bundled = File.fromUri(
+          bundle.velocePluginDirectory.uri.resolve('steering_controls/$name'),
+        );
+        expect(
+          await bundled.readAsBytes(),
+          await File.fromUri(sourcePlugin.uri.resolve(name)).readAsBytes(),
+        );
+      }
+    },
+    skip: explicitSource == null && !sourcePlugin.existsSync()
+        ? 'Set VELOCE_STEERING_SOURCE to verify the canonical Veloce plugin.'
+        : false,
   );
 
   final nativeLibrary = _configuredNativeLibrary();
@@ -154,6 +178,24 @@ void main() {
           ),
         ),
       );
+
+      final actions = <PluginEvent>[];
+      final controls = manager.eventBus.subscribe(
+        ownerId: 'test.steering',
+        topic: 'controls.action.v1',
+        handler: actions.add,
+      );
+      addTearDown(controls.cancel);
+      canProvider.inject(
+        CanFrame(bus: 'comfort', id: 0x520, data: const [0, 254]),
+      );
+      canProvider.inject(
+        CanFrame(bus: 'comfort', id: 0x520, data: const [0, 0]),
+      );
+      await canProvider.flush();
+      await manager.eventBus.flush();
+      expect(actions.single.sourcePluginId, 'dev.example.steering_controls');
+      expect(actions.single.data, {'action': 'rotary', 'detents': 2});
 
       final result = canProvider.inject(
         CanFrame(bus: 'comfort', id: 640, data: const [11, 184]),

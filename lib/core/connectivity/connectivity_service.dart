@@ -188,10 +188,16 @@ final class ConnectivitySnapshot {
     this.stopped,
     this.wirelessAvailable,
     this.wirelessDisabled,
+    this.projectionEnabled,
     this.connectResult,
   });
   final bool daemonConnected;
   final bool? wirelessAvailable;
+  final bool? projectionEnabled;
+
+  bool get wirelessRequested => projectionEnabled == null
+      ? enabled
+      : projectionEnabled! && wirelessDisabled != true;
 
   /// Explicit Disable survives temporary radio contention. Older daemons omit it.
   final bool? wirelessDisabled;
@@ -279,6 +285,7 @@ final class ConnectivitySnapshot {
       stopped: j['stopped'] as int?,
       wirelessAvailable: j['wireless_available'] as bool?,
       wirelessDisabled: j['wireless_disabled'] as bool?,
+      projectionEnabled: j['projection_enabled'] as bool?,
       connectResult: result == null
           ? null
           : (

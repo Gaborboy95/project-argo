@@ -13,9 +13,12 @@ import 'dashboard_dock.dart';
 import 'dashboard_app_tray.dart';
 import 'dashboard_app_sheet.dart';
 import 'dashboard_floating_media.dart';
+import '../../features/projection/projection_guidance.dart';
 import 'dashboard_climate.dart';
 import '../../core/audio/audio_service.dart';
 import '../../core/media/media_session_service.dart';
+import '../../features/media/widgets/media_transport_controls.dart';
+import '../../integrations/veloce/vehicle_input_bridge.dart';
 import 'dashboard_panel.dart';
 import 'argo_background.dart';
 
@@ -153,6 +156,10 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    if (widget.environment.services.contains<VehicleInputBridge>()) {
+      _vehicleInput = widget.environment.services.get<VehicleInputBridge>()
+        ..attach(_handleVehicleInput);
+    }
     final modules = widget.environment.moduleRegistry.modules;
     final available = modules.map((m) => m.id).toSet();
     _favorites = _settings
@@ -396,6 +403,7 @@ class _AppShellState extends State<AppShell> {
 
   @override
   void dispose() {
+    _vehicleInput?.detach(_handleVehicleInput);
     unawaited(_camera?.stop());
     unawaited(_automaticSubscription?.cancel());
     _navigationEpoch++;
@@ -446,6 +454,7 @@ class _AppShellState extends State<AppShell> {
                   }
 
                   final panel = _panel;
+                  final route = activeNavigation(_projection?.current)?.$2;
                   final sheetHeight = geometry.dockTop < 360
                       ? geometry.dockTop
                       : geometry.dockTop * .82;
@@ -460,7 +469,10 @@ class _AppShellState extends State<AppShell> {
                           waiting: _waitingSession != null,
                           error: _activationError,
                           bottomOverlayHeight: geometry.mediaSafeHeight,
-                          child: _buildContent(modules),
+                          child: ExcludeFocus(
+                            excluding: _modal,
+                            child: _buildContent(modules),
+                          ),
                         ),
                       ),
                       if (_modal)
@@ -514,6 +526,20 @@ class _AppShellState extends State<AppShell> {
                             ),
                           ),
                         ),
+                      if (_home &&
+                          !_mediaVisible &&
+                          !_reverseOwnsPresentation &&
+                          panel == null &&
+                          route != null)
+                        Positioned(
+                          left: constraints.maxWidth * .025,
+                          right: constraints.maxWidth * .025,
+                          bottom:
+                              geometry.dockHeight +
+                              DashboardGeometry.mediaEdgeGap,
+                          height: geometry.closedMediaHeight,
+                          child: DashboardNavigationCard(route),
+                        ),
                       Positioned(
                         key: const ValueKey('floating-media-slot'),
                         left: constraints.maxWidth * .025,
@@ -532,6 +558,9 @@ class _AppShellState extends State<AppShell> {
                                   _panel == 'media'),
                           maintainState: true,
                           child: DashboardFloatingMedia(
+                            guidance: (_home || _panel == 'media')
+                                ? route
+                                : null,
                             onDevices:
                                 services.contains<DeviceConnectionService>() &&
                                     byId.containsKey('settings')
@@ -684,6 +713,101 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  VehicleInputBridge? _vehicleInput;
+  bool _pairingBlocked = false;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _pairingBlocked = ProjectionInputScope.blockedOf(context);
+  }
+
+  Future<void> _handleVehicleInput(
+    VehicleInputAction action,
+    int detents,
+  ) async {
+    if (!mounted ||
+        _reverseOwnsPresentation ||
+        _pairingBlocked ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    final services = widget.environment.services;
+    if (action == VehicleInputAction.cycleSession) {
+      if (!_modal &&
+          _automaticOwner == null &&
+          widget.environment.moduleRegistry.modules[_selectedIndex].id !=
+              'camera' &&
+          services.contains<DeviceConnectionService>()) {
+        await services.get<DeviceConnectionService>().cycleProjectionSession();
+      }
+      return;
+    }
+    if (action == VehicleInputAction.next ||
+        action == VehicleInputAction.previous ||
+        action == VehicleInputAction.playPause) {
+      if (!services.contains<MediaSessionService>()) return;
+      final media = services.get<MediaSessionService>();
+      final source = media.current.activeSource;
+      final command = action == VehicleInputAction.playPause
+          ? mediaPrimaryCommand(source)
+          : action.name;
+      if (source != null &&
+          command != null &&
+          source.commands.contains(command)) {
+        await media.command(source.id, command);
+      }
+      return;
+    }
+
+    final owner = _modal ? null : _shortcutOwner;
+    if (owner != null) {
+      if (action == VehicleInputAction.rotary) {
+        await _projection!.sendRotary(owner.id, detents);
+      } else {
+        final button = action == VehicleInputAction.voice
+            ? ProjectionInputButton.voiceAssistant
+            : ProjectionInputButton.values.byName(action.name);
+        await _projection!.sendButton(owner.id, button, pressed: true);
+        await _projection!.sendButton(owner.id, button, pressed: false);
+      }
+      return;
+    }
+    if (action == VehicleInputAction.back) {
+      if (_modal) {
+        _dismissPanel();
+      } else if (!_home) {
+        _openApp('home');
+      }
+      return;
+    }
+    final focus = FocusManager.instance.primaryFocus;
+    final scope = FocusScope.of(context);
+    switch (action) {
+      case VehicleInputAction.rotary:
+        for (var i = 0; i < detents.abs(); i++) {
+          final node = FocusManager.instance.primaryFocus ?? scope;
+          final moved = detents.isNegative
+              ? node.previousFocus()
+              : node.nextFocus();
+          if (!moved) break;
+          FocusManager.instance.applyFocusChangesIfNeeded();
+        }
+      case VehicleInputAction.select:
+        if (focus?.context case final target?) {
+          Actions.maybeInvoke(target, const ActivateIntent());
+        }
+      case VehicleInputAction.up:
+      case VehicleInputAction.down:
+      case VehicleInputAction.left:
+      case VehicleInputAction.right:
+        (focus ?? scope).focusInDirection(
+          TraversalDirection.values.byName(action.name),
+        );
+      default:
+        return;
+    }
+  }
+
   ProjectionSession? get _shortcutOwner {
     final snapshot = _projection?.current;
     final session = snapshot?.activeSession;
@@ -819,6 +943,9 @@ class _AppShellState extends State<AppShell> {
     );
     return LayoutBuilder(
       builder: (context, bounds) {
+        final splitGuidance = hasBackdrop && selected.id != 'media'
+            ? activeNavigation(_projection?.current)?.$2
+            : null;
         final splitFraction = hasBackdrop
             ? (bounds.maxHeight > bounds.maxWidth ? .30 : .12)
             : 0.0;
@@ -831,9 +958,12 @@ class _AppShellState extends State<AppShell> {
                 child: ProjectionInputScope(
                   active: _home || hasBackdrop,
                   blocked: _modal || !_home,
-                  child: Builder(
-                    builder: (context) =>
-                        home.builder(context, widget.environment.services),
+                  child: ExcludeFocus(
+                    excluding: !_home,
+                    child: Builder(
+                      builder: (context) =>
+                          home.builder(context, widget.environment.services),
+                    ),
                   ),
                 ),
               ),
@@ -852,7 +982,19 @@ class _AppShellState extends State<AppShell> {
                         label: selected.label,
                         splitFraction: splitFraction,
                         onClose: () => _openApp('home'),
-                        child: pages,
+                        child: Column(
+                          children: [
+                            if (splitGuidance != null)
+                              SizedBox(
+                                height: 48,
+                                child: DashboardNavigationCard(
+                                  splitGuidance,
+                                  singleLine: true,
+                                ),
+                              ),
+                            Expanded(child: pages),
+                          ],
+                        ),
                       )
                     : pages,
               ),

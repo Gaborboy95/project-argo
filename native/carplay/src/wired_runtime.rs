@@ -92,7 +92,23 @@ pub async fn run_with_options<F>(
     options: F,
     pairing_directory: std::path::PathBuf,
     link: LinkClient,
+    stop: watch::Receiver<bool>,
+) -> Result<bool>
+where
+    F: Fn() -> std::io::Result<Options> + Send + 'static,
+{
+    run_selected(options, pairing_directory, link, stop, None, false, None).await
+}
+
+/// A handover pins all device opens to the serial observed before releasing Wi-Fi.
+pub async fn run_selected<F>(
+    options: F,
+    pairing_directory: std::path::PathBuf,
+    link: LinkClient,
     mut stop: watch::Receiver<bool>,
+    serial: Option<&str>,
+    managed_lease: bool,
+    progress: Option<watch::Sender<crate::session_runtime::Progress>>,
 ) -> Result<bool>
 where
     F: Fn() -> std::io::Result<Options> + Send + 'static,
@@ -101,11 +117,13 @@ where
     if *stop.borrow() {
         return Ok(false);
     }
-    ncm::expose_carplay().await?;
+    ncm::expose_phone(serial).await?;
     let prepare = async {
-        for attempt in 0..600 {
-            let _ = ncm::expose_carplay().await;
-            if ncm::select_carplay().await.is_ok() {
+        // A failed cable handover should return to the selected wireless phone.
+        let attempts = if serial.is_some() { 15 } else { 600 };
+        for attempt in 0..attempts {
+            let _ = ncm::expose_phone(serial).await;
+            if ncm::select_phone(serial, managed_lease).await.is_ok() {
                 return Ok::<_, protocol::Error>(());
             }
             if attempt == 0 {
@@ -120,7 +138,7 @@ where
     };
     tokio::select! { result = prepare => result?, _=stopped(&mut stop)=>return Ok(false) }
     let mut bridge = tokio::select! {
-        result = ncm::Bridge::start() => result?,
+        result = ncm::Bridge::start_for(serial) => result?,
         _ = stopped(&mut stop) => return Ok(false),
     };
     eprintln!("Phone USB network ready on {}", bridge.interface);
@@ -128,6 +146,11 @@ where
         let session = owner
             .bind(SocketAddr::V6(bridge.address), pairing_directory)
             .await?;
+        let mut session = if let Some(progress) = progress {
+            session.with_progress(progress)
+        } else {
+            session
+        };
         let configuration = wired::Configuration {
             identity: csm::AccessoryIdentity {
                 name: "Argo".into(),
@@ -150,7 +173,7 @@ where
             },
         };
         let mux = tokio::select! {
-            value = usb_mux::UsbMux::start() => value?,
+            value = usb_mux::UsbMux::start_for(serial) => value?,
             _ = stopped(&mut stop) => return Ok(false),
         };
         eprintln!("Local CarPlay USB multiplexer ready");
@@ -159,9 +182,9 @@ where
                 value = usbmux::open_local_carkit(&mux) => value?,
                 _ = stopped(&mut stop) => return Ok(false),
             };
-            let digest = openssl::sha::sha256(mux.udid.as_bytes());
-            let device_id = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+            let device_id = usb_device_id(&mux.udid);
             let wired_link = link.clone();
+            let temperature = session.enable_vehicle_status();
             session
                 .run_with_metadata(
                     options,
@@ -176,7 +199,10 @@ where
                             configuration,
                             cancel,
                             state,
-                            Some(metadata),
+                            crate::protocol::now_playing::SessionChannels {
+                                metadata: Some(metadata),
+                                outside_temperature: Some(temperature),
+                            },
                         )
                         .await
                         .map_err(|e| e.to_string())
@@ -194,6 +220,32 @@ where
     result
 }
 
+fn usb_device_id(udid: &str) -> String {
+    openssl::sha::sha256(udid.as_bytes())[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub struct CablePhone {
+    pub serial: String,
+    pub id: String,
+}
+
+fn linked_cable(serial: &str, linked: &[String]) -> Option<CablePhone> {
+    let id = usb_device_id(&usb_mux::phone_udid(serial).ok()?);
+    linked.contains(&id).then(|| CablePhone {
+        serial: serial.to_owned(),
+        id,
+    })
+}
+
+/// Read USB inventory only; never open a device or change its configuration here.
+pub async fn attached_linked_phone(linked: &[String]) -> Option<CablePhone> {
+    let phone = ncm::one_phone().await.ok()?;
+    linked_cable(phone.serial_number()?, linked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +253,16 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::{TcpListener, TcpStream, UnixListener};
+
+    #[test]
+    fn handover_matches_only_the_explicit_normalized_usb_identity() {
+        let serial = "000000010000000000000001";
+        let known = vec!["7ef8b163237cef808fbe82ae167a3956".to_owned()];
+        assert_eq!(linked_cable(serial, &known).unwrap().serial, serial);
+        assert!(linked_cable("000000010000000000000002", &known).is_none());
+        assert!(linked_cable(serial, &[]).is_none());
+        assert!(linked_cable("invalid", &known).is_none());
+    }
 
     #[tokio::test]
     async fn airplay_accept_snapshots_latest_options_and_freezes_the_connected_session() {

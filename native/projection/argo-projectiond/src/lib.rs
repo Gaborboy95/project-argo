@@ -9,7 +9,11 @@ pub mod aa_channels;
 pub mod aa_session;
 pub mod aa_tls;
 pub mod aa_wire;
+#[path = "../../../shared/artwork.rs"]
 pub mod artwork;
+#[cfg(unix)]
+#[path = "../../../shared/cluster_video.rs"]
+mod cluster_video;
 pub mod configuration;
 pub mod daemon_state;
 pub mod host_control;

@@ -2,6 +2,9 @@ import 'dart:convert';
 
 import 'package:argo/core/media/media_session_service.dart';
 import 'package:argo/core/projection/projection_service.dart';
+import 'package:argo/core/projection/projection_vehicle_telemetry.dart';
+import 'package:argo/integrations/veloce/veloce_vehicle_data_service.dart';
+import 'package:veloce_lua_core/veloce_lua_core.dart' as veloce;
 import 'package:argo/core/projection/projection_backend.dart';
 import 'package:argo/core/projection/multiplex_projection_backend.dart';
 import 'package:argo/core/projection/projection_models.dart';
@@ -32,6 +35,79 @@ void main() {
     safeInsets: const ProjectionInsets(),
   );
 
+  test(
+    'fresh normalized Veloce values reach a telemetry-capable AA daemon',
+    () async {
+      final bus = veloce.VehicleDataBus();
+      final source = VeloceVehicleDataService(bus);
+      final now = DateTime.now();
+      final transport = _FakeTransport();
+      final backend = AndroidAutoProjectionBackend(
+        socketPath: '/tmp/test.sock',
+        preferences: preferences,
+        diagnostics: DiagnosticsService(),
+        transportFactory: (_) async => transport,
+        vehicleTelemetry: () => ProjectionVehicleSensors.read(source, at: now),
+      );
+      addTearDown(bus.close);
+      addTearDown(backend.close);
+      bus.publish('vehicle.speed_kmh', 36, timestamp: now);
+      bus.publish('engine.rpm', 820, timestamp: now);
+      bus.publish('climate.outside_temperature_c', -3.5, timestamp: now);
+      await backend.start();
+      transport.emit(const ProjectionIpcMessage(ProjectionIpcKind.hello));
+      final hex = File('test/fixtures/projection/ipc_v10_connectivity.hex')
+          .readAsStringSync()
+          .trim();
+      final frame = ProjectionIpcDecoder().add([
+        for (var i = 0; i < hex.length; i += 2)
+          int.parse(hex.substring(i, i + 2), radix: 16),
+      ]).single;
+      transport.emit(frame);
+      final messages = transport.sent.where(
+        (m) => m.kind == ProjectionIpcKind.vehicleTelemetry,
+      );
+      expect(messages, isEmpty);
+      final offered =
+          jsonDecode(utf8.decode(frame.payload)) as Map<String, dynamic>;
+      offered['vehicle_telemetry_available'] = true;
+      transport.emit(
+        ProjectionIpcMessage(
+          ProjectionIpcKind.connectivity,
+          utf8.encode(jsonEncode(offered)),
+        ),
+      );
+      expect(messages.single.payload, [
+        7,
+        0,
+        0,
+        0x27,
+        0x10,
+        0,
+        0x0c,
+        0x83,
+        0x20,
+        0xff,
+        0xff,
+        0xf2,
+        0x54,
+      ]);
+      bus.publish(
+        'engine.rpm',
+        820,
+        timestamp: now.subtract(const Duration(seconds: 4)),
+      );
+      bus.publish('vehicle.speed_kmh', 'unknown', timestamp: now);
+      bus.publish('climate.outside_temperature_c', -300, timestamp: now);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(messages.last.payload, [0]);
+      bus.publish('vehicle.speed.mps', 12.5, timestamp: now);
+      expect(
+        ProjectionVehicleSensors.read(source, at: now).speedMmPerSecond,
+        12500,
+      );
+    },
+  );
   test(
     'IPC v10 connectivity is independent of AA readiness and closes truthfully',
     () async {
@@ -357,6 +433,46 @@ void main() {
       expect(metadata.navigation?.distanceMeters, 350);
       expect(metadata.navigation?.destination, 'Central station');
       expect(metadata.navigation?.eta, '11:45');
+      expect(metadata.navigation!.lanes, isEmpty);
+      final offerHex = File('test/fixtures/projection/ipc_v10_connectivity.hex')
+          .readAsStringSync()
+          .trim();
+      final snapshot = ProjectionIpcDecoder().add([
+        for (var i = 0; i < offerHex.length; i += 2)
+          int.parse(offerHex.substring(i, i + 2), radix: 16),
+      ]).single;
+      final offer =
+          jsonDecode(utf8.decode(snapshot.payload)) as Map<String, dynamic>;
+      expect(
+        transport.sent.where(
+          (m) => m.kind == ProjectionIpcKind.subscribeNavigationLanes,
+        ),
+        isEmpty,
+      );
+      offer['navigation_lanes_available'] = true;
+      transport.emit(
+        ProjectionIpcMessage(
+          ProjectionIpcKind.connectivity,
+          utf8.encode(jsonEncode(offer)),
+        ),
+      );
+      expect(
+        transport.sent.last.kind,
+        ProjectionIpcKind.subscribeNavigationLanes,
+      );
+      transport.emit(
+        _mediaMetadata(navigationStatus: 1, commands: 2047, includeLanes: true),
+      );
+      final lanes = backend.current.sessions.single.metadata!.navigation!.lanes;
+      expect(lanes.map((lane) => lane.arrows), [
+        [(angle: -30, recommended: false)],
+        [(angle: 0, recommended: true), (angle: 90, recommended: false)],
+      ]);
+      transport.emit(_mediaMetadata(navigationStatus: 1, commands: 2047));
+      expect(
+        backend.current.sessions.single.metadata!.navigation!.lanes,
+        lanes,
+      );
       expect(metadata.shortcuts, {
         ProjectionInputButton.openNavigation,
         ProjectionInputButton.openMedia,
@@ -732,6 +848,7 @@ ProjectionIpcMessage _mediaMetadata({
   int revision = 3,
   int commands = 31,
   int navigationStatus = 0,
+  bool includeLanes = false,
   bool received = true,
   String? malformed,
 }) {
@@ -800,6 +917,18 @@ ProjectionIpcMessage _mediaMetadata({
     writer
       ..uint8(1)
       ..uint32(350);
+    if (includeLanes) {
+      writer
+        ..uint8(2)
+        ..uint8(1)
+        ..int16(-30)
+        ..uint8(0)
+        ..uint8(2)
+        ..int16(0)
+        ..uint8(1)
+        ..int16(90)
+        ..uint8(0);
+    }
   }
   var bytes = writer.takeBytes();
   if (malformed == 'truncated') bytes = bytes.sublist(0, bytes.length - 1);

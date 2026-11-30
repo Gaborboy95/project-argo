@@ -457,11 +457,12 @@ where
             eprintln!("CarPlay wireless: discarded {discarded} idle AirPlay connections");
         }
         self.progress.send_replace(Progress::Connecting);
-        let session = self
+        let mut session = self
             .endpoint
             .session()?
             .with_progress(self.progress.clone())
             .with_bluetooth_handover(phone.peer, self.controller.address);
+        let temperature = session.enable_vehicle_status();
         let controller_address = self.controller.address;
         let configuration = wired::Configuration {
             identity: csm::AccessoryIdentity {
@@ -513,7 +514,10 @@ where
                         controller_address,
                         cancel,
                         state,
-                        metadata,
+                        crate::protocol::now_playing::SessionChannels {
+                            metadata: Some(metadata),
+                            outside_temperature: Some(temperature),
+                        },
                         handover.ok_or("Wireless handover bridge unavailable")?,
                         async move {
                             disconnector

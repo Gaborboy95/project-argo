@@ -208,6 +208,7 @@ impl Endpoint {
             media_listener,
             control_listener,
             session,
+            vehicle_temperature: None,
             progress: None,
             handover: None,
             _paths: [video_path, control_path],
@@ -224,6 +225,7 @@ impl Drop for SocketFile {
 }
 
 pub struct Session {
+    vehicle_temperature: Option<watch::Sender<Option<i16>>>,
     media_listener: UnixListener,
     control_listener: UnixListener,
     session: u64,
@@ -234,6 +236,11 @@ pub struct Session {
     endpoint: Endpoint,
 }
 impl Session {
+    pub fn enable_vehicle_status(&mut self) -> watch::Receiver<Option<i16>> {
+        let (tx, rx) = watch::channel(None);
+        self.vehicle_temperature = Some(tx);
+        rx
+    }
     pub fn with_bluetooth_handover(mut self, peer: [u8; 6], controller: [u8; 6]) -> Self {
         self.handover = Some((peer, controller));
         self
@@ -388,6 +395,7 @@ impl Session {
         let mut video_progress = video_rx.clone();
         tasks.spawn(async move {
             let mut connected = false;
+            let mut first_frame = video_progress.borrow().as_ref().map(|video| video.first_frame.clone());
             let mut control_open = true;
             let mut video_open = true;
             loop {
@@ -404,7 +412,16 @@ impl Session {
                     },
                     changed = video_progress.changed(), if !connected && video_open => {
                         if changed.is_err() { video_open = false; continue; }
-                        if video_progress.borrow_and_update().is_some() {
+                        first_frame = video_progress.borrow_and_update().as_ref().map(|video| video.first_frame.clone());
+                    },
+                    delivered = async {
+                        match first_frame.as_mut() {
+                            Some(frame) => frame.wait_for(|ready| *ready).await.is_ok(),
+                            None => std::future::pending().await,
+                        }
+                    }, if !connected => {
+                        first_frame = None;
+                        if delivered {
                             connected = true;
                             if let Some(progress) = &progress { progress.send_replace(Progress::Connected); }
                         }
@@ -439,7 +456,7 @@ impl Session {
                 .map_err(|e| e.to_string())
         });
         let control_listener = self.control_listener;
-        let control = Arc::new(Control::new_with_transport(
+        let mut control = Control::new_with_transport(
             session,
             device_id,
             video_rx.clone(),
@@ -448,7 +465,9 @@ impl Session {
             commands,
             cancel.clone(),
             transport,
-        ));
+        );
+        control.vehicle_temperature = self.vehicle_temperature;
+        let control = Arc::new(control);
         tasks.spawn(async move {
             control
                 .serve(control_listener)

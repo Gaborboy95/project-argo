@@ -53,13 +53,21 @@ final class ManagedApplication {
         if (!buffer.contains(10)) continue;
         final command = utf8.decode(buffer).trim();
         if (command == 'status') {
+          final radio = connectivity?.connectivity;
           client.writeln(
             jsonEncode({
               // Backend availability belongs in the UI; losing projection
               // must not make systemd kill a rendered, controllable app.
               'ready': rendered && !_quitting,
-              'daemonConnected':
-                  connectivity?.connectivity.daemonConnected ?? false,
+              'daemonConnected': radio?.daemonConnected ?? false,
+              'bluetoothController':
+                  radio != null &&
+                      radio.available &&
+                      radio.adapters.any((device) => device.id == radio.adapter)
+                  ? radio.adapter
+                  : null,
+              'wirelessAndroidAutoEnabled': radio?.wirelessRequested,
+              'wirelessWifiAvailable': radio?.wirelessAvailable,
               'invocation': environment['INVOCATION_ID'],
             }),
           );

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../settings/app_setting_keys.dart';
+import '../settings/settings_service.dart';
 import '../vehicle/vehicle_data_service.dart';
 import '../vehicle/vehicle_data_point.dart';
 import '../vehicle/vehicle_signal.dart';
@@ -94,6 +96,7 @@ final class CameraPresentationPolicy {
     this.hold = const Duration(milliseconds: 800),
   });
   final bool sideViews, enabled;
+  bool showCameraInReverse = true;
   final double parkingSpeedMps, speedHysteresisMps;
   final Duration maxAge, hold;
   CameraSignalValue<bool>? reverse, pdc, left, right;
@@ -127,7 +130,7 @@ final class CameraPresentationPolicy {
         knownSpeed &&
         speed!.value <= parkingSpeedMps + (_slow ? speedHysteresisMps : 0);
     CameraPresentationRequest? candidate;
-    if (yes(reverse)) {
+    if (showCameraInReverse && yes(reverse)) {
       candidate = const CameraPresentationRequest('reverse', CameraRole.rear);
     } else if (_slow && yes(pdc)) {
       candidate = const CameraPresentationRequest('pdc', CameraRole.front);
@@ -146,6 +149,7 @@ final class CameraPresentationPolicy {
       _lastCandidate = now;
       return candidate;
     }
+    if (_active?.owner == 'reverse' && !showCameraInReverse) _active = null;
     // Expired/unknown signals cannot indefinitely renew a presentation request.
     // Hazards immediately end side requests instead of alternating left/right.
     if (_active?.owner.startsWith('indicator') == true &&
@@ -165,7 +169,18 @@ final class CameraPresentationService {
   CameraPresentationService(
     VehicleDataService vehicle, {
     CameraPresentationPolicy? policy,
+    SettingsService? settings,
   }) : policy = policy ?? CameraPresentationPolicy() {
+    if (settings != null) {
+      final key = AppSettingKeys.showCameraInReverse;
+      this.policy.showCameraInReverse = settings.get(key);
+      _subscriptions.add(
+        settings.changes.where((change) => change.keyId == key.id).listen((_) {
+          this.policy.showCameraInReverse = settings.get(key);
+          _evaluate();
+        }),
+      );
+    }
     _watch(
       vehicle,
       CameraVehicleSignals.reverse,

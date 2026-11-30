@@ -13,6 +13,7 @@ const _id = 'bluetooth:AA:00:00:00:00:01';
 
 DeviceHubDevice phone({
   String name = 'My phone',
+  String address = 'AA:00:00:00:00:01',
   ProjectionProtocol? protocol = ProjectionProtocol.carPlay,
   bool bluetoothOnly = false,
   bool paired = true,
@@ -23,13 +24,13 @@ DeviceHubDevice phone({
   bool audioSource = false,
   bool mediaConnected = false,
 }) => DeviceHubDevice(
-  id: _id,
+  id: 'bluetooth:$address',
   name: name,
-  identifier: 'AA:00:00:00:00:01',
-  address: 'AA:00:00:00:00:01',
-  endpoints: const [
-    ConnectivityDevice('hci0/AA:00:00:00:00:01', 'My phone', true, false),
-    ConnectivityDevice('hci2/AA:00:00:00:00:01', 'My phone', true, false),
+  identifier: address,
+  address: address,
+  endpoints: [
+    ConnectivityDevice('hci0/$address', name, paired, connected),
+    ConnectivityDevice('hci2/$address', name, paired, connected),
   ],
   sessions: [
     if (projecting)
@@ -88,6 +89,126 @@ Future<void> tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('a wireless setup failure stays with the affected phone', (
+    tester,
+  ) async {
+    const detail = 'Install the projection firewall helper before Connect';
+    final hub = _Hub()
+      ..devices = [
+        phone(protocol: ProjectionProtocol.androidAuto),
+        phone(
+          protocol: ProjectionProtocol.androidAuto,
+          address: 'AA:00:00:00:00:02',
+        ),
+      ]
+      ..connectivity = const ConnectivitySnapshot(
+        selected: 'hci0/AA:00:00:00:00:01',
+        phase: 'failed',
+        detail: detail,
+      );
+    await tester.pumpWidget(_page(hub));
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey(_id)),
+        matching: find.text(detail),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(detail), findsOneWidget);
+    expect(find.text('Android Auto · Connection failed'), findsOneWidget);
+    expect(find.text('Android Auto · Disconnected'), findsOneWidget);
+    hub.connectivity = const ConnectivitySnapshot(phase: 'preparing');
+    hub.events.add(null);
+    await tester.pump();
+    expect(find.text(detail), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await hub.events.close();
+  });
+
+  testWidgets('scan updates keep the pressed pair button on the same phone', (
+    tester,
+  ) async {
+    final first = phone(
+      name: 'First',
+      address: '99:00:00:00:00:00',
+      paired: false,
+    );
+    final target = phone(paired: false);
+    final anonymous = phone(
+      name: '00-00-00-00-00-01',
+      address: '00:00:00:00:00:01',
+      paired: false,
+    );
+    final named = phone(
+      name: 'New phone',
+      address: anonymous.identifier,
+      paired: false,
+    );
+    final hub = _Hub()
+      ..pairingProtocol = ProjectionProtocol.androidAuto
+      ..devices = [first, target, anonymous];
+    await tester.pumpWidget(_page(hub));
+    final hidden = find.byKey(ValueKey(anonymous.id));
+    expect(hidden, findsNothing);
+    final pair = find.byKey(const ValueKey('device-pair:$_id'));
+    await tester.ensureVisible(pair);
+    await tester.pumpAndSettle();
+    final position = tester.getCenter(pair);
+    final finger = await tester.startGesture(position);
+    // One device disappears, another acquires a name, and the source order changes.
+    hub.devices = [named, target];
+    hub.events.add(null);
+    await tester.pump();
+    expect(hidden, findsOneWidget);
+    expect(tester.getCenter(pair), position);
+    expect(find.text('No longer nearby'), findsOneWidget);
+    final unavailable = find.byKey(ValueKey('device-pair:${first.id}'));
+    expect(tester.widget<FilledButton>(unavailable).onPressed, isNull);
+    expect(tester.getTopLeft(hidden).dy, greaterThan(position.dy));
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(hub.actions, [('pair', _id)]);
+    hub.pairingProtocol = null;
+    hub.events.add(null);
+    await tester.pump();
+    expect(find.text('No longer nearby'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await hub.events.close();
+  });
+
+  testWidgets(
+    'show all reveals address aliases and empty names until names arrive',
+    (tester) async {
+      const address = 'AB:12:34:56:78:90';
+      final addressOnly = phone(
+        name: address.replaceAll(':', '-'),
+        address: address,
+      );
+      final blank = phone(name: ' ');
+      final hub = _Hub()..devices = [addressOnly, blank];
+      await tester.pumpWidget(_page(hub));
+      final toggle = find.byKey(const ValueKey('show-all-bluetooth-devices'));
+      final addressRow = find.byKey(ValueKey(addressOnly.id));
+      final blankRow = find.byKey(ValueKey(blank.id));
+      expect(addressRow, findsNothing);
+      expect(blankRow, findsNothing);
+      await tap(tester, toggle);
+      expect(addressRow, findsOneWidget);
+      expect(blankRow, findsOneWidget);
+      await tap(tester, toggle);
+      expect(addressRow, findsNothing);
+      expect(blankRow, findsNothing);
+      hub.devices = [phone(name: 'iPhone', address: address), blank];
+      hub.events.add(null);
+      await tester.pump();
+      expect(find.text('iPhone'), findsOneWidget);
+      expect(blankRow, findsNothing);
+      expect(hub.actions, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await hub.events.close();
+    },
+  );
+
   testWidgets(
     'a Bluetooth music phone can complete its audio connection without exposing unsupported headset actions',
     (tester) async {
@@ -511,6 +632,14 @@ class _Hub implements DeviceConnectionService {
   String selectedId = _id;
   @override
   bool autoConnect = true;
+  @override
+  bool showAllBluetoothDevices = false;
+  @override
+  Future<void> setShowAllBluetoothDevices(bool value) async {
+    showAllBluetoothDevices = value;
+    events.add(null);
+  }
+
   @override
   ProjectionProtocol? pairingProtocol;
   @override

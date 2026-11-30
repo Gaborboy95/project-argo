@@ -2,6 +2,7 @@ import 'dart:io';
 
 import '../../core/audio/audio_backend.dart';
 import '../../core/audio/audio_backend_type.dart';
+import '../../core/audio/in_memory_audio_backend.dart';
 import 'pipewire_audio_backend.dart';
 
 AudioBackend selectAudioBackend({
@@ -11,6 +12,11 @@ AudioBackend selectAudioBackend({
 }) {
   final type = AudioBackendType.fromEnvironment(environment);
   return switch (type) {
+    AudioBackendType.memory => InMemoryAudioBackend(
+      equalizer: false,
+      outputSelection: false,
+      perSourceRouting: false,
+    ),
     AudioBackendType.disabled => const DisabledAudioBackend(),
     AudioBackendType.pipewire => _pipeWire(
       isLinux: isLinux ?? Platform.isLinux,

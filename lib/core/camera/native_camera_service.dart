@@ -82,7 +82,9 @@ final class NativeCameraService implements CameraService, BasicCameraControl {
   Future<void> initialize() => _initializing ??= _initialize();
   Future<void> _initialize() async {
     try {
-      final bundle = _environment['ARGO_WIRELESS_BUNDLE'];
+      final bundle =
+          _environment['ARGO_CAMERA_BUNDLE'] ??
+          _environment['ARGO_WIRELESS_BUNDLE'];
       if (bundle == null) {
         throw StateError('Selected release has no camera assets');
       }

@@ -7,6 +7,35 @@ import 'package:argo/core/projection/projection_types.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('the background receiver loses its grant before the foreground phone gains it', () async {
+    final events = <String>[];
+    final aa = _Backend(ProjectionProtocol.androidAuto, events: events)
+      ..foregroundSupported = true;
+    final cp = _Backend(ProjectionProtocol.carPlay, events: events)
+      ..foregroundSupported = true;
+    final mux = MultiplexProjectionBackend([aa, cp]);
+    addTearDown(mux.close);
+    await mux.start();
+    await Future<void>.delayed(Duration.zero);
+    expect(events, contains('carPlay.foreground.false'));
+    expect(events, contains('androidAuto.foreground.true'));
+    final target = mux.current.sessions.singleWhere(
+      (s) => s.device.protocol == ProjectionProtocol.carPlay,
+    );
+    events.clear();
+    await mux.activate(target.id);
+    expect(
+      events.indexOf('androidAuto.foreground.false'),
+      greaterThanOrEqualTo(0),
+    );
+    expect(
+      events.indexOf('androidAuto.foreground.false'),
+      lessThan(events.indexOf('carPlay.foreground.true')),
+    );
+    expect(mux.current.activeSessionId, target.id);
+    expect(mux.current.sessions, hasLength(2));
+  });
+
   test('requires a distinct, known protocol for every adapter', () {
     expect(() => MultiplexProjectionBackend([]), throwsArgumentError);
     final first = _Backend(ProjectionProtocol.androidAuto);
@@ -383,7 +412,16 @@ final class _Fixture {
       facade.current.sessions.singleWhere((s) => s.device.protocol == protocol);
 }
 
-final class _Backend implements ProjectionBackend {
+final class _Backend implements ProjectionBackend, ProjectionForegroundControl {
+  @override
+  bool foregroundSupported = false;
+  @override
+  void manageForeground() {}
+  @override
+  Future<void> setForeground(String sessionId, bool selected) async {
+    events.add('${protocol.name}.foreground.$selected');
+  }
+
   _Backend(this.protocol, {List<String>? events})
     : events = events ?? [],
       current = _snapshot(protocol);

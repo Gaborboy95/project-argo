@@ -24,3 +24,10 @@ abstract interface class ProjectionBackend {
   Future<void> setAudioGain(String sessionId, String streamId, double gain);
   Future<void> close();
 }
+
+/// Native receivers negotiate this optional extension before retaining a second phone.
+abstract interface class ProjectionForegroundControl {
+  bool get foregroundSupported;
+  void manageForeground();
+  Future<void> setForeground(String sessionId, bool selected);
+}

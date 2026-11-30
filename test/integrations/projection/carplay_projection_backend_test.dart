@@ -1,4 +1,7 @@
 import 'dart:convert';
+
+import 'package:argo/core/projection/projection_vehicle_telemetry.dart';
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -9,6 +12,42 @@ import 'package:argo/integrations/projection/carplay_projection_backend.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('temperature follows the current CarPlay contract and clears missing samples', () async {
+    int? temperature = -3500;
+    final fixture = await _MediaFixture.create(
+      vehicleTelemetry: () => (
+        speedMmPerSecond: 9000,
+        rpmMilli: null,
+        temperatureMilliCelsius: temperature,
+      ),
+    );
+    addTearDown(fixture.close);
+    await fixture.backend.start();
+    final sent = fixture.requests.where((r) => r['action'] == 'vehicle_status');
+    expect(sent, isEmpty);
+    fixture.status['vehicle_status_available'] = true;
+    await fixture.backend.activate('7');
+    expect(sent.single, {
+      'action': 'vehicle_status',
+      'session': 7,
+      'outside_temperature_c': -4,
+    });
+    await fixture.backend.activate('7');
+    expect(sent, hasLength(1));
+    temperature = null;
+    await fixture.backend.activate('7');
+    expect(sent.last, {
+      'action': 'vehicle_status',
+      'session': 7,
+      'outside_temperature_c': null,
+    });
+    fixture.replaceSession(8);
+    await fixture.waitUntil(
+      () => fixture.backend.current.sessions.singleOrNull?.id == '8',
+    );
+    expect(sent.last['session'], 8);
+  });
+
   test('plugging a real mic into an active silence session preserves video and audio', () async {
     String? microphone = '';
     final fixture = await _MediaFixture.create(
@@ -289,42 +328,80 @@ void main() {
       fixture.requests.where((r) => r['command'] == 'navigationGuidance'),
       hasLength(1),
     );
-    for (final zoom in [ProjectionInputButton.zoomIn, ProjectionInputButton.zoomOut]) {
+    for (final zoom in [
+      ProjectionInputButton.zoomIn,
+      ProjectionInputButton.zoomOut,
+    ]) {
       for (final pressed in [true, false]) {
         await backend.sendButton(session.id, zoom, pressed: pressed);
       }
     }
-    expect(fixture.requests.where((r) => r['action'] == 'map_zoom').map((r) => r['zoom_in']), [true, false]);
+    expect(
+      fixture.requests
+          .where((r) => r['action'] == 'map_zoom')
+          .map((r) => r['zoom_in']),
+      [true, false],
+    );
   });
 
-  test('unsupported rotary and non-Siri buttons fail explicitly', () async {
-    final backend = CarPlayProjectionBackend(
-      socketPath: '/tmp/unused-carplay-control',
-    );
-    for (final button in ProjectionInputButton.values) {
-      if ({
-        ProjectionInputButton.voiceAssistant,
-        ProjectionInputButton.navigationGuidance,
-        ProjectionInputButton.zoomIn,
-        ProjectionInputButton.zoomOut,
-        ProjectionInputButton.playPause,
-        ProjectionInputButton.play,
-        ProjectionInputButton.pause,
-        ProjectionInputButton.next,
-        ProjectionInputButton.previous,
-      }.contains(button)) {
-        continue;
-      }
-      for (final pressed in [true, false]) {
+  test(
+    'knob input follows the receiver HID capability and preserves both edges',
+    () async {
+      final fixture = await _MediaFixture.create();
+      addTearDown(fixture.close);
+      final backend = fixture.backend;
+      await backend.start();
+      await expectLater(backend.sendRotary('7', 1), throwsUnsupportedError);
+      await expectLater(
+        backend.sendButton('7', ProjectionInputButton.back, pressed: true),
+        throwsUnsupportedError,
+      );
+      fixture.status['knob'] = true;
+      fixture.replaceSession(8);
+      await fixture.waitUntil(
+        () => backend.current.sessions.any((session) => session.id == '8'),
+      );
+      await backend.sendButton(
+        '8',
+        ProjectionInputButton.select,
+        pressed: true,
+      );
+      await backend.sendRotary('8', -2);
+      await backend.sendButton(
+        '8',
+        ProjectionInputButton.select,
+        pressed: false,
+      );
+      expect(
+        fixture.requests
+            .where((r) => r['action'] == 'knob')
+            .map((r) => [r['session'], r['button'], r['pressed']]),
+        [
+          [8, 'select', true],
+          [8, 'select', false],
+        ],
+      );
+      expect(
+        fixture.requests
+            .where((r) => r['action'] == 'rotary')
+            .single['detents'],
+        -2,
+      );
+      await expectLater(backend.sendRotary('8', 0), throwsRangeError);
+      await expectLater(backend.sendRotary('7', 1), throwsStateError);
+      for (final button in [
+        ProjectionInputButton.phoneAccept,
+        ProjectionInputButton.phoneReject,
+        ProjectionInputButton.home,
+        ProjectionInputButton.openMedia,
+      ]) {
         await expectLater(
-          backend.sendButton('7', button, pressed: pressed),
+          backend.sendButton('8', button, pressed: true),
           throwsUnsupportedError,
         );
       }
-    }
-    await expectLater(backend.sendRotary('7', 1), throwsUnsupportedError);
-    await backend.close();
-  });
+    },
+  );
 
   test('rejects invalid socket and polling configuration', () {
     expect(
@@ -524,6 +601,14 @@ void main() {
       'road': 'Current street',
       'destination': 'Depot',
       'distance_meters': 125,
+      'lanes': [
+        [
+          [0, false],
+        ],
+        [
+          [-90, true],
+        ],
+      ],
       'eta_unix_seconds': 1800000000,
       'destination_offset_minutes': 120,
     };
@@ -532,7 +617,11 @@ void main() {
         fixture.backend.current.sessions.single.metadata?.navigation;
     expect(
       current(),
-      const ProjectionNavigation(
+      ProjectionNavigation(
+        lanes: [
+          ProjectionLane([(angle: 0, recommended: false)]),
+          ProjectionLane([(angle: -90, recommended: true)]),
+        ],
         instruction: 'Turn left',
         road: 'Current street',
         destination: 'Depot',
@@ -659,6 +748,7 @@ class _MediaFixture {
   final sockets = <Socket>[];
   StreamSubscription<Socket>? subscription;
   static Future<_MediaFixture> create({
+    ProjectionVehicleTelemetry Function()? vehicleTelemetry,
     String? Function()? selectedMicrophone,
   }) async {
     final directory = await Directory.systemTemp.createTemp('carplay-media-');
@@ -672,6 +762,7 @@ class _MediaFixture {
       server,
       CarPlayProjectionBackend(
         socketPath: path,
+        vehicleTelemetry: vehicleTelemetry,
         selectedMicrophone: selectedMicrophone,
         pollInterval: const Duration(milliseconds: 50),
       ),
