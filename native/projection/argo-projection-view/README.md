@@ -104,6 +104,11 @@ Locally hiding an ARPM view suppresses IHS submission while continuing to consum
 and decode video, so bounded producer writes cannot disconnect a hidden session.
 This preserves the dependency chain and avoids visibility changes from packets;
 hidden decoding still costs CPU/GPU time. Legacy AA suspend behavior is unchanged.
+The reader receives each encoded picture directly into the GStreamer buffer,
+validates it in place, and passes that buffer to appsrc. The main CarPlay producer
+moves the decrypted picture into its bounded queue. The Android Auto main feed
+passes the reassembled message to its native playback queue with the protocol
+headers skipped in place.
 
 The companion Rust `argo_carplay::media::VideoStream` serializes the same
 description/config/AU records to one same-user native Unix socket. Its queue

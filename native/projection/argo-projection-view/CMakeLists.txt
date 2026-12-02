@@ -59,7 +59,7 @@ if(BUILD_TESTING)
   add_executable(media_contract_test test/media_contract_test.cpp)
   target_compile_features(media_contract_test PRIVATE cxx_std_20)
   target_compile_options(media_contract_test PRIVATE -Wall -Wextra -Werror)
-  target_link_libraries(media_contract_test PRIVATE Threads::Threads)
+  target_link_libraries(media_contract_test PRIVATE Threads::Threads PkgConfig::GSTREAMER)
   add_test(NAME projection_media_contract COMMAND media_contract_test
     "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/arpm-v1.hex")
   add_executable(media_color_test test/media_color_test.cpp)

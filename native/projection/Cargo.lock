@@ -15,6 +15,7 @@ version = "0.1.0"
 dependencies = [
  "argo-audio-ownership",
  "bluer",
+ "bytes",
  "futures-lite",
  "futures-util",
  "gstreamer",

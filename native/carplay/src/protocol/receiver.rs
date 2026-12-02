@@ -1514,7 +1514,7 @@ async fn receive_screen_target(
                 }
                 let stream = output.as_ref().ok_or(Error::State)?;
                 let outcome = stream
-                    .publish(&plain, started.elapsed().as_nanos() as u64, keyframe)
+                    .publish_frame(plain.into(), started.elapsed().as_nanos() as u64, keyframe)
                     .map_err(|_| Error::Malformed)?;
                 if !matches!(outcome, media::PublishOutcome::NeedKeyframe) {
                     if !ready

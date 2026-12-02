@@ -1,10 +1,32 @@
 #pragma once
 
 #include "media_contract.h"
+#include "media_io.h"
+#include <algorithm>
 #include <gst/gst.h>
 #include <gst/video/video.h>
 
 namespace argo::media {
+
+// The header has already passed ParseHeader's size limits. Only the socket
+// payload participates in validation; Annex B parameter sets precede it in appsrc.
+inline GstBuffer* ReadAccessUnit(RecordReader& reader, Validator& validator,
+                                 const Header& header, std::span<const std::uint8_t> prefix) {
+  GstBuffer* buffer = gst_buffer_new_allocate(nullptr, prefix.size() + header.size, nullptr);
+  if (buffer == nullptr) return nullptr;
+  GstMapInfo map{};
+  if (!gst_buffer_map(buffer, &map, GST_MAP_WRITE)) {
+    gst_buffer_unref(buffer);
+    return nullptr;
+  }
+  std::span payload(map.data + prefix.size(), header.size);
+  const bool valid = reader.Read(payload) && validator.Accept(header, payload);
+  if (valid && !prefix.empty()) std::copy(prefix.begin(), prefix.end(), map.data);
+  gst_buffer_unmap(buffer, &map);
+  if (valid) return buffer;
+  gst_buffer_unref(buffer);
+  return nullptr;
+}
 
 inline gchar* Colorimetry(const Description& d) {
   GstVideoColorimetry color{};

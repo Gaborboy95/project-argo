@@ -465,7 +465,7 @@ pub enum Effect {
     Microphone(bool, u64),
     MicrophoneAck(u64, u64),
     MicrophoneStop,
-    Media(u8, Vec<u8>),
+    Media(u8, bytes::Bytes),
     End,
     Metadata(crate::metadata::Update),
 }
@@ -554,6 +554,16 @@ impl Channels {
         }
     }
     pub fn handle(&mut self, channel: u8, id: u16, body: &[u8]) -> Result<Vec<Effect>, String> {
+        self.handle_message(channel, id, bytes::Bytes::copy_from_slice(body))
+    }
+
+    pub fn handle_message(
+        &mut self,
+        channel: u8,
+        id: u16,
+        mut body: bytes::Bytes,
+    ) -> Result<Vec<Effect>, String> {
+        use bytes::Buf;
         let reply = |ch, id, body| Effect::Reply(Reply::new(ch, id, body));
         // Deny an open request normally, but ignore stale frames for a display
         // the head unit did not offer. They cannot affect the main session.
@@ -566,39 +576,41 @@ impl Channels {
                 .sessions
                 .get(&channel)
                 .ok_or("AA media before stream start")?;
-            let data = if id == 0 {
-                body.get(8..).ok_or("short timestamped AA media")?
-            } else {
-                body
-            };
-            if data.len() > 4 * 1024 * 1024 {
+            if id == 0 {
+                if body.len() < 8 {
+                    return Err("short timestamped AA media".into());
+                }
+                body.advance(8);
+            }
+            if body.len() > 4 * 1024 * 1024 {
                 return Err("AA media size limit".into());
             }
-            let mut effects = vec![
-                Effect::Media(channel, data.to_vec()),
-                reply(
-                    channel,
-                    0x8004,
-                    Proto::default().number(1, session).number(2, 1).finish(),
-                ),
-            ];
-            if channel == 3
+            let first_main_frame = channel == 3
                 && self.cluster
                 && !self.main_frame_seen
-                && data.windows(4).any(|w| {
+                && body.windows(4).any(|w| {
                     w[..3] == [0, 0, 1]
                         && if self.video_config == 0 {
                             matches!(w[3] & 31, 1..=5)
                         } else {
                             (w[3] >> 1) & 63 <= 31
                         }
-                })
-            {
+                });
+            let mut effects = vec![
+                Effect::Media(channel, body),
+                reply(
+                    channel,
+                    0x8004,
+                    Proto::default().number(1, session).number(2, 1).finish(),
+                ),
+            ];
+            if first_main_frame {
                 self.main_frame_seen = true;
                 self.request_cluster_focus(&mut effects);
             }
             return Ok(effects);
         }
+        let body = body.as_ref();
         if id == 9 && self.cluster && matches!(channel, CLUSTER_INPUT | CLUSTER_VIDEO) {
             self.open.remove(&channel);
             self.setup.remove(&channel);
@@ -1241,6 +1253,22 @@ impl Channels {
 #[cfg(test)]
 mod media_key_tests {
     #[test]
+    fn media_keeps_the_received_allocation_with_and_without_timestamp() {
+        let mut channels = Channels::new(DisplayConfig::default());
+        channels.sessions.insert(3, 1);
+        for id in [0, 1] {
+            let prefix = if id == 0 { 8 } else { 0 };
+            let mut bytes = vec![0; prefix];
+            bytes.extend_from_slice(&[0, 0, 1, 0x65]);
+            let address = bytes[prefix..].as_ptr();
+            let effects = channels.handle_message(3, id, bytes.into()).unwrap();
+            assert!(
+                matches!(&effects[0], Effect::Media(3, frame) if frame.as_ptr() == address && frame.len() == 4)
+            );
+        }
+    }
+
+    #[test]
     fn cluster_negotiates_separately_and_waits_for_main_picture() {
         let mut channels = Channels::new(DisplayConfig::default());
         channels.handle(0, 5, &[]).unwrap();
@@ -1277,7 +1305,7 @@ mod media_key_tests {
         let bytes = [0, 0, 1, 0x65, 91];
         let frames = channels.handle(CLUSTER_VIDEO, 1, &bytes).unwrap();
         assert!(
-            matches!(frames.as_slice(), [Effect::Media(CLUSTER_VIDEO, b), Effect::Reply(r)] if b==&bytes && r.channel==CLUSTER_VIDEO && r.id==0x8004)
+            matches!(frames.as_slice(), [Effect::Media(CLUSTER_VIDEO, b), Effect::Reply(r)] if b.as_ref()==bytes && r.channel==CLUSTER_VIDEO && r.id==0x8004)
         );
         let stop = channels.handle(CLUSTER_VIDEO, 0x8002, &[]).unwrap();
         assert!(matches!(stop.as_slice(), [Effect::ClusterStopped]));

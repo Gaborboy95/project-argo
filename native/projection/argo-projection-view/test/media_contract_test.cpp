@@ -1,5 +1,5 @@
 #include "../src/media_contract.h"
-#include "../src/media_io.h"
+#include "../src/media_gstreamer.h"
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -16,7 +16,46 @@ std::array<std::uint8_t, 24> DescriptionBytes() {
           0, 0, 0, 0, 0, 0, 0, 42};
 }
 
+bool SocketAccessUnit(bool malformed, bool truncated, bool annex) {
+  auto description = DescriptionBytes();
+  if (annex) description[5] = static_cast<std::uint8_t>(Framing::kAnnexB);
+  Description d;
+  if (!ParseDescription(description, d)) return false;
+  Validator validator(d);
+  const std::vector<std::uint8_t> config = annex
+      ? std::vector<std::uint8_t>{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1}
+      : std::vector<std::uint8_t>{1, 66, 0, 30, 255, 225, 0, 2, 0x67, 1, 1, 0, 2, 0x68, 1};
+  if (!validator.Accept({Kind::kDescription, 0, 24, 0, 0}, description) ||
+      !validator.Accept({Kind::kConfig, 0, static_cast<std::uint32_t>(config.size()), 1, 0}, config)) return false;
+  std::vector<std::uint8_t> frame{0, 0, 0, static_cast<std::uint8_t>(annex ? 1 : 2), 0x65, 1};
+  if (malformed) frame[4] = 0xff;
+  int sockets[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) != 0) return false;
+  const auto size = frame.size() - (truncated ? 1 : 0);
+  const bool sent = write(sockets[0], frame.data(), size) == static_cast<ssize_t>(size);
+  close(sockets[0]);
+  const std::atomic<bool> stop{false};
+  RecordReader reader(sockets[1], stop);
+  reader.BeginRecord();
+  const auto prefix = annex ? std::span(config) : std::span<const std::uint8_t>{};
+  GstBuffer* buffer = ReadAccessUnit(reader, validator, {Kind::kAccessUnit, 3, 6, 2, 0}, prefix);
+  close(sockets[1]);
+  if (buffer == nullptr) return sent && (malformed || truncated);
+  std::vector<std::uint8_t> expected(prefix.begin(), prefix.end());
+  expected.insert(expected.end(), frame.begin(), frame.end());
+  const bool matched = gst_buffer_get_size(buffer) == expected.size() &&
+      gst_buffer_memcmp(buffer, 0, expected.data(), expected.size()) == 0;
+  gst_buffer_unref(buffer);
+  return sent && matched && !malformed && !truncated;
+}
+
 int main(int argc, char** argv) {
+  gst_init(nullptr, nullptr);
+  for (bool annex : {false, true}) {
+    CHECK(SocketAccessUnit(false, false, annex));
+    CHECK(SocketAccessUnit(true, false, annex));
+    CHECK(SocketAccessUnit(false, true, annex));
+  }
   const auto bytes = DescriptionBytes();
   Description d;
   CHECK(ParseDescription(bytes, d));

@@ -14,6 +14,7 @@ linux-usb = ["dep:futures-lite", "dep:nusb"]
 linux-media = ["dep:gstreamer", "dep:gstreamer-app"]
 
 [dependencies]
+bytes = "1"
 openssl = "0.10.75"
 argo-audio-ownership = { path = "../../audio-ownership" }
 nusb = { version = "0.2.7", features = ["tokio"], optional = true }

@@ -407,7 +407,9 @@ async fn run_engine(
             {
                 continue;
             }
-            let effects = match channels.handle(packet.channel, message_id, &body[2..]) {
+            let mut payload = bytes::Bytes::from(body);
+            bytes::Buf::advance(&mut payload, 2);
+            let effects = match channels.handle_message(packet.channel, message_id, payload) {
                 Ok(effects) => effects,
                 Err(error)
                     if channels.cluster
@@ -562,7 +564,7 @@ async fn run_engine(
                     }
                     Effect::Media(crate::aa_channels::CLUSTER_VIDEO, bytes) => {
                         if let Some(feed) = &cluster {
-                            feed.writer.publish(bytes);
+                            feed.writer.publish(bytes.to_vec());
                         }
                     }
                     Effect::Media(3, bytes) => {

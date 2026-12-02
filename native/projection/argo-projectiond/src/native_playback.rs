@@ -4,7 +4,7 @@ use tokio::{io::AsyncWriteExt, net::UnixListener, sync::mpsc, task::JoinHandle};
 
 enum VideoPacket {
     Codec(crate::media::VideoCodec),
-    Data(Vec<u8>),
+    Data(bytes::Bytes),
 }
 pub struct VideoFeed {
     tx: mpsc::Sender<VideoPacket>,
@@ -117,9 +117,9 @@ impl VideoFeed {
             .try_send(VideoPacket::Codec(codec))
             .map_err(|_| "native video codec queue full".into())
     }
-    pub fn push(&self, bytes: Vec<u8>) -> Result<(), String> {
+    pub fn push(&self, bytes: impl Into<bytes::Bytes>) -> Result<(), String> {
         self.tx
-            .try_send(VideoPacket::Data(bytes))
+            .try_send(VideoPacket::Data(bytes.into()))
             .map_err(|_| "native video feed stalled (bounded queue full)".into())
     }
     pub async fn close(&mut self) {
@@ -261,7 +261,7 @@ mod audio {
                 gain,
             })
         }
-        pub fn push(&self, bytes: Vec<u8>) -> Result<(), String> {
+        pub fn push(&self, bytes: impl Into<bytes::Bytes>) -> Result<(), String> {
             if let Some(bus) = self.pipeline.bus() {
                 while let Some(message) = bus.pop() {
                     if let gst::MessageView::Error(e) = message.view() {
@@ -273,7 +273,7 @@ mod audio {
                 return Err("native audio backpressure limit".into());
             }
             self.input
-                .push_buffer(gst::Buffer::from_mut_slice(bytes))
+                .push_buffer(gst::Buffer::from_slice(bytes.into()))
                 .map_err(|e| e.to_string())?;
             Ok(())
         }
@@ -300,7 +300,7 @@ impl AudioPlayback {
     pub fn open(_: u8) -> Result<Self, String> {
         Err("native audio unavailable: build on Linux with --features linux-usb,linux-media".into())
     }
-    pub fn push(&self, _: Vec<u8>) -> Result<(), String> {
+    pub fn push(&self, _: impl Into<bytes::Bytes>) -> Result<(), String> {
         Err("native audio unavailable".into())
     }
     pub fn gain(&self, _: f64) -> Result<(), String> {

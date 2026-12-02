@@ -153,7 +153,6 @@ struct ViewState {
     argo::media::RecordReader reader(media_fd, media_stopping);
     argo::media::Validator validator(media_description);
     std::array<std::uint8_t, argo::media::kHeaderSize> header_bytes{};
-    std::vector<std::uint8_t> payload;
     std::vector<std::uint8_t> annex_configuration;
     bool have_timestamp = false;
     std::uint64_t first_timestamp = 0;
@@ -161,10 +160,10 @@ struct ViewState {
       reader.BeginRecord(!have_timestamp);
       argo::media::Header header;
       if (!reader.Read(header_bytes) || !argo::media::ParseHeader(header_bytes, header)) break;
-      payload.resize(header.size);
-      if (!reader.Read(payload) || !validator.Accept(header, payload)) break;
-      if (header.kind == argo::media::Kind::kDescription) continue;
-      if (header.kind == argo::media::Kind::kConfig) {
+      if (header.kind != argo::media::Kind::kAccessUnit) {
+        std::vector<std::uint8_t> payload(header.size);
+        if (!reader.Read(payload) || !validator.Accept(header, payload)) break;
+        if (header.kind == argo::media::Kind::kDescription) continue;
         if (media_description.framing == argo::media::Framing::kLengthPrefixed) {
           GstBuffer* buffer = gst_buffer_new_allocate(nullptr, payload.size(), nullptr);
           if (buffer == nullptr) break;
@@ -173,18 +172,15 @@ struct ViewState {
           gst_app_src_set_caps(source, caps);
           gst_caps_unref(caps);
           gst_buffer_unref(buffer);
-        } else annex_configuration = payload;
+        } else annex_configuration = std::move(payload);
         continue;
       }
       // AU-aligned parsers must receive parameter sets with the first access
       // unit, never as a standalone picture without VCL data.
-      const std::size_t prefix = !have_timestamp || (header.flags & 2) != 0
-          ? annex_configuration.size() : 0;
-      GstBuffer* buffer = gst_buffer_new_allocate(
-          nullptr, prefix + payload.size(), nullptr);
+      const auto prefix = !have_timestamp || (header.flags & 2) != 0
+          ? std::span<const std::uint8_t>(annex_configuration) : std::span<const std::uint8_t>{};
+      GstBuffer* buffer = argo::media::ReadAccessUnit(reader, validator, header, prefix);
       if (buffer == nullptr) break;
-      if (prefix != 0) gst_buffer_fill(buffer, 0, annex_configuration.data(), prefix);
-      gst_buffer_fill(buffer, prefix, payload.data(), payload.size());
       if (!have_timestamp) {
         first_timestamp = header.timestamp_ns;
         have_timestamp = true;

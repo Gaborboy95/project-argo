@@ -8,6 +8,7 @@
 //! synthetic session occurs here. Only an authenticated native transport owner
 //! may submit negotiated main-screen video to this boundary.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -365,7 +366,7 @@ fn configuration(bytes: &[u8], codec: Codec, framing: Framing) -> Option<usize> 
 }
 
 struct AccessUnit {
-    payload: Arc<[u8]>,
+    payload: Vec<u8>,
     timestamp: u64,
     keyframe: bool,
     discontinuity: bool,
@@ -439,11 +440,20 @@ impl VideoStream {
         timestamp_ns: u64,
         keyframe: bool,
     ) -> Result<PublishOutcome, Error> {
+        self.publish_frame(Cow::Borrowed(payload), timestamp_ns, keyframe)
+    }
+
+    pub(crate) fn publish_frame(
+        &self,
+        payload: Cow<'_, [u8]>,
+        timestamp_ns: u64,
+        keyframe: bool,
+    ) -> Result<PublishOutcome, Error> {
         if payload.is_empty() || payload.len() > ACCESS_UNIT_LIMIT {
             return Err(Error::InvalidAccessUnit);
         }
         let nals = inspect_nals(
-            payload,
+            &payload,
             self.inner.description.codec,
             self.inner.description.framing,
             self.inner.length_bytes,
@@ -471,7 +481,7 @@ impl VideoStream {
         let discontinuity = state.need_keyframe;
         state.need_keyframe = false;
         state.queue.push_back(AccessUnit {
-            payload: Arc::from(payload),
+            payload: payload.into_owned(),
             timestamp: timestamp_ns,
             keyframe,
             discontinuity,
@@ -648,6 +658,16 @@ mod tests {
     }
     fn stream() -> VideoStream {
         VideoStream::new(description(), CONFIG).unwrap()
+    }
+
+    #[test]
+    fn queue_keeps_the_received_frame_allocation() {
+        let stream = stream();
+        let frame = KEY.to_vec();
+        let address = frame.as_ptr();
+        stream.publish_frame(frame.into(), 0, true).unwrap();
+        let state = stream.inner.state.lock().unwrap();
+        assert_eq!(state.queue[0].payload.as_ptr(), address);
     }
 
     #[test]
