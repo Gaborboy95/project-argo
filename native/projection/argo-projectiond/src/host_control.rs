@@ -16,6 +16,7 @@ pub struct SessionConfig {
 }
 #[derive(Clone, Debug)]
 pub enum Command {
+    Connect(String),
     Disconnect(String),
     Activate(String),
     Touch(String, u16, u8, f32, f32),
@@ -213,6 +214,7 @@ impl HostControl {
             return Ok(());
         }
         let command = match message.kind {
+            20 if target.starts_with("android-usb:") => Command::Connect(target),
             21 => Command::Disconnect(target),
             22 => Command::Activate(target),
             23 => Command::Touch(

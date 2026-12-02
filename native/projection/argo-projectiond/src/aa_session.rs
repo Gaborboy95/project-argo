@@ -7,6 +7,7 @@ use crate::{
     daemon_state::{ProjectionRuntimeSnapshot, ProjectionSessionStatus},
     host_control::{Command, HostControl},
     native_playback::{AudioPlayback, SessionMedia, VideoFeed},
+    readiness::{GOODBYE_TIMEOUT, Readiness, StopReason},
     session::AndroidAutoTransport,
 };
 use futures_util::FutureExt;
@@ -102,6 +103,71 @@ async fn send_plain(
 
     Ok(())
 }
+/// Keep the same TLS and fragmentation state while draining in-flight frames.
+async fn goodbye(
+    transport: &mut impl AndroidAutoTransport,
+    tls: &mut AaTls,
+    decoder: &mut PacketDecoder,
+    messages: &mut Messages,
+    stop_navigation: Option<Reply>,
+    reason: StopReason,
+) {
+    let exchange = async {
+        if let Some(stop) = stop_navigation {
+            send(transport, tls, stop).await?;
+        }
+        send(
+            transport,
+            tls,
+            Reply::new(0, 15, Proto::default().number(1, reason as u64).finish()),
+        )
+        .await?;
+        let mut input = [0; 16384];
+        loop {
+            if let Some(packet) = decoder.packet()? {
+                let encrypted = packet.flags & 8 != 0;
+                let data = if encrypted {
+                    tls.receive(&packet.bytes)?
+                } else {
+                    packet.bytes
+                };
+                if let Some(body) = messages.accept(packet.channel, packet.flags, data)?
+                    && encrypted
+                    && packet.channel == 0
+                {
+                    match body.get(..2) {
+                        Some([0, 16]) => return Ok::<(), Failure>(()),
+                        Some([0, 15]) => {
+                            send(transport, tls, Reply::new(0, 16, vec![])).await?;
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
+                tokio::task::yield_now().await;
+            } else {
+                let count = transport.read(&mut input).await.map_err(Failure::from)?;
+                if count == 0 {
+                    return Err(Failure::new(
+                        Kind::TransportLoss,
+                        "phone closed before goodbye acknowledgement",
+                    ));
+                }
+                decoder.push(&input[..count])?;
+            }
+        }
+    };
+    match tokio::time::timeout(GOODBYE_TIMEOUT, exchange).await {
+        Ok(Ok(())) => crate::daemon_log!(Debug, "aa-session", "Android Auto goodbye acknowledged"),
+        Ok(Err(e)) => crate::daemon_log!(Debug, "aa-session", "Android Auto goodbye ended: {e}"),
+        Err(_) => crate::daemon_log!(
+            Debug,
+            "aa-session",
+            "Android Auto goodbye acknowledgement timed out"
+        ),
+    }
+}
+
 pub async fn run(
     transport: &mut impl AndroidAutoTransport,
     control: HostControl,
@@ -215,6 +281,8 @@ async fn run_engine(
         "aa-session",
         "AA authentication complete; awaiting service discovery"
     );
+    let fallback = Readiness::default();
+    let mut stop = readiness.unwrap_or(&fallback).authenticated();
     let socket = config.media_socket.clone().ok_or_else(|| {
         Failure::configuration(
             "ARGO_PROJECTION_MEDIA_SOCKET must name the native video feed socket",
@@ -262,6 +330,19 @@ async fn run_engine(
     loop {
         // Buffered packets must yield to the outer watchdog/cancellation and pings.
         tokio::task::yield_now().await;
+        let reason = *stop.borrow_and_update();
+        if let Some(reason) = reason {
+            goodbye(
+                transport,
+                &mut tls,
+                &mut decoder,
+                &mut messages,
+                channels.stop_navigation(),
+                reason,
+            )
+            .await;
+            return Ok(());
+        }
         if ping_enabled && tokio::time::Instant::now() >= next_ping {
             let payload = liveness.request();
             send_plain(transport, 0, 0x000b, &payload).await?;
@@ -661,6 +742,7 @@ async fn run_engine(
             continue;
         }
         tokio::select! {
+            _ = stop.changed() => {},
             frame = async {media.microphone.as_mut().expect("capture guarded").frame().await}, if media.microphone.is_some() => {microphone_frame=Some(frame);},
             _ = vehicle.changed() => {},
             _ = foreground.changed() => {},
@@ -682,10 +764,7 @@ async fn run_engine(
                 let command=match command {Ok(c)=>c,Err(broadcast::error::RecvError::Lagged(_))=>return Err("projection control queue overflow".into()),Err(_)=>return Ok(())};
                 let reply=match command {
                     Command::Disconnect(target) if target==id=>{
-                        if let Some(stop) = channels.stop_navigation() {
-                            send(transport, &mut tls, stop).await?;
-                        }
-                        send(transport,&mut tls,Reply::new(0,15,Proto::default().number(1,1).finish())).await?;
+                        goodbye(transport, &mut tls, &mut decoder, &mut messages, channels.stop_navigation(), StopReason::UserSelection).await;
                         return Ok(());
                     },
                     Command::MediaKey {session, code, deadline, result} => {

@@ -86,14 +86,16 @@ async fn register_receiver(
     Ok((connections, advertisement))
 }
 
+use crate::readiness::StopReason;
+
 struct Attempt {
     peer: String,
-    cancel: watch::Sender<bool>,
+    cancel: watch::Sender<Option<StopReason>>,
     task: JoinHandle<()>,
 }
 impl Attempt {
-    async fn stop(self) {
-        self.cancel.send_replace(true);
+    async fn stop(self, reason: StopReason) {
+        self.cancel.send_replace(Some(reason));
         let _ = self.task.await;
     }
 }
@@ -189,21 +191,21 @@ pub async fn run(
                 music_cancel.send_modify(|v|*v+=1);
                 let _ = music_requests.try_send(Request { generation:0,device:String::new(),device_generation:0, action:"musicDisconnect".into(), target:String::new(), accept:false, prompt:0 });
                 while requests.try_recv().is_ok() {}
-                if let Some(a) = activity.take() { a.stop().await; }
-                if let Some(d) = discovery.take() { d.stop().await; }
+                if let Some(a) = activity.take() { a.stop(StopReason::PowerDown).await; }
+                if let Some(d) = discovery.take() { d.stop(StopReason::UserSelection).await; }
                 if let Some(p) = pairing.take() { p.abort(); let _ = p.await; }
                 c.state.send_modify(|s| { s.set_projection_enabled(false); s.prompt = None; });
                 c.progress("disabled", "Application disconnected; wireless stopped");
             },
             Ok(crate::host_control::Command::Disconnect(id)) = commands.recv() => {
                 if state.borrow().session.as_ref().is_some_and(|s| s.id == id && id.starts_with("aa-wifi:")) {
-                    if let Some(a) = activity.take() { a.stop().await; }
+                    if let Some(a) = activity.take() { a.stop(StopReason::UserSelection).await; }
                     c.progress("disconnected", "Disconnected. Press Connect for a new attempt.");
                 }
             }
             _ = tick.tick() => {
                 if let Err(e) = tokio::time::timeout(Duration::from_secs(4), bt.refresh()).await.unwrap_or_else(|_| Err("Bluetooth refresh timed out".into())) {
-                    if let Some(a) = activity.take() { a.stop().await; }
+                    if let Some(a) = activity.take() { a.stop(StopReason::UserSelection).await; }
                     c.progress("unavailable", format!("{e}; restart daemon after Bluetooth recovery"));
                     break;
                 }
@@ -233,7 +235,7 @@ pub async fn run(
                 if r.action=="deviceDisconnect" {
                     let target=r.target.clone();
                     if let Some(a)=activity.take() {
-                        if a.peer==target {a.stop().await;c.progress("disconnected","Phone disconnected; Connect starts a new attempt");}
+                        if a.peer==target {a.stop(StopReason::UserSelection).await;c.progress("disconnected","Phone disconnected; Connect starts a new attempt");}
                         else {activity=Some(a);}
                     }
                     let cleanup=async {
@@ -263,8 +265,8 @@ pub async fn run(
                     host.projection_enabled.send_replace(false);
                     c.state.send_modify(|s|{s.set_projection_enabled(false);s.stopped=None;});
                     c.progress("cleanup","Stopping projection, Bluetooth and audio before application exit");
-                    if let Some(a)=activity.take(){a.stop().await;}
-                    if let Some(d)=discovery.take(){d.stop().await;}
+                    if let Some(a)=activity.take(){a.stop(StopReason::PowerDown).await;}
+                    if let Some(d)=discovery.take(){d.stop(StopReason::UserSelection).await;}
                     if let Some(p)=pairing.take(){p.abort();let _=p.await;}
                     bt.respond(c.state.borrow().prompt.as_ref().map_or(0,|p|p.id),false);
                     let stop = async {
@@ -309,10 +311,10 @@ pub async fn run(
         }
     }
     if let Some(a) = activity {
-        a.stop().await;
+        a.stop(StopReason::PowerDown).await;
     }
     if let Some(d) = discovery {
-        d.stop().await;
+        d.stop(StopReason::UserSelection).await;
     }
     if let Some(p) = pairing {
         p.abort();
@@ -436,7 +438,7 @@ async fn process_request(
         }
         "discover" => {
             if let Some(d) = discovery.take() {
-                d.stop().await;
+                d.stop(StopReason::UserSelection).await;
             }
             if r.accept {
                 let adapter = bt
@@ -446,7 +448,7 @@ async fn process_request(
                 if !adapter.is_powered().await.map_err(|e| e.to_string())? {
                     return Err("Bluetooth adapter is off; enable it in desktop settings".into());
                 }
-                let (cancel, mut cancelled) = watch::channel(false);
+                let (cancel, mut cancelled) = watch::channel(None);
                 let ctl = c.clone();
                 let advertise_aa = activity.is_none()
                     && *host.projection_enabled.borrow()
@@ -532,7 +534,7 @@ async fn process_request(
             c.state.send_modify(|s| s.set_wireless_enabled(r.accept));
             if !r.accept {
                 if let Some(a) = activity.take() {
-                    a.stop().await;
+                    a.stop(StopReason::UserSelection).await;
                 }
                 c.progress(
                     "disabled",
@@ -548,7 +550,7 @@ async fn process_request(
             let stop_projection =
                 disconnect || activity.as_ref().is_some_and(|a| a.peer == r.target);
             if stop_projection && let Some(a) = activity.take() {
-                a.stop().await;
+                a.stop(StopReason::UserSelection).await;
             }
             if r.action == "forget" {
                 let device = bt.device(&r.target)?;
@@ -621,7 +623,7 @@ async fn process_request(
                 return Err("Selected phone is no longer paired".into());
             }
             let permit = host.session_lease.clone().try_acquire_owned().map_err(|_| "Another projection transport owns the session. Disconnect it explicitly first.")?;
-            let (cancel, cancelled) = watch::channel(false);
+            let (cancel, cancelled) = watch::channel(None);
             let (bt, host, state) = (bt.clone(), host.clone(), state.clone());
             let peer = config.selected.clone();
             let task = tokio::spawn(async move {
@@ -647,24 +649,23 @@ async fn process_request(
 
 pub(crate) async fn run_until_end(
     readiness: &crate::readiness::Readiness,
-    cancel: &mut watch::Receiver<bool>,
+    cancel: &mut watch::Receiver<Option<StopReason>>,
     operation: impl std::future::Future<Output = Result<(), Failure>>,
 ) -> Result<(), Failure> {
-    if *cancel.borrow() {
-        return Err(Failure::cancelled());
-    }
     tokio::select! { biased;
-        _ = cancel.changed() => Err(Failure::cancelled()),
         _ = readiness.setup_deadline() => Err(Failure::timeout("Wireless overall setup deadline expired")),
-        result = operation => result,
+        result = readiness.until_cancelled(cancel, operation) => result.unwrap_or_else(|| Err(Failure::cancelled())),
     }
 }
 
-pub(crate) async fn retry_backoff(cancel: &mut watch::Receiver<bool>, attempt: u32) -> bool {
-    if *cancel.borrow() {
+pub(crate) async fn retry_backoff(
+    cancel: &mut watch::Receiver<Option<StopReason>>,
+    attempt: u32,
+) -> bool {
+    if cancel.borrow().is_some() {
         return false;
     }
-    tokio::select! { biased; _ = cancel.changed() => false, _ = tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))) => !*cancel.borrow() }
+    tokio::select! { biased; _ = cancel.changed() => false, _ = tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))) => cancel.borrow().is_none() }
 }
 fn cleanup_failure(result: Result<(), Failure>, message: String) -> Failure {
     let mut failure = result
@@ -681,10 +682,10 @@ async fn reconnect(
     selected: String,
     interface: String,
     band: ApBand,
-    mut cancel: watch::Receiver<bool>,
+    mut cancel: watch::Receiver<Option<StopReason>>,
 ) {
     for attempt in 0..3 {
-        if *cancel.borrow() {
+        if cancel.borrow().is_some() {
             break;
         }
         if attempt > 0 {
@@ -726,7 +727,7 @@ async fn reconnect(
                 break;
             }
             Err(e) => {
-                let retry = retry_allowed(&e, *cancel.borrow(), attempt);
+                let retry = retry_allowed(&e, cancel.borrow().is_some(), attempt);
                 crate::daemon_log!(
                     Warn,
                     "wireless",
@@ -741,7 +742,7 @@ async fn reconnect(
                     },
                     e.to_string(),
                 );
-                if *cancel.borrow() || !retry {
+                if cancel.borrow().is_some() || !retry {
                     break;
                 }
             }
@@ -797,9 +798,9 @@ async fn attempt_connection(
     selected: &str,
     interface: &str,
     band: ApBand,
-    mut cancel: watch::Receiver<bool>,
+    mut cancel: watch::Receiver<Option<StopReason>>,
 ) -> Result<(), Failure> {
-    if *cancel.borrow() {
+    if cancel.borrow().is_some() {
         return Err(Failure::cancelled());
     }
     if !bt
@@ -1263,7 +1264,7 @@ mod tests {
         let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
             panic!("IPv4 projection listener required");
         };
-        let (cancel, mut cancelled) = watch::channel(false);
+        let (cancel, mut cancelled) = watch::channel(None);
         let (accepted, connected) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             let _lease = lease;
@@ -1284,7 +1285,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(host.session_lease.clone().try_acquire_owned().is_err());
-        cancel.send_replace(true);
+        cancel.send_replace(Some(StopReason::UserSelection));
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(1), task)
                 .await
@@ -1311,7 +1312,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn deadline_cancellation_cleanup_and_fresh_attempt_are_independent() {
-        let (cancel, _) = watch::channel(false);
+        let (cancel, _) = watch::channel(None);
         let mut stale = crate::readiness::Readiness::default();
         for stop in [false, true] {
             let ready = crate::readiness::Readiness::default();
@@ -1331,7 +1332,7 @@ mod tests {
             tokio::task::yield_now().await;
             assert!(path.exists());
             if stop {
-                cancel.send_replace(true);
+                cancel.send_replace(Some(StopReason::UserSelection));
             } else {
                 tokio::time::advance(Duration::from_secs(180)).await;
             }
@@ -1348,7 +1349,7 @@ mod tests {
                 "deadline/cancellation must complete real feed cleanup"
             );
         }
-        cancel.send_replace(false);
+        cancel.send_replace(None);
         let fresh = crate::readiness::Readiness::default();
         stale.establish(); // An earlier session cannot establish its replacement.
         let deadline = tokio::spawn(async move { fresh.setup_deadline().await });
@@ -1360,7 +1361,7 @@ mod tests {
         let mut cancelled = cancel.subscribe();
         let backoff = tokio::spawn(async move { retry_backoff(&mut cancelled, 2).await });
         tokio::task::yield_now().await;
-        cancel.send_replace(true);
+        cancel.send_replace(Some(StopReason::UserSelection));
         assert!(!backoff.await.unwrap());
         assert!(!retry_allowed(
             &Failure::network("wording independent"),

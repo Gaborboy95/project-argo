@@ -642,6 +642,18 @@ async fn early_microphone_requests_and_unavailable_capture_do_not_end_projection
 async fn fresh_vehicle_measurements_reach_a_subscribed_phone_over_tls() {
     exercise_live_session(7, Vec::new()).await;
 }
+#[tokio::test(start_paused = true)]
+async fn wired_user_disconnect_waits_for_an_authenticated_control_ack() {
+    exercise_live_session(8, Vec::new()).await;
+}
+#[tokio::test(start_paused = true)]
+async fn wired_user_disconnect_releases_a_silent_phone_after_deadline() {
+    exercise_live_session(9, Vec::new()).await;
+}
+#[tokio::test(start_paused = true)]
+async fn wired_power_down_acknowledges_a_simultaneous_phone_goodbye() {
+    exercise_live_session(10, Vec::new()).await;
+}
 async fn exercise_live_session(mode: u8, old_response: Vec<u8>) -> Vec<u8> {
     crate::logging::init().unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(500), async {
@@ -734,13 +746,13 @@ async fn exercise_live_session(mode: u8, old_response: Vec<u8>) -> Vec<u8> {
         };
         let engine_control = control.clone();
         let engine_id = id.clone();
-        let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
+        let (cancel, mut cancelled) = tokio::sync::watch::channel(None);
         let task = tokio::spawn(async move {
             let mut transport = MemoryUsb {
                 input,
                 output,
                 tcp,
-                wireless: mode != 0 && mode != 5,
+                wireless: matches!(mode, 1..=4 | 6 | 7),
             };
             let mut media = crate::native_playback::SessionMedia::default();
             let ready = crate::readiness::Readiness::default();
@@ -783,6 +795,38 @@ async fn exercise_live_session(mode: u8, old_response: Vec<u8>) -> Vec<u8> {
         assert_eq!(&auth[4..], [0, 4, 8, 0]);
         phone_send(&mut phone, &phone_tx, 0, 5, vec![]).await;
         assert_eq!(phone_receive(&mut phone, &mut phone_rx).await.1, 6);
+        if matches!(mode, 8..=10) {
+            if mode == 10 {
+                cancel.send_replace(Some(crate::readiness::StopReason::PowerDown));
+            } else {
+                let mut target = crate::ipc::PayloadWriter::default();
+                target.string(&id).unwrap();
+                control.command(&crate::ipc::Message {kind: 21, payload: target.finish()}).unwrap();
+            }
+            assert_eq!(phone_receive(&mut phone, &mut phone_rx).await,
+                (0, 15, vec![8, if mode == 10 { 7 } else { 1 }]));
+            // Plaintext or the same message ID on another channel is not an ACK.
+            phone_tx.send(aa_wire::frame(0, 3, &[0,16]).unwrap()).await.unwrap();
+            phone_send(&mut phone, &phone_tx, 3, 16, vec![]).await;
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            assert!(!task.is_finished());
+            if mode == 10 {
+                phone_send(&mut phone, &phone_tx, 0, 15, vec![8, 1]).await;
+                assert_eq!(phone_receive(&mut phone, &mut phone_rx).await, (0, 16, vec![]));
+                assert_eq!(task.await.unwrap().unwrap_err().kind, crate::failure::Kind::Cancelled);
+            } else {
+                if mode == 8 {
+                    phone_send(&mut phone, &phone_tx, 0, 16, vec![]).await;
+                    let result = tokio::time::timeout(std::time::Duration::from_millis(100), task).await;
+                    assert!(result.expect("acknowledged session ended promptly").unwrap().is_ok());
+                } else {
+                    tokio::time::advance(crate::readiness::GOODBYE_TIMEOUT).await;
+                    assert!(task.await.unwrap().is_ok());
+                }
+            }
+            assert!(!path.exists());
+            return Vec::new();
+        }
         if mode == 7 {
             phone_send(&mut phone, &phone_tx, 1, 7, vec![8,0,16,1]).await;
             assert_eq!(phone_receive(&mut phone, &mut phone_rx).await.1, 8);
@@ -937,7 +981,10 @@ async fn exercise_live_session(mode: u8, old_response: Vec<u8>) -> Vec<u8> {
                 let frame = phone_rx.recv().await.unwrap();
                 let mut late_response = frame[4..].to_vec();
                 late_response[1] = 12;
-                cancel.send_replace(true);
+                cancel.send_replace(Some(crate::readiness::StopReason::PowerDown));
+                assert_eq!(phone_receive(&mut phone, &mut phone_rx).await, (0, 15, vec![8, 7]));
+                assert!(!task.is_finished());
+                phone_send(&mut phone, &phone_tx, 0, 16, vec![]).await;
                 let error = task.await.unwrap().unwrap_err();
                 assert_eq!(error.kind, crate::failure::Kind::Cancelled);
                 assert!(!crate::wireless::retry_allowed(&error, true, 0));
@@ -1013,7 +1060,7 @@ async fn exercise_live_session(mode: u8, old_response: Vec<u8>) -> Vec<u8> {
             let backoff =
                 tokio::spawn(async move { crate::wireless::retry_backoff(&mut stopped, 1).await });
             tokio::task::yield_now().await;
-            stop.send_replace(true);
+            stop.send_replace(Some(crate::readiness::StopReason::UserSelection));
             assert!(
                 !backoff.await.unwrap(),
                 "Disconnect must stop replacement during backoff"

@@ -10,10 +10,13 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use crate::daemon_state::ProjectionRuntimeSnapshot;
-use crate::host_control::HostControl;
+use crate::host_control::{Command, HostControl};
+use crate::readiness::StopReason;
 #[cfg(test)]
 use crate::session::AndroidAutoSessionEngine;
-use crate::session::{AndroidAutoTransport, negotiate_version};
+use crate::session::{
+    AndroidAutoTransport, VersionNegotiationError, VersionResponse, negotiate_version,
+};
 use crate::usb::nusb_backend::{
     UsbAaTransport, is_accessory, is_candidate, request_accessory_mode,
 };
@@ -39,19 +42,39 @@ enum WorkResult {
 
 struct ActiveSession {
     id: DeviceId,
-    cancel: watch::Sender<bool>,
+    cancel: watch::Sender<Option<crate::readiness::StopReason>>,
     task: JoinHandle<()>,
 }
 
 impl ActiveSession {
-    async fn stop(self) {
-        self.cancel.send_replace(true);
+    async fn stop(self, reason: crate::readiness::StopReason) {
+        self.cancel.send_replace(Some(reason));
         let _ = self.task.await;
     }
 }
 
-/// Owns all attempts and transfers. Only hotplug events trigger discovery;
-/// the one deadline below bounds an expected accessory re-enumeration.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Discovery {
+    #[default]
+    Idle,
+    Attached,
+    Selected(String),
+}
+
+impl Discovery {
+    fn claim(
+        &mut self,
+        control: &HostControl,
+    ) -> Option<(Self, tokio::sync::OwnedSemaphorePermit)> {
+        if *self == Self::Idle {
+            return None;
+        }
+        let permit = control.session_lease.clone().try_acquire_owned().ok()?;
+        Some((std::mem::take(self), permit))
+    }
+}
+
+/// Owns USB discovery, explicit connection requests, and the active session.
 pub async fn run(
     state_tx: watch::Sender<ProjectionRuntimeSnapshot>,
     mut shutdown: watch::Receiver<bool>,
@@ -60,56 +83,28 @@ pub async fn run(
     let mut watcher = nusb::watch_devices().map_err(|error| error.to_string())?;
     let (work_tx, mut work_rx) = mpsc::channel(8);
     let mut lifecycle = UsbConnectionStateMachine::default();
-    let mut active_session = None;
+    let mut active_session: Option<ActiveSession> = None;
     let mut probes = JoinSet::new();
     let mut probe: Option<(DeviceId, AbortHandle)> = None;
     // Failed enumerations stay parked even if another phone is subsequently
     // tried. Removal clears the entry; no retry timer can issue AOAP requests.
     let mut attempted = HashSet::new();
     let mut owner = None;
+    let mut commands = control.commands.subscribe();
+    let mut enabled = control.projection_enabled.subscribe();
+    let mut client_closed = control.connectivity.client_closed.subscribe();
+    let mut was_enabled = *enabled.borrow_and_update();
+    let mut discovery = if was_enabled {
+        Discovery::Attached
+    } else {
+        Discovery::Idle
+    };
 
     crate::daemon_log!(
         Info,
         "usb-runtime",
         "argo-projectiond: Linux USB hotplug watching started"
     );
-    let initial = tokio::select! {
-        value = nusb::list_devices() => value,
-        _ = shutdown.changed() => return Ok(()),
-    };
-    match initial {
-        Ok(devices) => {
-            for info in devices {
-                if owner.is_none()
-                    && *control.projection_enabled.borrow()
-                    && (is_candidate(&info) || is_accessory(&info))
-                {
-                    owner = control.session_lease.clone().try_acquire_owned().ok();
-                }
-                if owner.is_none() {
-                    continue;
-                }
-                connected(
-                    info,
-                    &mut lifecycle,
-                    &state_tx,
-                    &work_tx,
-                    &mut active_session,
-                    &mut probes,
-                    &mut probe,
-                    &mut attempted,
-                    &control,
-                );
-            }
-        }
-        Err(error) => crate::daemon_log!(
-            Error,
-            "usb-runtime",
-            "argo-projectiond: initial USB discovery failed: {error}"
-        ),
-    }
-
-    let mut enabled = control.projection_enabled.subscribe();
     let mut cleanup_tick = tokio::time::interval(Duration::from_millis(250));
     let result = loop {
         let deadline = match lifecycle.state() {
@@ -119,12 +114,25 @@ pub async fn run(
         tokio::select! {
             biased;
             _ = shutdown.changed() => break Ok(()),
-            _ = enabled.changed() => {
-                if *enabled.borrow_and_update(){continue;}
-                if let Some(session)=active_session.take(){session.stop().await;}
-                if let Some((_,handle))=probe.take(){handle.abort();}
+            retired_client = gate_changed(&mut enabled, &mut client_closed) => {
+                let current = *enabled.borrow_and_update();
+                if current == was_enabled && !retired_client { continue; }
+                was_enabled = current;
+                discovery = if current { Discovery::Attached } else { Discovery::Idle };
+                if current && !retired_client { continue; }
+                if let Some(session) = active_session.take() {
+                    if !session.task.is_finished() && session.cancel.borrow().is_none() {
+                        attempted.remove(&session.id);
+                    }
+                    session.stop(StopReason::PowerDown).await;
+                }
+                if let Some((id, handle)) = probe.take() && !handle.is_finished() {
+                    attempted.remove(&id);
+                    handle.abort();
+                }
                 probes.abort_all();while probes.join_next().await.is_some(){}
                 while let Ok(result)=work_rx.try_recv(){handle_work_result(result,&mut lifecycle,&state_tx);}
+                lifecycle.reset();
                 owner.take();
             },
             _ = cleanup_tick.tick() => {
@@ -137,6 +145,45 @@ pub async fn run(
                 }
                 if owner.is_some() && active_session.is_none() && probes.is_empty() && work_rx.is_empty()
                     && !matches!(lifecycle.state(), UsbConnectionState::WaitingForAccessory { .. }) { owner.take(); }
+                // Retain a selected Connect across lease contention. Once another
+                // session replaces its snapshot it is no longer the same intent.
+                if let Discovery::Selected(id) = &discovery && !reconnectable(&state_tx.borrow(), id) {
+                    discovery = Discovery::Idle;
+                }
+                if owner.is_none() && *enabled.borrow() && let Some((request, permit)) = discovery.claim(&control) {
+                    let inventory = tokio::select! { biased;
+                        _ = shutdown.changed() => break Ok(()),
+                        result = nusb::list_devices() => result,
+                    };
+                    match inventory {
+                        Ok(mut devices) if *enabled.borrow() => {
+                            let selected = devices.find(|info| {
+                                (is_candidate(info) || is_accessory(info)) && match &request {
+                                    Discovery::Selected(id) => usb_id(info.id()) == *id,
+                                    _ => !attempted.contains(&info.id()),
+                                }
+                            });
+                            if let Some(info) = selected {
+                                owner = Some(permit);
+                                if matches!(request, Discovery::Selected(_)) {
+                                    lifecycle.reset();
+                                    attempted.remove(&info.id());
+                                }
+                                connected(info, &mut lifecycle, &state_tx, &work_tx, &mut active_session,
+                                    &mut probes, &mut probe, &mut attempted, &control);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            if matches!(request, Discovery::Selected(_)) {
+                                let detail = format!("USB discovery failed: {e}; press Connect to retry");
+                                control.connectivity.progress("failed", detail.clone());
+                                publish_failure(&state_tx, detail);
+                            }
+                            crate::daemon_log!(Warn, "usb-runtime", "USB discovery failed: {e}");
+                        }
+                    }
+                }
             },
             event = watcher.next() => match event {
                 Some(HotplugEvent::Connected(info)) => {
@@ -147,7 +194,17 @@ pub async fn run(
                 },
                 Some(HotplugEvent::Disconnected(id)) => {
                     attempted.remove(&id);
-                    if owner.is_none() { lifecycle.removed(&format!("{id:?}")); continue; }
+                    if owner.is_none() {
+                        lifecycle.removed(&format!("{id:?}"));
+                        state_tx.send_if_modified(|s| {
+                            if s.device.as_ref().is_some_and(|d| d.id == usb_id(id)) {
+                                *s = ProjectionRuntimeSnapshot::default();
+                                return true;
+                            }
+                            false
+                        });
+                        continue;
+                    }
                     let waiting = matches!(lifecycle.state(), UsbConnectionState::WaitingForAccessory { .. });
                     if lifecycle.removed(&format!("{id:?}")) {
                         if waiting {
@@ -156,7 +213,7 @@ pub async fn run(
                             if probe.as_ref().is_some_and(|(current, _)| *current == id)
                                 && let Some((_, handle)) = probe.take() { handle.abort(); }
                             if active_session.as_ref().is_some_and(|session| session.id == id)
-                                && let Some(session) = active_session.take() { session.stop().await; }
+                                && let Some(session) = active_session.take() { session.stop(StopReason::PowerDown).await; }
                             state_tx.send_replace(ProjectionRuntimeSnapshot::default());
                             owner.take();
                             crate::daemon_log!(Info, "usb-runtime", "Android Auto USB device removed; session cleared");
@@ -167,6 +224,18 @@ pub async fn run(
             },
             Some(result) = work_rx.recv() => { if owner.is_some() { handle_work_result(result, &mut lifecycle, &state_tx); } },
             _ = probes.join_next(), if !probes.is_empty() => {},
+            Ok(command) = commands.recv() => match command {
+                Command::Connect(target) if *enabled.borrow() && reconnectable(&state_tx.borrow(), &target) => {
+                    discovery = Discovery::Selected(target);
+                }
+                Command::Disconnect(target) if state_tx.borrow().session.as_ref().is_some_and(|s| s.id == target) => {
+                    discovery = Discovery::Idle;
+                    if let Some(session) = &active_session {
+                        session.cancel.send_replace(Some(StopReason::UserSelection));
+                    }
+                }
+                _ => {}
+            },
             _ = wait_for_deadline(deadline) => {
                 if lifecycle.expire_accessory_wait(Instant::now()) {
                     let reason = "timed out waiting for Android accessory re-enumeration";
@@ -184,12 +253,23 @@ pub async fn run(
     work_rx.close();
     probes.shutdown().await;
     if let Some(session) = active_session {
-        session.stop().await;
+        session.stop(StopReason::PowerDown).await;
     }
     if owner.is_some() {
         state_tx.send_replace(ProjectionRuntimeSnapshot::default());
     }
     result
+}
+
+// A new client may enable projection before USB polls the old client's disable.
+async fn gate_changed(
+    enabled: &mut watch::Receiver<bool>,
+    client_closed: &mut watch::Receiver<u64>,
+) -> bool {
+    tokio::select! { biased;
+        _ = client_closed.changed() => true,
+        _ = enabled.changed() => false,
+    }
 }
 
 async fn wait_for_deadline(deadline: Option<Instant>) {
@@ -331,6 +411,21 @@ fn handle_work_result(
     }
 }
 
+async fn usb_version(
+    transport: &mut impl AndroidAutoTransport,
+) -> Result<VersionResponse, VersionNegotiationError> {
+    tokio::time::timeout(SETUP_TIMEOUT, negotiate_version(transport))
+        .await
+        .unwrap_or_else(|_| {
+            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "VersionResponse timeout").into())
+        })
+}
+
+fn stale_accessory(error: &VersionNegotiationError) -> bool {
+    matches!(error, VersionNegotiationError::UnexpectedFrame)
+        || matches!(error, VersionNegotiationError::Transport(e) if e.kind() == std::io::ErrorKind::TimedOut)
+}
+
 fn start_session(
     info: DeviceInfo,
     key: UsbDeviceKey,
@@ -339,11 +434,14 @@ fn start_session(
     state: watch::Sender<ProjectionRuntimeSnapshot>,
 ) -> ActiveSession {
     let id = info.id();
-    let (cancel, mut cancelled) = watch::channel(false);
+    let (cancel, mut cancelled) = watch::channel(None);
     let task = tokio::spawn(async move {
         let opened = tokio::select! {
             biased;
-            _ = cancelled.changed() => return,
+            _ = cancelled.changed() => {
+                park_usb(&state, id);
+                return;
+            },
             value = tokio::time::timeout(SETUP_TIMEOUT, UsbAaTransport::open(&info)) =>
                 value.unwrap_or_else(|_| Err("accessory interface setup timed out".to_owned())),
         };
@@ -375,12 +473,32 @@ fn start_session(
         #[cfg(unix)]
         let mut media = crate::native_playback::SessionMedia::default();
         let mut version_complete = false;
+        let readiness = crate::readiness::Readiness::default();
         let session = async {
             let _selection = control.begin_session(&session_id);
-            let response = tokio::time::timeout(SETUP_TIMEOUT, negotiate_version(&mut transport))
-                .await
-                .map_err(|_| "VersionResponse timeout".to_owned())?
-                .map_err(|e| e.to_string())?;
+            let response = match usb_version(&mut transport).await {
+                Err(error) if stale_accessory(&error) => {
+                    // A previous receiver can leave the phone in accessory mode.
+                    // Reclaim only its AA bulk interface and retry once.
+                    crate::daemon_log!(
+                        Info,
+                        "usb-runtime",
+                        "Reopening Android accessory interface after {error}"
+                    );
+                    transport.close().await.map_err(|e| e.to_string())?;
+                    transport = tokio::time::timeout(
+                        SETUP_TIMEOUT,
+                        UsbAaTransport::open_interface(&info, true),
+                    )
+                    .await
+                    .map_err(|_| "accessory interface reopen timed out")??
+                    .0;
+                    usb_version(&mut transport).await.map_err(|e| {
+                        format!("{e} after accessory retry; reconnect the USB cable")
+                    })?
+                }
+                result => result.map_err(|e| e.to_string())?,
+            };
             version_complete = true;
             let _ = work_tx.try_send(WorkResult::Version {
                 key: key.clone(),
@@ -394,7 +512,7 @@ fn start_session(
                     state.clone(),
                     session_id.clone(),
                     &mut media,
-                    None,
+                    Some(&readiness),
                 )
                 .await
                 .map_err(|e| e.to_string())
@@ -405,8 +523,10 @@ fn start_session(
                 Err::<(), String>("AA native session requires Linux".into())
             }
         };
-        let result =
-            tokio::select! { biased; _=cancelled.changed()=>Ok(()), result=session=>result };
+        let result = readiness
+            .until_cancelled(&mut cancelled, session)
+            .await
+            .unwrap_or(Ok(()));
         let ended_normally = result.is_ok();
         if let Err(error) = result {
             let stage = if version_complete {
@@ -443,15 +563,15 @@ fn start_session(
         if let Err(error) = transport.close().await {
             crate::daemon_log!(Warn, "usb-runtime", "AA transport cleanup: {error}");
         }
-        state.send_modify(|snapshot| {
-            snapshot.metadata = Default::default();
-            snapshot.video = None;
-            snapshot.audio = [false; 3];
-            if ended_normally {
-                snapshot.session = None;
-                snapshot.device = None;
-            }
-        });
+        if ended_normally {
+            park_usb(&state, id);
+        } else {
+            state.send_modify(|snapshot| {
+                snapshot.metadata = Default::default();
+                snapshot.video = None;
+                snapshot.audio = [false; 3];
+            });
+        }
     });
     ActiveSession { id, cancel, task }
 }
@@ -508,8 +628,35 @@ fn device_key(info: &DeviceInfo) -> UsbDeviceKey {
     }
 }
 
+fn reconnectable(state: &ProjectionRuntimeSnapshot, id: &str) -> bool {
+    id.starts_with("android-usb:")
+        && state.device.as_ref().is_some_and(|d| d.id == id)
+        && state
+            .session
+            .as_ref()
+            .is_none_or(|s| s.state == crate::daemon_state::ProjectionSessionStatus::Failed)
+}
+
+fn park_usb(state: &watch::Sender<ProjectionRuntimeSnapshot>, id: DeviceId) {
+    state.send_if_modified(|s| {
+        if s.device.as_ref().is_none_or(|d| d.id != usb_id(id)) {
+            return false;
+        }
+        let device = s.device.take();
+        *s = ProjectionRuntimeSnapshot {
+            device,
+            ..Default::default()
+        };
+        true
+    });
+}
+
+fn usb_id(id: DeviceId) -> String {
+    format!("android-usb:{id:?}")
+}
+
 fn publish_connecting(state_tx: &watch::Sender<ProjectionRuntimeSnapshot>, info: &DeviceInfo) {
-    let id = format!("android-usb:{:?}", info.id());
+    let id = usb_id(info.id());
     let mut snapshot = ProjectionRuntimeSnapshot::connecting(id, "Android phone".to_owned());
     if let Some(session) = snapshot.session.as_mut() {
         let epoch = std::time::SystemTime::now()
@@ -533,6 +680,59 @@ mod tests {
     use std::io;
     use std::pin::Pin;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn rapid_client_restart_retires_the_old_owner_even_if_projection_is_enabled_again() {
+        let (enable, mut enabled) = watch::channel(true);
+        let (close, mut closed) = watch::channel(0);
+        enable.send_replace(false);
+        close.send_replace(1);
+        enable.send_replace(true);
+        assert!(gate_changed(&mut enabled, &mut closed).await);
+        assert!(*enabled.borrow_and_update());
+    }
+
+    #[test]
+    fn selected_usb_retry_survives_a_busy_lease_and_runs_once() {
+        let control = HostControl::default();
+        let lease = control.session_lease.clone().try_acquire_owned().unwrap();
+        let mut discovery = Discovery::Selected("android-usb:1".into());
+        assert!(discovery.claim(&control).is_none());
+        drop(lease);
+        assert_eq!(
+            discovery.claim(&control).unwrap().0,
+            Discovery::Selected("android-usb:1".into())
+        );
+        assert!(discovery.claim(&control).is_none());
+    }
+
+    #[test]
+    fn usb_connect_only_retries_the_selected_parked_or_failed_device() {
+        let id = "android-usb:first";
+        let mut state = ProjectionRuntimeSnapshot::connecting(id.into(), "phone".into());
+        assert!(!reconnectable(&state, id));
+        state = state.failed("version");
+        assert!(reconnectable(&state, id));
+        state.session = None;
+        assert!(reconnectable(&state, id));
+        assert!(!reconnectable(&state, "android-usb:second"));
+    }
+
+    #[test]
+    fn only_a_timeout_or_a_stale_frame_reopens_the_accessory_interface() {
+        assert!(stale_accessory(&VersionNegotiationError::UnexpectedFrame));
+        assert!(stale_accessory(
+            &io::Error::from(io::ErrorKind::TimedOut).into()
+        ));
+        for error in [
+            VersionNegotiationError::Disconnected,
+            VersionNegotiationError::RejectedStatus(1),
+            VersionNegotiationError::VersionMismatch { major: 2, minor: 0 },
+            io::Error::from(io::ErrorKind::PermissionDenied).into(),
+        ] {
+            assert!(!stale_accessory(&error));
+        }
+    }
 
     #[derive(Default)]
     struct Trace {

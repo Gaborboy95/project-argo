@@ -544,6 +544,13 @@ pub mod nusb_backend {
 
     impl UsbAaTransport {
         pub async fn open(info: &DeviceInfo) -> Result<(Self, BulkEndpoints), String> {
+            Self::open_interface(info, false).await
+        }
+
+        pub(crate) async fn open_interface(
+            info: &DeviceInfo,
+            reselect_interface: bool,
+        ) -> Result<(Self, BulkEndpoints), String> {
             let device = info
                 .open()
                 .await
@@ -553,7 +560,7 @@ pub mod nusb_backend {
                 .claim_interface(endpoints.interface)
                 .await
                 .map_err(|error| format!("claim interface {}: {error}", endpoints.interface))?;
-            if interface.get_alt_setting() != endpoints.alternate_setting {
+            if reselect_interface || interface.get_alt_setting() != endpoints.alternate_setting {
                 interface
                     .set_alt_setting(endpoints.alternate_setting)
                     .await

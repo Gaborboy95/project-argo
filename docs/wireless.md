@@ -257,6 +257,14 @@ revocation, protocol/TLS rejection and configuration/permission failures do not 
 Failed or uncertain cleanup blocks replacement even when the original loss was
 retryable. Graceful session end does not start a reconnect loop.
 
+On USB and Wi-Fi, **Disconnect** sends the Android Auto user-selection goodbye.
+Quitting Argo or stopping its receiver sends the power-down goodbye. The receiver
+allows up to two seconds for the encrypted control-channel acknowledgement before
+closing the transport. A connected USB phone remains selectable with **Connect**.
+If its accessory interface still carries a previous session, Argo reopens the AA
+interface and retries version negotiation once. If that still fails, unplug and
+reconnect the cable.
+
 Disconnect, Disable, Forget, application closure and daemon shutdown cancel setup
 or backoff. Cancellation completes owned cleanup before the lease is released.
 The initiating error and Failed session state are published before potentially blocking native media cleanup;
