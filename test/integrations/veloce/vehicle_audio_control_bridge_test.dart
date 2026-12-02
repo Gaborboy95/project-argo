@@ -20,6 +20,7 @@ import 'package:argo/core/settings/settings_service.dart';
 import 'package:argo/core/settings/settings_store.dart';
 import 'package:argo/integrations/veloce/vehicle_audio_control_bridge.dart';
 import 'package:argo/integrations/veloce/vehicle_input_bridge.dart';
+import 'package:argo/integrations/veloce/vehicle_settings_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veloce_lua_core/veloce_lua_core.dart';
 
@@ -28,6 +29,64 @@ void main() {
 
   setUp(() async => fixture = await _Fixture.create());
   tearDown(() => fixture.close());
+
+  test(
+    'only the active integration can write the two menu preferences',
+    () async {
+      final subscription = bindVehicleSettings(
+        eventBus: fixture.bus,
+        authorizer: fixture.bridge.authorizer,
+        settings: fixture.settings,
+        diagnostics: fixture.diagnostics,
+      );
+      addTearDown(subscription.cancel);
+      Future<void> send(Object? payload, [String? source]) async {
+        fixture.bus.publish(
+          'argo.host.setting.set.v1',
+          payload,
+          sourcePluginId: source,
+        );
+        await fixture.bus.flush();
+      }
+
+      fixture.registerAuthorized();
+      const cameraOff = {'setting': 'showCameraInReverse', 'value': false};
+      final before = fixture.settings.snapshot;
+      await send(cameraOff);
+      await send(cameraOff, 'unrelated.plugin');
+      for (final data in [
+        ['showCameraInReverse', false],
+        {'setting': 'showCameraInReverse'},
+        {'setting': 'showCameraInReverse', 'value': 'false'},
+        {...cameraOff, 'extra': true},
+        {'setting': 'androidAutoMapAppearance', 'value': 'invalid'},
+        {'setting': 'androidAutoMapAppearance', 'value': false},
+        {'setting': AppSettingKeys.showAllBluetoothDevices.id, 'value': true},
+      ]) {
+        await send(data, fixture.pluginId);
+      }
+      expect(fixture.settings.snapshot, before);
+
+      await send(cameraOff, fixture.pluginId);
+      expect(fixture.settings.get(AppSettingKeys.showCameraInReverse), isFalse);
+      for (final mode in ['phone', 'day', 'night', 'vehicle']) {
+        await send({
+          'setting': 'androidAutoMapAppearance',
+          'value': mode,
+        }, fixture.pluginId);
+        expect(
+          fixture.settings.get(AppSettingKeys.androidAutoMapAppearance),
+          mode,
+        );
+      }
+      fixture.loaded.clear();
+      await send({
+        'setting': 'showCameraInReverse',
+        'value': true,
+      }, fixture.pluginId);
+      expect(fixture.settings.get(AppSettingKeys.showCameraInReverse), isFalse);
+    },
+  );
 
   test('input actions require the selected plugin, bounded data and an attached shell', () async {
     final input = VehicleInputBridge(

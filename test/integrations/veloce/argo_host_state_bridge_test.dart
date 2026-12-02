@@ -8,6 +8,9 @@ import 'package:argo/core/media/media_state.dart';
 import 'package:argo/core/projection/projection_models.dart';
 import 'package:argo/core/projection/projection_service.dart';
 import 'package:argo/core/projection/projection_types.dart';
+import 'package:argo/core/settings/app_setting_keys.dart';
+import 'package:argo/core/settings/json_file_settings_store.dart';
+import 'package:argo/core/settings/settings_service.dart';
 import 'package:argo/integrations/projection/projection_media_source.dart';
 import 'package:argo/integrations/veloce/argo_host_state_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +51,10 @@ void main() {
       final projection = _Projection();
       final media = CachedMediaSessionService();
       final connectivity = _Connectivity();
+      final settings = await SettingsService.load(
+        schema: AppSettingKeys.createSchema(),
+        store: JsonFileSettingsStore(file: File('${root.path}/settings.json')),
+      );
       final source = ProjectionMediaSource(projection, media);
       addTearDown(() async {
         await bridge.close();
@@ -56,6 +63,7 @@ void main() {
         await media.close();
         await projection.close();
         await connectivity.close();
+        await settings.close();
         await root.delete(recursive: true);
       });
       const id = 'dev.example.host_media';
@@ -91,7 +99,6 @@ void main() {
         ],
       );
       projection.emit('First track', navigation: route);
-      bridge.attach(projection, media, connectivity: connectivity);
       Map<String, Object?> read(String generation) =>
           manager.apiRegistry.invoke(
             PluginApiCall(
@@ -103,7 +110,18 @@ void main() {
             ),
           ) as Map<String, Object?>;
       final generation = manager.pluginRegistry[id]!.generation!;
+      expect(read(generation)['settings'], isEmpty);
+      bridge.attach(
+        projection,
+        media,
+        connectivity: connectivity,
+        settings: settings,
+      );
       final initial = read(generation);
+      expect(initial['settings'], {
+        'showCameraInReverse': true,
+        'androidAutoMapAppearance': 'vehicle',
+      });
       expect((initial['media'] as Map)['activeSourceId'], isNotNull);
       expect(initial['navigation'], {
         'instruction': 'Turn right',
@@ -154,6 +172,20 @@ void main() {
       final before = read(generation)['revision'];
       projection.emit('Final track');
       expect(read(generation)['revision'], before);
+      await settings.set(AppSettingKeys.showAllBluetoothDevices, true);
+      expect(read(generation)['revision'], before);
+      hints.clear();
+      await settings.set(AppSettingKeys.showCameraInReverse, false);
+      await settings.set(AppSettingKeys.androidAutoMapAppearance, 'night');
+      final updated = read(generation);
+      expect(updated['settings'], {
+        'showCameraInReverse': false,
+        'androidAutoMapAppearance': 'night',
+      });
+      expect(updated['revision'], greaterThan(before as int));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await manager.eventBus.flush();
+      expect(hints.single.data, isEmpty);
       // An untrusted event cannot replace protected host state or trigger duplicate content logging.
       final logs = manager.logManager.recent
           .where((e) => e.pluginId == id)

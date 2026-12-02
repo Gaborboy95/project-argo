@@ -119,6 +119,7 @@ Fixed host-consumed event topics:
 | `audio.command.volume.up`, `audio.command.volume.down` | Service volume-step commands. |
 | `audio.command.mute.toggle` | Toggle requested mute through AudioService. |
 | `audio.command.source.next`, `audio.command.source.previous` | Cycle service sources subject to available backend capabilities. |
+| `argo.host.setting.set.v1` | Request a change to the reverse-camera preference or Android Auto map appearance. |
 | `host.power.suspend.request` | Standby-gated, deduplicated host suspend request. |
 | `host.power.shutdown.request` | Serialized host shutdown request. |
 
@@ -131,6 +132,26 @@ Real power remains separately gated by the opt-in host backend. The synthetic
 audio policy translates rising edges into events; holding a button true does
 not continuously repeat it. Vehicle power/battery timing policy lives in external
 Lua rather than public feature code.
+
+### Settings from a vehicle menu
+
+The selected integration can control the same two preferences as the dashboard.
+Publish `argo.host.setting.set.v1` with the `events` permission. Send exactly
+`setting` and `value`, using one of these forms.
+
+```lua
+local events = require("veloce").events
+events.publish("argo.host.setting.set.v1", {setting="showCameraInReverse", value=false})
+events.publish("argo.host.setting.set.v1", {setting="androidAutoMapAppearance", value="night"})
+```
+
+`showCameraInReverse` takes a boolean. `androidAutoMapAppearance` accepts
+`vehicle`, `phone`, `day` or `night`. Publishing queues a request. Argo
+persists an accepted change before announcing it.
+Display the value from `argo_host.snapshot().settings` after the next
+`argo.host.state.changed.v1` notification so that changes made on the
+touchscreen also reach the menu. If a preference is absent, show its control
+as unavailable.
 
 ### Vehicle sensors in phone projection
 
@@ -226,6 +247,7 @@ unknown; arrays are Lua sequence tables):
 | `projection.activeSessionId` | Existing selected projection ID, independent of media selection. |
 | `projection.sessions[]` | Current nonfailed, nondisconnected sessions: `sessionId`, `deviceId`, `protocol`, `transport`, `state`, `deviceName`, nullable `manufacturer`, nullable `model`. Device name falls back to the existing generic device descriptor when the phone has not supplied one. |
 | `audio.available`, `audio.masterVolume`, `audio.muted` | Output availability, current master gain (0–1) and mute state. Unsupported values are null. A bench can select the host-free output with `ARGO_AUDIO_BACKEND=memory`. |
+| `settings.showCameraInReverse`, `settings.androidAutoMapAppearance` | Saved preferences for automatically opening the camera in reverse and choosing the Android Auto map appearance. The settings table is empty until a settings provider attaches. |
 | `media.activeSourceId` | Selected media-source ID, or nil. |
 | `media.sources[]` | `sourceId`, `sourceKind`, `sessionId`, `deviceId`, `revision`, `updatedAtMs`, nullable `title`, `artist`, `album`, `application`, `positionMs`, `durationMs`, plus `playbackState`, `hasArtwork` (boolean; no image/path access), optional `displayName` and implemented `commands`. |
 | `navigation` | Guidance from the selected live projection session, or nil. Includes `instruction`, `road`, `distanceMeters` to the next maneuver, `destination`, `eta`, `rerouting` and `lanes`. When reported by the phone, `maneuverType` gives the action (e.g. `left`, `keepRight`, `roundabout`), `roundaboutExit` is one-based, and `remainingDistanceMeters` and `remainingTimeSeconds` refer to the displayed destination. Missing values are nil and zero is a valid distance or duration. Lanes are ordered left to right. Each contains a sequence of arrows with signed `angle` in degrees from straight ahead and a `recommended` flag. Absent lane information gives an empty list. |

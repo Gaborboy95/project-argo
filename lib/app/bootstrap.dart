@@ -45,6 +45,7 @@ import '../integrations/simulation/simulation_service.dart';
 import '../integrations/veloce/veloce_can_provider_selection.dart';
 import '../integrations/veloce/veloce_runtime.dart';
 import '../integrations/veloce/vehicle_input_bridge.dart';
+import '../integrations/veloce/vehicle_settings_bridge.dart';
 import '../integrations/veloce/veloce_vehicle_data_service.dart';
 import 'app.dart';
 import 'assistant_composition.dart';
@@ -320,11 +321,23 @@ Future<Widget> bootstrapArgoApplication({
       services.get<MediaSessionService>(),
       audio: services.get<AudioService>(),
       connectivity: connectivity,
+      settings: settings,
     );
     lifecycle.registerShutdown(
       name: 'veloce.hostState',
       phase: AppShutdownPhase.stopActivity,
       shutdown: veloceRuntime.hostState.close,
+    );
+    final vehicleSettings = bindVehicleSettings(
+      eventBus: veloceRuntime.pluginManager.eventBus,
+      authorizer: vehicleAudio.authorizer,
+      settings: settings,
+      diagnostics: diagnostics,
+    );
+    lifecycle.registerShutdown(
+      name: 'veloce.vehicleSettings',
+      phase: AppShutdownPhase.stopActivity,
+      shutdown: vehicleSettings.cancel,
     );
     final vehicleInput = VehicleInputBridge(
       eventBus: veloceRuntime.pluginManager.eventBus,

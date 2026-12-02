@@ -12,6 +12,8 @@ import '../../core/media/media_state.dart';
 import '../../core/projection/projection_models.dart';
 import '../../core/projection/projection_service.dart';
 import '../../core/projection/projection_types.dart';
+import '../../core/settings/app_setting_keys.dart';
+import '../../core/settings/settings_service.dart';
 
 /// Cached read-only host facts. Events are public invalidations, never metadata.
 final class ArgoHostStateBridge {
@@ -43,6 +45,7 @@ final class ArgoHostStateBridge {
   MediaSessionService? _media;
   AudioService? _audio;
   ConnectivityService? _connectivity;
+  SettingsService? _settings;
   final List<StreamSubscription<Object?>> _subscriptions = [];
   Timer? _notification;
   bool _closed = false;
@@ -97,6 +100,7 @@ final class ArgoHostStateBridge {
     MediaSessionService media, {
     AudioService? audio,
     ConnectivityService? connectivity,
+    SettingsService? settings,
   }) {
     if (_closed || _projection != null) {
       throw StateError('Host provider already attached/closed');
@@ -105,6 +109,18 @@ final class ArgoHostStateBridge {
     _media = media;
     _audio = audio;
     _connectivity = connectivity;
+    _settings = settings;
+    if (settings != null) {
+      _subscriptions.add(
+        settings.changes
+            .where(
+              (change) =>
+                  change.keyId == AppSettingKeys.showCameraInReverse.id ||
+                  change.keyId == AppSettingKeys.androidAutoMapAppearance.id,
+            )
+            .listen((_) => _refresh()),
+      );
+    }
     if (connectivity != null) {
       _subscriptions.add(
         connectivity.connectivityChanges.listen((_) => _refresh()),
@@ -120,6 +136,7 @@ final class ArgoHostStateBridge {
 
   static Map<String, Object?> _empty() => {
     'available': false,
+    'settings': <String, Object?>{},
     'audio': {'available': false, 'masterVolume': null, 'muted': null},
     'projection': {'activeSessionId': null, 'sessions': <Object?>[]},
     'media': {'activeSourceId': null, 'sources': <Object?>[]},
@@ -186,9 +203,20 @@ final class ArgoHostStateBridge {
         ? m.activeSourceId
         : null;
     final guidance = activeNavigation(p)?.$2;
+    final settings = _settings;
     final audio = _audio?.current;
     final audioAvailable = audio?.backendAvailable == true;
     final value = <String, Object?>{
+      'settings': <String, Object?>{
+        if (settings != null) ...{
+          'showCameraInReverse': settings.get(
+            AppSettingKeys.showCameraInReverse,
+          ),
+          'androidAutoMapAppearance': settings.get(
+            AppSettingKeys.androidAutoMapAppearance,
+          ),
+        },
+      },
       'audio': {
         'available': audioAvailable,
         'masterVolume': audioAvailable && audio!.capabilities.masterVolume

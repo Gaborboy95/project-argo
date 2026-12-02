@@ -35,6 +35,10 @@ final class ProjectionSettingsService {
 
   String get mapAppearance =>
       settings.get(AppSettingKeys.androidAutoMapAppearance);
+  late final Stream<SettingChange> mapAppearanceChanges = settings.changes
+      .where(
+        (change) => change.keyId == AppSettingKeys.androidAutoMapAppearance.id,
+      );
 
   Future<void> setMapAppearance(String value) async {
     try {

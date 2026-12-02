@@ -33,6 +33,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(settings.get(AppSettingKeys.androidAutoMapAppearance), 'night');
     expect(find.byKey(const ValueKey(('aa-map', 'night'))), findsOneWidget);
+    await settings.set(AppSettingKeys.androidAutoMapAppearance, 'day');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey(('aa-map', 'day'))), findsOneWidget);
     await service.reset();
     await tester.pumpAndSettle();
     expect(selector, findsOneWidget);
