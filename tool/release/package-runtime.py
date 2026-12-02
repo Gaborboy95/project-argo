@@ -170,13 +170,9 @@ exec "$runtime/bin/{binary}" {options}"$@"
         doc.mkdir(parents=True)
         for name in ['LICENSE', 'CREDITS.md']:
             if (args.source_root / name).is_file(): shutil.copy2(args.source_root / name, doc / name)
-        steering = args.source_root / 'tool/vehicle_integrations/example-vehicle/plugins/steering_controls'
-        if steering.is_dir():
-            example = doc / 'examples/steering_controls'
-            example.mkdir(parents=True)
-            for name in ('manifest.json', 'main.lua'):
-                shutil.copy2(steering / name, example / name)
-            shutil.copy2(args.source_root / 'docs/vehicle-integrations.md', doc / 'vehicle-integrations.md')
+        integrations_doc = args.source_root / 'docs/vehicle-integrations.md'
+        if integrations_doc.is_file():
+            shutil.copy2(integrations_doc, doc / 'vehicle-integrations.md')
         shutil.copy2(args.definition, doc / 'release-definition.json')
         shutil.copytree(args.notices, doc / 'third-party-notices')
         copyright_text = ['Argo Standard development runtime. Argo and Veloce have no root license file; publication licensing remains unresolved.\nThird-party license texts follow. Dependency metadata is in third-party-notices/index.json.\n']

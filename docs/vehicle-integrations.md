@@ -325,24 +325,18 @@ unknown controls; pressing them does not open a fake climate panel.
 
 ## Steering buttons and rotary input
 
-The source checkout's `example-vehicle` integration already contains Veloce's
-`steering_controls` plugin. With an installed Standard package, copy
-`/usr/share/doc/argo-runtime/examples/steering_controls` to the selected vehicle
-bundle's `plugins/` directory. Configure the plugin's Lua mapping
-and the matching read-only CAN grant in its manifest for the vehicle. The
-included example decodes the simulated `comfort/0x520` frame documented in
-Veloce. The first sample establishes the encoder position and button state.
+Keep the steering decoder, CAN grants and button assignments in the vehicle
+bundle's `plugins/` directory. Veloce loads that bundle when Argo selects the
+vehicle profile.
 
-A vehicle integration can use the same event contract from any supported input
-provider. Publish one `controls.action.v1` event per debounced press, e.g.
+Publish one `controls.action.v1` event per debounced press, e.g.
 `{action = "select"}`. The accepted actions are `up`, `down`, `left`, `right`,
 `select`, `back`, `voice`, `playPause`, `next`, `previous`, and `cycleSession`. Rotation uses
 `{action = "rotary", detents = -2}` with a nonzero integer from −16 to 16.
 Publish fresh events when the control moves. Replaying a retained press during
 plugin reload would trigger an unintended action.
 
-The optional third byte of the example CAN frame maps bit 0 to `cycleSession`.
-This selects the next compatible, already connected projection session. Both
+`cycleSession` selects the next compatible, already connected projection session. Both
 sessions must be ready, streaming or suspended. A camera view or open panel
 blocks cycling. Argo sends playback to the selected media source. When projection owns the
 screen, navigation and voice go to that phone. Elsewhere, the encoder traverses
