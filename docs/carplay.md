@@ -498,10 +498,14 @@ The route lifecycle code mapping also references
 ### Display appearance and guidance button
 
 The CarPlay display settings offer separate day or night appearance choices for
-the interface and navigation map. Both default to **iPhone default**, which leaves
-the corresponding display fields to the phone. An explicit choice applies when
-the next wired or wireless session negotiates the main display. The receiver
-stores these preferences in `appearance.json` alongside its private settings.
+the interface and navigation map. The interface defaults to **iPhone default**.
+New installations default the map to **Vehicle lighting**. Existing saved
+choices are preserved. In vehicle mode a fresh `vehicle.lighting.night_mode`
+signal sends a live `setNightMode` request for the central map when the phone
+event channel is ready. Missing signals leave the phone in control.
+**iPhone default**, **Day**, and **Night** are available for the map too.
+An explicit choice applies when the next wired or wireless session negotiates
+the main display. The receiver stores the choices in `appearance.json`.
 For example, the settings socket accepts
 `{"action":"configure","settings":{"appearance":{"map":"night"}}}`.
 The user's interface preference and current phone session are preserved.

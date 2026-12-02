@@ -143,6 +143,7 @@ the initial value and changes for each sensor the phone subscribes to.
 | `vehicle.speed.mps` or `vehicle.speed_kmh` | m/s or km/h | Speed (3), millimetres per second |
 | `engine.rpm` | revolutions per minute | RPM (4), thousandths of a revolution per minute |
 | `climate.outside_temperature_c` | degrees Celsius | Environment (11), thousandths of a degree Celsius |
+| `vehicle.lighting.night_mode` | boolean, true for night | Night data (10), boolean |
 
 Argo samples the current vehicle data at up to 4 Hz. Missing, invalid or more
 than three-second-old measurements drop out of the snapshot. A measured zero
@@ -150,12 +151,17 @@ remains valid. The IPC v10 daemon offers this extension in its initial
 connectivity snapshot as `vehicle_telemetry_available`. Client message 32
 contains a one-byte presence mask (speed 1, RPM 2, temperature 4), followed by
 one big-endian signed 32-bit integer per set bit in that order. Closing the IPC
-connection clears the native cache. A newly connected phone negotiates again.
+connection clears the native cache. With `vehicle_night_mode_available`, bit 8
+adds a signed 32-bit 0 or 1 after the other fields. Phones may subscribe to
+night data before the first measurement. Argo only sends values when a fresh
+measurement or a user-selected fixed day/night mode is available. A newly connected phone negotiates again.
 Start the vehicle sensor producer before connecting the phone so its measurements are available during discovery.
 
 The CarPlay management client forwards fresh outside temperature in whole °C to
 a receiver offering `vehicle_status_available`, and clears the local value
-when its source expires. Speed and engine RPM currently use the Android Auto
+when its source expires. With a vehicle-controlled map, a ready CarPlay event
+channel advertises `vehicle_map_available` and accepts a session-scoped
+`vehicle_map` request with a boolean `night`. Speed and engine RPM currently use the Android Auto
 path only. Phone navigation uses the phone's own position unless a separate
 location implementation supplies a real GNSS fix.
 
@@ -222,7 +228,7 @@ unknown; arrays are Lua sequence tables):
 | `audio.available`, `audio.masterVolume`, `audio.muted` | Output availability, current master gain (0–1) and mute state. Unsupported values are null. A bench can select the host-free output with `ARGO_AUDIO_BACKEND=memory`. |
 | `media.activeSourceId` | Selected media-source ID, or nil. |
 | `media.sources[]` | `sourceId`, `sourceKind`, `sessionId`, `deviceId`, `revision`, `updatedAtMs`, nullable `title`, `artist`, `album`, `application`, `positionMs`, `durationMs`, plus `playbackState`, `hasArtwork` (boolean; no image/path access), optional `displayName` and implemented `commands`. |
-| `navigation` | Guidance from the selected live projection session, or nil. Contains `instruction`, `road`, `distanceMeters`, `destination`, `eta`, `rerouting` and `lanes`. Lanes are ordered left to right. Each contains a sequence of arrows with signed `angle` in degrees from straight ahead and a `recommended` flag. Absent lane information gives an empty list. |
+| `navigation` | Guidance from the selected live projection session, or nil. Includes `instruction`, `road`, `distanceMeters` to the next maneuver, `destination`, `eta`, `rerouting` and `lanes`. When reported by the phone, `maneuverType` gives the action (e.g. `left`, `keepRight`, `roundabout`), `roundaboutExit` is one-based, and `remainingDistanceMeters` and `remainingTimeSeconds` refer to the displayed destination. Missing values are nil and zero is a valid distance or duration. Lanes are ordered left to right. Each contains a sequence of arrows with signed `angle` in degrees from straight ahead and a `recommended` flag. Absent lane information gives an empty list. |
 | `calls` | Hands-free connection flag `connected`, optional `deviceName` and an array of call `states`. A disconnected phone has an empty state list. |
 | `phones[]` | Session/device IDs, nullable `batteryPercent`, `criticalBattery`, `charging`, `revision`, `updatedAtMs`. Revision/time describe the originating session-metadata snapshot, not a separate battery sample clock; time is nil before any metadata has arrived. |
 

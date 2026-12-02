@@ -33,6 +33,27 @@ class ProjectionSettingsCard extends StatelessWidget {
                 'Display preferences for wired and wireless projection.',
               ),
               const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                key: ValueKey(('aa-map', service.mapAppearance)),
+                decoration: const InputDecoration(labelText: 'Map appearance'),
+                initialValue: service.mapAppearance,
+                items: const [
+                  DropdownMenuItem(
+                    value: 'vehicle',
+                    child: Text('Vehicle lighting'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'phone',
+                    child: Text('Phone default'),
+                  ),
+                  DropdownMenuItem(value: 'day', child: Text('Day')),
+                  DropdownMenuItem(value: 'night', child: Text('Night')),
+                ],
+                onChanged: (value) {
+                  if (value != null) unawaited(service.setMapAppearance(value));
+                },
+              ),
+              const SizedBox(height: 12),
               Text('Saved request: $p'),
               Text(
                 state.active == null

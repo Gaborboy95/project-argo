@@ -465,7 +465,13 @@ attaches late. The initial connectivity JSON advertises
 kind 11 active guidance ends with a lane count (u8), then for each lane a direction
 count (u8), followed by angle (i16, big-endian) and recommended (u8, 0 or 1)
 for each direction. The receiver bounds these lists at 12 lanes and 8 directions
-per lane. Unsubscribed clients and older servers use the existing v10 layout.
+per lane. Servers with `navigation_details_available` also accept a kind 12
+request with the single byte `02`. For this subscription, active guidance appends
+the maneuver type (u16 byte length and UTF-8 bytes), roundabout exit (u8,
+one-based), remaining distance to destination (u32 metres), and remaining time
+to destination (u32 seconds), in that order. Each field starts with
+a presence byte (0 or 1). Multibyte numbers are big-endian. Idle and rerouting
+messages have no tail. Old clients can use the lane-only or base v10 formats.
 Android Auto's step and lane fields follow the [LIVI wire schema](https://github.com/f-io/LIVI/blob/748ec9420b719e5949b0d36a78d3f812738612e5/native/crates/livi-aa-proto/proto/navigation.proto).
 The displayed directions follow the [AOSP lane shape enumeration](https://android.googlesource.com/platform/packages/services/Car/+/70e1f45d7dfc42258887aa9971c00a6d70ea15d3/car-lib/src/android/car/navigation/navigation_state.proto). Malformed optional messages are discarded with one warning per
 session/message type, while unrelated AV handling continues. Bounds remain 64 KiB

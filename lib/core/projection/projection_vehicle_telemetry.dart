@@ -4,6 +4,7 @@ import '../vehicle/vehicle_signals.dart';
 
 /// Units used by the Android Auto sensor channel. Missing samples stay null.
 typedef ProjectionVehicleTelemetry = ({
+  bool? nightMode,
   int? speedMmPerSecond,
   int? rpmMilli,
   int? temperatureMilliCelsius,
@@ -23,21 +24,28 @@ abstract final class ProjectionVehicleSensors {
   );
 
   static ProjectionVehicleTelemetry read(
-    VehicleDataService data, {
+    VehicleDataService? data, {
+    String mapAppearance = 'vehicle',
     DateTime? at,
   }) {
     final now = at ?? DateTime.now();
-    double? sample(VehicleSignal<double> signal, double min, double max) {
+    T? fresh<T>(VehicleSignal<T> signal) {
       try {
-        final point = data.current(signal);
+        final point = data?.current(signal);
         if (point == null) return null;
         final age = now.difference(point.timestamp);
         if (age.isNegative || age > const Duration(seconds: 3)) return null;
-        final v = point.value;
-        return v.isFinite && v >= min && v <= max ? v : null;
+        return point.value;
       } on FormatException {
         return null;
       }
+    }
+
+    double? sample(VehicleSignal<double> signal, double min, double max) {
+      final value = fresh(signal);
+      return value != null && value.isFinite && value >= min && value <= max
+          ? value
+          : null;
     }
 
     final speed = sample(_speedMps, 0, 200);
@@ -45,6 +53,12 @@ abstract final class ProjectionVehicleSensors {
     final rpm = sample(VehicleSignals.engineRpm, 0, 30000);
     final temperature = sample(_outside, -100, 150);
     return (
+      nightMode: switch (mapAppearance) {
+        'vehicle' => fresh(VehicleSignals.nightMode),
+        'day' => false,
+        'night' => true,
+        _ => null,
+      },
       speedMmPerSecond: speed != null
           ? (speed * 1000).round()
           : kmh == null

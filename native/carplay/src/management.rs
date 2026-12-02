@@ -300,6 +300,7 @@ impl Manager {
                 let mut settings = serde_json::to_value(&state.settings)?;
                 settings["transport"] = serde_json::to_value(state.transport)?;
                 settings["appearance"] = serde_json::to_value(state.appearance)?;
+                settings["vehicle_map_supported"] = Value::Bool(true);
                 settings["silent_input"] = Value::Bool(state.settings.silent_input);
                 return Ok(
                     json!({"ok":true,"contract":1,"settings":settings,"running":state.running,"target":state.target.map(|address| address.iter().map(|byte|format!("{byte:02X}")).collect::<Vec<_>>().join(":" )).unwrap_or_default(),"phase":*self.phase.lock().await,"wireless":cfg!(target_os="linux"),"host_wireless":cfg!(target_os="linux"),"linked_usb_handoff":true,"foreground_available":true,"file_identity_ready":state.file_identity_ready,"connection_error":self.connection_error.lock().await.as_ref().filter(|(generation,_)| *generation == state.generation).map(|(_,error)|error),"microphone_ownership":microphone_ownership(),"silent_input_supported":true,"viewport_supported":true,"viewport":state.viewport,"next_view_insets":state.options()?.display.view_insets,"next_safe_insets":state.options()?.display.safe_insets}),
@@ -566,6 +567,7 @@ mod tests {
         }
         for invalid in [
             json!({"map":"blue"}),
+            json!({"ui":"vehicle"}),
             json!({"ui":null}),
             json!({"unknown":"day"}),
         ] {

@@ -116,7 +116,7 @@ async fn handle_client(
     let mut decoder = Decoder::default();
     let mut buffer = [0_u8; 16 * 1024];
     let mut hello_complete = false;
-    let mut navigation_lanes = false;
+    let mut navigation_format = NavigationFormat::Base;
     let mut lease = None;
     let mut configuration = control.configuration.subscribe();
     let mut connectivity = control.connectivity.state.subscribe();
@@ -149,13 +149,14 @@ async fn handle_client(
                 };
                 for message in messages {
                     if hello_complete {
-                        if message.kind == 12 && message.payload.is_empty() {
-                            if !navigation_lanes {
-                                navigation_lanes = true;
+                        if message.kind == 12 && matches!(message.payload.as_slice(), [] | [2]) {
+                            let requested = if message.payload.is_empty() { NavigationFormat::Lanes } else { NavigationFormat::Details };
+                            if navigation_format != requested {
+                                navigation_format = requested;
                                 let current = state.borrow().clone();
                                 if let Some(session) = &current.session {
                                     let Ok(mut metadata) = current.metadata.message(&session.id, &session.device_id) else { return; };
-                                    append_lanes(&mut metadata, &current);
+                                    append_navigation(&mut metadata, &current, navigation_format);
                                     if send(&mut client, &metadata).await.is_err() { return; }
                                 }
                             }
@@ -201,18 +202,20 @@ async fn handle_client(
                         #[serde(flatten)]
                         connectivity: &'a crate::connectivity::Snapshot,
                         navigation_lanes_available: bool,
+                        navigation_details_available: bool,
                         vehicle_telemetry_available: bool,
+                        vehicle_night_mode_available: bool,
                         projection_foreground_available: bool,
                     }
                     let initial = Message {kind: 30, payload: serde_json::to_vec(&InitialSnapshot {
-                        connectivity: &control.connectivity.state.borrow(), navigation_lanes_available: true, vehicle_telemetry_available: true, projection_foreground_available: true,
+                        connectivity: &control.connectivity.state.borrow(), navigation_lanes_available: true, navigation_details_available: true, vehicle_telemetry_available: true, vehicle_night_mode_available: true, projection_foreground_available: true,
                     }).expect("initial connectivity snapshot")};
                     if send(&mut client, &initial).await.is_err() { return; }
                     if send(&mut client,&crate::configuration::capabilities(control.readiness,&control.readiness_detail)).await.is_err(){return;}
                     if send(&mut client,&control.configuration_message(revision,accepted,&reason)).await.is_err(){return;}
                     configuration.borrow_and_update();
                     let current = state.borrow().clone();
-                    if send_state_change(&mut client, &sent_state, &current, navigation_lanes).await.is_err() {
+                    if send_state_change(&mut client, &sent_state, &current, navigation_format).await.is_err() {
                         return;
                     }
                     sent_state = current;
@@ -233,7 +236,7 @@ async fn handle_client(
                     return;
                 }
                 let current = state.borrow().clone();
-                if send_state_change(&mut client, &sent_state, &current, navigation_lanes).await.is_err() {
+                if send_state_change(&mut client, &sent_state, &current, navigation_format).await.is_err() {
                     return;
                 }
                 sent_state = current;
@@ -246,20 +249,34 @@ async fn send_state_change(
     client: &mut UnixStream,
     previous: &ProjectionRuntimeSnapshot,
     current: &ProjectionRuntimeSnapshot,
-    navigation_lanes: bool,
+    navigation_format: NavigationFormat,
 ) -> io::Result<()> {
     let messages = snapshot_messages(previous, current)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{error:?}")))?;
     for mut message in messages {
-        if navigation_lanes && message.kind == 11 {
-            append_lanes(&mut message, current);
+        if message.kind == 11 {
+            append_navigation(&mut message, current, navigation_format);
         }
         send(client, &message).await?;
     }
     Ok(())
 }
 
-fn append_lanes(message: &mut Message, current: &ProjectionRuntimeSnapshot) {
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum NavigationFormat {
+    Base,
+    Lanes,
+    Details,
+}
+
+fn append_navigation(
+    message: &mut Message,
+    current: &ProjectionRuntimeSnapshot,
+    format: NavigationFormat,
+) {
+    if format == NavigationFormat::Base {
+        return;
+    }
     if let crate::metadata::navigation::Navigation::Active(guidance) =
         &current.metadata.data.navigation
     {
@@ -269,6 +286,27 @@ fn append_lanes(message: &mut Message, current: &ProjectionRuntimeSnapshot) {
             for &(angle, recommended) in lane {
                 message.payload.extend_from_slice(&angle.to_be_bytes());
                 message.payload.push(u8::from(recommended));
+            }
+        }
+        if format == NavigationFormat::Details {
+            let tail = &mut message.payload;
+            tail.push(u8::from(guidance.turn.name.is_some()));
+            if let Some(name) = guidance.turn.name {
+                tail.extend_from_slice(&(name.len() as u16).to_be_bytes());
+                tail.extend_from_slice(name.as_bytes());
+            }
+            tail.push(u8::from(guidance.turn.roundabout_exit.is_some()));
+            if let Some(exit) = guidance.turn.roundabout_exit {
+                tail.push(exit);
+            }
+            for value in [
+                guidance.remaining_distance_meters,
+                guidance.remaining_time_seconds,
+            ] {
+                tail.push(u8::from(value.is_some()));
+                if let Some(number) = value {
+                    tail.extend_from_slice(&number.to_be_bytes());
+                }
             }
         }
     }
@@ -349,11 +387,17 @@ mod tests {
     }
     #[tokio::test]
     async fn lane_tail_is_sent_only_after_a_client_subscribes() {
-        use crate::metadata::navigation::{Guidance, Navigation};
+        use crate::metadata::navigation::{Guidance, Navigation, TurnKind};
         let mut live =
             ProjectionRuntimeSnapshot::connecting("phone".into(), "Phone".into()).ready();
         live.metadata.data.navigation = Navigation::Active(Guidance {
             lanes: vec![vec![(-90, true), (0, false)], vec![(30, false)]],
+            turn: TurnKind {
+                name: Some("roundabout"),
+                roundabout_exit: Some(3),
+            },
+            remaining_time_seconds: Some(0),
+            remaining_distance_meters: Some(12000),
             ..Default::default()
         });
         let original = live.metadata.message("aa-wired:phone", "phone").unwrap();
@@ -383,6 +427,26 @@ mod tests {
         assert_eq!(
             extended.payload.strip_prefix(original.payload.as_slice()),
             Some(&[2, 2, 255, 166, 1, 0, 0, 0, 1, 0, 30, 0][..])
+        );
+        send(
+            &mut client,
+            &Message {
+                kind: 12,
+                payload: vec![2],
+            },
+        )
+        .await
+        .unwrap();
+        let details = receive_kind(&mut client, 11).await;
+        let tail = details
+            .payload
+            .strip_prefix(extended.payload.as_slice())
+            .unwrap();
+        let actual: String = tail.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            actual,
+            include_str!("../../../../test/fixtures/projection/ipc_v10_navigation_detail_tail.hex")
+                .trim()
         );
         updates.send_modify(|s| {
             s.metadata.data.navigation = Navigation::Rerouting;

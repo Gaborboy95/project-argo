@@ -45,6 +45,8 @@ The Android Auto navigation message layout, input keys and CarPlay route guidanc
 and display settings were reviewed against [LIVI v10.5.0](https://github.com/f-io/LIVI/tree/748ec9420b719e5949b0d36a78d3f812738612e5).
 The file-backed accessory identity format follows the same release’s
 [`iap2-mfi` provider](https://github.com/f-io/LIVI/blob/748ec9420b719e5949b0d36a78d3f812738612e5/native/crates/iap2-mfi/src/file.rs).
+The expanded turn, roundabout exit and destination estimates use the
+[Android Auto navigation schema in LIVI v10.6.0](https://github.com/f-io/LIVI/blob/v10.6.0/native/crates/livi-aa-proto/proto/navigation.proto).
 Component-specific protocol references are in [the integration review](docs/carplay-livi-review.md).
 
 This acknowledgement does not imply endorsement of Argo by f-io or LIVI.

@@ -19,6 +19,7 @@ void main() {
         speedMmPerSecond: 9000,
         rpmMilli: null,
         temperatureMilliCelsius: temperature,
+        nightMode: null,
       ),
     );
     addTearDown(fixture.close);
@@ -26,7 +27,7 @@ void main() {
     final sent = fixture.requests.where((r) => r['action'] == 'vehicle_status');
     expect(sent, isEmpty);
     fixture.status['vehicle_status_available'] = true;
-    await fixture.backend.activate('7');
+    await Future.wait(List.generate(4, (_) => fixture.backend.activate('7')));
     expect(sent.single, {
       'action': 'vehicle_status',
       'session': 7,
@@ -46,6 +47,37 @@ void main() {
       () => fixture.backend.current.sessions.singleOrNull?.id == '8',
     );
     expect(sent.last['session'], 8);
+  });
+
+  test('vehicle lighting reaches only a receptive CarPlay map and follows session changes', () async {
+    bool? night;
+    final fixture = await _MediaFixture.create(
+      vehicleTelemetry: () => (
+        speedMmPerSecond: null,
+        rpmMilli: null,
+        temperatureMilliCelsius: null,
+        nightMode: night,
+      ),
+    );
+    addTearDown(fixture.close);
+    await fixture.backend.start();
+    final sent = fixture.requests.where((r) => r['action'] == 'vehicle_map');
+    night = true;
+    await fixture.backend.activate('7');
+    expect(sent, isEmpty);
+    fixture.status['vehicle_map_available'] = true;
+    await Future.wait(List.generate(4, (_) => fixture.backend.activate('7')));
+    expect(sent.single, {'action': 'vehicle_map', 'session': 7, 'night': true});
+    night = false;
+    await fixture.backend.activate('7');
+    expect(sent.last['night'], false);
+    night = null;
+    await fixture.backend.activate('7');
+    expect(sent, hasLength(2));
+    fixture.replaceSession(8);
+    night = false;
+    await fixture.waitUntil(() => sent.last['session'] == 8);
+    expect(sent.last['night'], false);
   });
 
   test('plugging a real mic into an active silence session preserves video and audio', () async {
@@ -601,6 +633,9 @@ void main() {
       'road': 'Current street',
       'destination': 'Depot',
       'distance_meters': 125,
+      'maneuver_type': 'left',
+      'remaining_distance_meters': 4500,
+      'remaining_time_seconds': 0,
       'lanes': [
         [
           [0, false],
@@ -626,6 +661,9 @@ void main() {
         road: 'Current street',
         destination: 'Depot',
         distanceMeters: 125,
+        maneuverType: 'left',
+        remainingDistanceMeters: 4500,
+        remainingTimeSeconds: 0,
         eta: '10:00',
       ),
     );
@@ -647,6 +685,13 @@ void main() {
     fixture.status['navigation'] = {'rerouting': true};
     await fixture.waitUntil(() => current()?.rerouting == true);
     expect(current()?.instruction, isNull);
+    fixture.status['navigation'] = {
+      'maneuver_type': 'roundabout',
+      'roundabout_exit': 4,
+    };
+    await fixture.waitUntil(() => current()?.roundaboutExit == 4);
+    expect(current()?.maneuverType, 'roundabout');
+    expect(current()?.remainingTimeSeconds, isNull);
     fixture.status['navigation'] = null;
     await fixture.waitUntil(() => current() == null);
     fixture.status['navigation'] = {'road': 'Temporary road'};

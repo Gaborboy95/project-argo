@@ -143,6 +143,7 @@ The service's `set`/`reset` is the supported in-app change path.
 | `projection.display.height` | Integer `720`, 360..2160 | Same; changing preference does not resize a negotiated live stream. |
 | `projection.display.dpi` | Integer `160`, 80..640 | Validated next-session request, not desktop DPR. |
 | `projection.display.framesPerSecond` | Integer `30`, 30 or 60 | Next-session negotiation request. |
+| `projection.androidAuto.mapAppearance` | `vehicle`, `phone`, `day` or `night` | Map lighting source, adjustable during projection. |
 | `projection.display.driverSide` | String `left`, `left` or `right` | Next-session negotiation request. |
 | `projection.display.viewInset.left`, `.top`, `.right`, `.bottom` | Each integer `0`, 0..1000 | Additional encoded-pixel margins, combined with measured aspect fitting; next connection. |
 | `projection.display.safeInset.left`, `.top`, `.right`, `.bottom` | Each integer `0`, 0..1000 | Minimum content-pixel safe insets; bottom also reserves the collapsed floating media slot; next connection. |
@@ -164,6 +165,20 @@ the daemon is unavailable, saved values remain visible but editing is disabled;
 reset can save defaults locally with an explicit unvalidated notice. Acknowledgement
 is not phone acceptance. All negotiation-sensitive changes apply on the **next
 phone connection**, without automatic disconnection.
+
+### Central map lighting
+
+In **Android Auto → Map appearance** or **Apple CarPlay → CarPlay map appearance**,
+choose **Vehicle lighting** to follow `vehicle.lighting.night_mode`. A vehicle
+plugin publishes a boolean and refreshes it at least every three seconds.
+With no recent signal Argo sends no day/night update. The phone can retain its
+last map mode until another valid update or the next connection.
+
+Choose **Phone default** (iPhone default on CarPlay) to leave map appearance
+to the phone, or select **Day** or **Night** to request a fixed mode.
+Android Auto applies new day/night values during the session. CarPlay applies
+the selected source on the next connection and follows vehicle changes live
+from then on. The central map uses the existing projection connection.
 
 ### View Area and Safe Area
 
@@ -273,7 +288,7 @@ is not verified; system mode depends on host forwarding. Manual light/dark selec
 independently. This setting does not control physical display brightness,
 headlights, vehicle night mode or Android Auto's day/night mode.
 The projection region remains opaque black, including letterboxing. Wallpaper,
-shaders and vehicle-driven day/night selection remain future work.
+shaders and vehicle-driven **host UI** theme selection remain future work.
 
 ## Connectivity requests
 

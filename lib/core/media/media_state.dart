@@ -139,11 +139,19 @@ final class ProjectionNavigation {
     this.destination,
     this.eta,
     this.distanceMeters,
+    this.maneuverType,
+    this.roundaboutExit,
+    this.remainingDistanceMeters,
+    this.remainingTimeSeconds,
   });
   final bool rerouting;
   final List<ProjectionLane> lanes;
   final String? instruction, road, destination, eta;
-  final int? distanceMeters;
+  final String? maneuverType;
+  final int? distanceMeters,
+      roundaboutExit,
+      remainingDistanceMeters,
+      remainingTimeSeconds;
 
   @override
   bool operator ==(Object other) =>
@@ -154,7 +162,11 @@ final class ProjectionNavigation {
       road == other.road &&
       destination == other.destination &&
       eta == other.eta &&
-      distanceMeters == other.distanceMeters;
+      distanceMeters == other.distanceMeters &&
+      maneuverType == other.maneuverType &&
+      roundaboutExit == other.roundaboutExit &&
+      remainingDistanceMeters == other.remainingDistanceMeters &&
+      remainingTimeSeconds == other.remainingTimeSeconds;
 
   @override
   int get hashCode => Object.hash(
@@ -165,6 +177,10 @@ final class ProjectionNavigation {
     destination,
     eta,
     distanceMeters,
+    maneuverType,
+    roundaboutExit,
+    remainingDistanceMeters,
+    remainingTimeSeconds,
   );
 }
 

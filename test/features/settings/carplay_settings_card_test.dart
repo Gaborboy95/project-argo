@@ -179,6 +179,7 @@ void main() {
       addTearDown(service.close);
       final settings = service.current['settings'] as Map;
       settings['appearance'] = {'ui': 'night', 'map': 'phone'};
+      settings['vehicle_map_supported'] = true;
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -192,13 +193,13 @@ void main() {
       await tester.ensureVisible(map);
       await tester.tap(map);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Day').last);
+      await tester.tap(find.text('Vehicle lighting').last);
       await tester.pumpAndSettle();
       expect(service.requests.single, {
-        'appearance': {'map': 'day'},
+        'appearance': {'map': 'vehicle'},
       });
       expect(find.byKey(const ValueKey('carplay-ui-night')), findsOneWidget);
-      expect(find.byKey(const ValueKey('carplay-map-day')), findsOneWidget);
+      expect(find.byKey(const ValueKey('carplay-map-vehicle')), findsOneWidget);
       expect((service.connects, service.disconnects), (0, 0));
     },
   );

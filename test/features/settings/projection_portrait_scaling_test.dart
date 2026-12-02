@@ -8,6 +8,39 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('map lighting can be selected locally and reset', (tester) async {
+    final settings = await SettingsService.load(
+      schema: AppSettingKeys.createSchema(),
+      store: _Store(),
+    );
+    final service = ProjectionSettingsService(
+      settings: settings,
+      requested: ProjectionPreferences.defaults(),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ProjectionSettingsCard(service: service),
+          ),
+        ),
+      ),
+    );
+    final selector = find.byKey(const ValueKey(('aa-map', 'vehicle')));
+    await tester.tap(selector);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Night').last);
+    await tester.pumpAndSettle();
+    expect(settings.get(AppSettingKeys.androidAutoMapAppearance), 'night');
+    expect(find.byKey(const ValueKey(('aa-map', 'night'))), findsOneWidget);
+    await service.reset();
+    await tester.pumpAndSettle();
+    expect(selector, findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await service.close();
+    await settings.close();
+  });
+
   testWidgets(
     'portrait scaling note follows effective density without editing the saved request',
     (tester) async {

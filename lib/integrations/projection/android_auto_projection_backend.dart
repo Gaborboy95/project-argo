@@ -79,6 +79,7 @@ final class AndroidAutoProjectionBackend
   final ProjectionVehicleTelemetry Function()? vehicleTelemetry;
   Timer? _telemetryTimer;
   bool _sendingTelemetry = false;
+  bool _vehicleNightSupported = false;
   ProjectionVehicleTelemetry? _lastTelemetry;
   final _heartbeat = Stopwatch();
   Future<void> _sendTelemetry() async {
@@ -95,11 +96,17 @@ final class AndroidAutoProjectionBackend
         sample.speedMmPerSecond,
         sample.rpmMilli,
         sample.temperatureMilliCelsius,
+        if (_vehicleNightSupported)
+          switch (sample.nightMode) {
+            true => 1,
+            false => 0,
+            null => null,
+          },
       ];
-      final mask =
-          (values[0] == null ? 0 : 1) |
-          (values[1] == null ? 0 : 2) |
-          (values[2] == null ? 0 : 4);
+      var mask = 0;
+      for (var index = 0; index < values.length; index++) {
+        if (values[index] != null) mask |= 1 << index;
+      }
       if (sample == _lastTelemetry && mask == 0) return;
       final payload = ProjectionIpcWriter()..uint8(mask);
       for (final value in values.nonNulls) {
@@ -131,6 +138,7 @@ final class AndroidAutoProjectionBackend
   int _revision = 0;
   bool _hello = false;
   bool _requestedLanes = false;
+  bool _requestedNavDetails = false;
   bool _awaitingLaneSnapshot = false;
   bool _metadataWarning = false;
   @override
@@ -218,6 +226,7 @@ final class AndroidAutoProjectionBackend
                   }),
             );
           }
+          _vehicleNightSupported = info['vehicle_night_mode_available'] == true;
           _connectivity = ConnectivitySnapshot.fromJson(info);
           if (_hello &&
               !connectivityOnly &&
@@ -235,12 +244,14 @@ final class AndroidAutoProjectionBackend
               !connectivityOnly &&
               info['navigation_lanes_available'] == true) {
             _requestedLanes = true;
+            _requestedNavDetails = info['navigation_details_available'] == true;
             _awaitingLaneSnapshot = true;
             unawaited(
               _transport!
                   .send(
-                    const ProjectionIpcMessage(
+                    ProjectionIpcMessage(
                       ProjectionIpcKind.subscribeNavigationLanes,
+                      _requestedNavDetails ? const [2] : const [],
                     ),
                   )
                   .catchError((Object error) {
@@ -606,16 +617,31 @@ final class AndroidAutoProjectionBackend
       );
     }
 
+    ProjectionNavigation readNavigation() {
+      final instruction = text(),
+          road = text(),
+          destination = text(),
+          eta = text();
+      final distance = present() ? r.uint32() : null;
+      final lanes = readLanes();
+      final details = _requestedNavDetails && hasLaneTail;
+      return ProjectionNavigation(
+        instruction: instruction,
+        road: road,
+        destination: destination,
+        eta: eta,
+        distanceMeters: distance,
+        lanes: lanes,
+        maneuverType: details ? text() : null,
+        roundaboutExit: details && present() ? r.uint8() : null,
+        remainingDistanceMeters: details && present() ? r.uint32() : null,
+        remainingTimeSeconds: details && present() ? r.uint32() : null,
+      );
+    }
+
     final navigation = switch (r.uint8()) {
       0 => null,
-      1 => ProjectionNavigation(
-        instruction: text(),
-        road: text(),
-        destination: text(),
-        eta: text(),
-        distanceMeters: present() ? r.uint32() : null,
-        lanes: readLanes(),
-      ),
+      1 => readNavigation(),
       2 => const ProjectionNavigation(rerouting: true),
       _ => throw const FormatException('Invalid navigation status'),
     };
@@ -810,8 +836,10 @@ final class AndroidAutoProjectionBackend
     _telemetryTimer?.cancel();
     _telemetryTimer = null;
     _lastTelemetry = null;
+    _vehicleNightSupported = false;
     foregroundSupported = false;
     _requestedLanes = false;
+    _requestedNavDetails = false;
     _awaitingLaneSnapshot = false;
     _connectivity = const ConnectivitySnapshot();
     _connectivityChanges.add(_connectivity);

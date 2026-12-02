@@ -62,12 +62,12 @@ impl VehicleStatus {
             .iter_mut()
             .filter(|p| matches!(p.id, 6 | 7))
         {
-            list.value = list
-                .value
-                .chunks_exact(2)
-                .filter(|v| !matches!(u16::from_be_bytes([v[0], v[1]]), START | UPDATE | STOP))
-                .flatten()
+            let (messages, _) = list.value.as_chunks::<2>();
+            list.value = messages
+                .iter()
                 .copied()
+                .filter(|id| !matches!(u16::from_be_bytes(*id), START | UPDATE | STOP))
+                .flatten()
                 .collect();
         }
         true

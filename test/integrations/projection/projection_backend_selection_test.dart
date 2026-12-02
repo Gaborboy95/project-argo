@@ -51,6 +51,7 @@ void main() {
       );
       addTearDown(bus.close);
       addTearDown(backend.close);
+      bus.publish('vehicle.lighting.night_mode', true, timestamp: now);
       bus.publish('vehicle.speed_kmh', 36, timestamp: now);
       bus.publish('engine.rpm', 820, timestamp: now);
       bus.publish('climate.outside_temperature_c', -3.5, timestamp: now);
@@ -92,6 +93,42 @@ void main() {
         0xf2,
         0x54,
       ]);
+      offered['vehicle_night_mode_available'] = true;
+      transport.emit(
+        ProjectionIpcMessage(
+          ProjectionIpcKind.connectivity,
+          utf8.encode(jsonEncode(offered)),
+        ),
+      );
+      bus.publish('vehicle.lighting.night_mode', false, timestamp: now);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(messages.last.payload.first, 15);
+      expect(messages.last.payload.sublist(13), [0, 0, 0, 0]);
+      for (final (raw, age) in [(1, 0), (true, 4), (true, -1)]) {
+        bus.publish(
+          'vehicle.lighting.night_mode',
+          raw,
+          timestamp: now.subtract(Duration(seconds: age)),
+        );
+        expect(
+          ProjectionVehicleSensors.read(source, at: now).nightMode,
+          isNull,
+        );
+      }
+      for (final (setting, expected) in [
+        ('day', false),
+        ('night', true),
+        ('phone', null),
+      ]) {
+        expect(
+          ProjectionVehicleSensors.read(
+            null,
+            mapAppearance: setting,
+            at: now,
+          ).nightMode,
+          expected,
+        );
+      }
       bus.publish(
         'engine.rpm',
         820,
@@ -411,84 +448,98 @@ void main() {
     },
   );
 
-  test(
-    'AA guidance and input shortcuts follow the current route and session',
-    () async {
-      final transport = _FakeTransport();
-      final backend = AndroidAutoProjectionBackend(
-        socketPath: '/tmp/test.sock',
-        preferences: preferences,
-        diagnostics: DiagnosticsService(),
-        transportFactory: (_) async => transport,
-      );
-      await backend.start();
-      addTearDown(backend.close);
-      transport.emit(const ProjectionIpcMessage(ProjectionIpcKind.hello));
-      transport.emit(_capabilities());
-      _announcePhone(transport);
-      transport.emit(_mediaMetadata(navigationStatus: 1, commands: 2047));
-      final metadata = backend.current.sessions.single.metadata!;
-      expect(metadata.navigation?.instruction, 'Take the next right');
-      expect(metadata.navigation?.road, 'Main Street');
-      expect(metadata.navigation?.distanceMeters, 350);
-      expect(metadata.navigation?.destination, 'Central station');
-      expect(metadata.navigation?.eta, '11:45');
-      expect(metadata.navigation!.lanes, isEmpty);
-      final offerHex = File('test/fixtures/projection/ipc_v10_connectivity.hex')
-          .readAsStringSync()
-          .trim();
-      final snapshot = ProjectionIpcDecoder().add([
-        for (var i = 0; i < offerHex.length; i += 2)
-          int.parse(offerHex.substring(i, i + 2), radix: 16),
-      ]).single;
-      final offer =
-          jsonDecode(utf8.decode(snapshot.payload)) as Map<String, dynamic>;
-      expect(
-        transport.sent.where(
-          (m) => m.kind == ProjectionIpcKind.subscribeNavigationLanes,
-        ),
-        isEmpty,
-      );
-      offer['navigation_lanes_available'] = true;
-      transport.emit(
-        ProjectionIpcMessage(
-          ProjectionIpcKind.connectivity,
-          utf8.encode(jsonEncode(offer)),
-        ),
-      );
-      expect(
-        transport.sent.last.kind,
-        ProjectionIpcKind.subscribeNavigationLanes,
-      );
-      transport.emit(
-        _mediaMetadata(navigationStatus: 1, commands: 2047, includeLanes: true),
-      );
-      final lanes = backend.current.sessions.single.metadata!.navigation!.lanes;
-      expect(lanes.map((lane) => lane.arrows), [
-        [(angle: -30, recommended: false)],
-        [(angle: 0, recommended: true), (angle: 90, recommended: false)],
-      ]);
-      transport.emit(_mediaMetadata(navigationStatus: 1, commands: 2047));
-      expect(
-        backend.current.sessions.single.metadata!.navigation!.lanes,
-        lanes,
-      );
-      expect(metadata.shortcuts, {
-        ProjectionInputButton.openNavigation,
-        ProjectionInputButton.openMedia,
-        ProjectionInputButton.zoomIn,
-        ProjectionInputButton.zoomOut,
-      });
-      transport.emit(_mediaMetadata(revision: 4, navigationStatus: 2));
-      final rerouting = backend.current.sessions.single.metadata!.navigation!;
-      expect(rerouting.rerouting, isTrue);
-      expect(rerouting.road, isNull);
-      transport.emit(_mediaMetadata(revision: 5));
-      expect(backend.current.sessions.single.metadata!.navigation, isNull);
-      transport.emit(_mediaMetadata(revision: 3, navigationStatus: 1));
-      expect(backend.current.sessions.single.metadata!.navigation, isNull);
-    },
-  );
+  for (final detailed in [false, true]) {
+    test(
+      'AA guidance and input shortcuts follow the session (navigation details $detailed)',
+      () async {
+        final transport = _FakeTransport();
+        final backend = AndroidAutoProjectionBackend(
+          socketPath: '/tmp/test.sock',
+          preferences: preferences,
+          diagnostics: DiagnosticsService(),
+          transportFactory: (_) async => transport,
+        );
+        await backend.start();
+        addTearDown(backend.close);
+        transport.emit(const ProjectionIpcMessage(ProjectionIpcKind.hello));
+        transport.emit(_capabilities());
+        _announcePhone(transport);
+        transport.emit(_mediaMetadata(navigationStatus: 1, commands: 2047));
+        final metadata = backend.current.sessions.single.metadata!;
+        expect(metadata.navigation?.instruction, 'Take the next right');
+        expect(metadata.navigation?.road, 'Main Street');
+        expect(metadata.navigation?.distanceMeters, 350);
+        expect(metadata.navigation?.destination, 'Central station');
+        expect(metadata.navigation?.eta, '11:45');
+        expect(metadata.navigation!.lanes, isEmpty);
+        final offerHex = File(
+          'test/fixtures/projection/ipc_v10_connectivity.hex',
+        ).readAsStringSync().trim();
+        final snapshot = ProjectionIpcDecoder().add([
+          for (var i = 0; i < offerHex.length; i += 2)
+            int.parse(offerHex.substring(i, i + 2), radix: 16),
+        ]).single;
+        final offer =
+            jsonDecode(utf8.decode(snapshot.payload)) as Map<String, dynamic>;
+        expect(
+          transport.sent.where(
+            (m) => m.kind == ProjectionIpcKind.subscribeNavigationLanes,
+          ),
+          isEmpty,
+        );
+        offer['navigation_lanes_available'] = true;
+        if (detailed) offer['navigation_details_available'] = true;
+        transport.emit(
+          ProjectionIpcMessage(
+            ProjectionIpcKind.connectivity,
+            utf8.encode(jsonEncode(offer)),
+          ),
+        );
+        expect(
+          transport.sent.last.kind,
+          ProjectionIpcKind.subscribeNavigationLanes,
+        );
+        expect(transport.sent.last.payload, detailed ? [2] : isEmpty);
+        transport.emit(
+          _mediaMetadata(
+            navigationStatus: 1,
+            commands: 2047,
+            includeLanes: true,
+            includeDetails: detailed,
+          ),
+        );
+        final guidance = backend.current.sessions.single.metadata!.navigation!;
+        expect(guidance.maneuverType, detailed ? 'roundabout' : null);
+        expect(guidance.roundaboutExit, detailed ? 3 : null);
+        expect(guidance.remainingTimeSeconds, detailed ? 0 : null);
+        expect(guidance.remainingDistanceMeters, detailed ? 12000 : null);
+        final lanes = guidance.lanes;
+        expect(lanes.map((lane) => lane.arrows), [
+          [(angle: -30, recommended: false)],
+          [(angle: 0, recommended: true), (angle: 90, recommended: false)],
+        ]);
+        transport.emit(_mediaMetadata(navigationStatus: 1, commands: 2047));
+        expect(
+          backend.current.sessions.single.metadata!.navigation!.lanes,
+          lanes,
+        );
+        expect(metadata.shortcuts, {
+          ProjectionInputButton.openNavigation,
+          ProjectionInputButton.openMedia,
+          ProjectionInputButton.zoomIn,
+          ProjectionInputButton.zoomOut,
+        });
+        transport.emit(_mediaMetadata(revision: 4, navigationStatus: 2));
+        final rerouting = backend.current.sessions.single.metadata!.navigation!;
+        expect(rerouting.rerouting, isTrue);
+        expect(rerouting.road, isNull);
+        transport.emit(_mediaMetadata(revision: 5));
+        expect(backend.current.sessions.single.metadata!.navigation, isNull);
+        transport.emit(_mediaMetadata(revision: 3, navigationStatus: 1));
+        expect(backend.current.sessions.single.metadata!.navigation, isNull);
+      },
+    );
+  }
 
   test('malformed optional metadata retain good media and keep the receiver available', () async {
     for (final malformed in [
@@ -849,6 +900,7 @@ ProjectionIpcMessage _mediaMetadata({
   int commands = 31,
   int navigationStatus = 0,
   bool includeLanes = false,
+  bool includeDetails = false,
   bool received = true,
   String? malformed,
 }) {
@@ -928,6 +980,14 @@ ProjectionIpcMessage _mediaMetadata({
         ..uint8(1)
         ..int16(90)
         ..uint8(0);
+    }
+  }
+  if (includeDetails) {
+    final hex = File(
+      'test/fixtures/projection/ipc_v10_navigation_detail_tail.hex',
+    ).readAsStringSync().trim();
+    for (var i = 0; i < hex.length; i += 2) {
+      writer.uint8(int.parse(hex.substring(i, i + 2), radix: 16));
     }
   }
   var bytes = writer.takeBytes();

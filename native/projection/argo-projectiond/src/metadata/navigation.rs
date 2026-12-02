@@ -9,7 +9,16 @@ pub const CHANNEL: u8 = 11;
 pub type Lane = Vec<(i16, bool)>;
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct TurnKind {
+    pub name: Option<&'static str>,
+    pub roundabout_exit: Option<u8>,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Guidance {
+    pub turn: TurnKind,
+    pub remaining_distance_meters: Option<u32>,
+    pub remaining_time_seconds: Option<u32>,
     pub lanes: Vec<Lane>,
     pub instruction: Option<String>,
     pub road: Option<String>,
@@ -31,16 +40,20 @@ pub enum Event {
     Active,
     Rerouting,
     State {
+        turn: TurnKind,
         lanes: Vec<Lane>,
         instruction: Option<String>,
         road: Option<String>,
         destination: Option<String>,
     },
     Position {
+        remaining_distance_meters: Option<u32>,
+        remaining_time_seconds: Option<u32>,
         distance: Option<u32>,
         eta: Option<String>,
     },
     Turn {
+        turn: TurnKind,
         instruction: Option<String>,
         road: Option<String>,
     },
@@ -57,6 +70,7 @@ impl Navigation {
             (
                 Self::Active(data),
                 Event::State {
+                    turn,
                     lanes,
                     instruction,
                     road,
@@ -65,20 +79,39 @@ impl Navigation {
             ) => {
                 if data.destination != destination {
                     data.eta = None;
+                    data.remaining_distance_meters = None;
+                    data.remaining_time_seconds = None;
                     data.distance_meters = None;
                 }
                 data.destination = destination;
-                data.replace_turn(instruction, road);
+                data.replace_turn(instruction, road, turn);
                 data.lanes = lanes;
             }
-            (Self::Active(data), Event::Turn { instruction, road }) => {
+            (
+                Self::Active(data),
+                Event::Turn {
+                    instruction,
+                    road,
+                    turn,
+                },
+            ) => {
                 data.lanes.clear();
-                data.replace_turn(instruction, road);
+                data.replace_turn(instruction, road, turn);
             }
             (Self::Active(data), Event::Distance(m)) => data.distance_meters = Some(m),
-            (Self::Active(data), Event::Position { distance, eta }) => {
+            (
+                Self::Active(data),
+                Event::Position {
+                    distance,
+                    eta,
+                    remaining_distance_meters,
+                    remaining_time_seconds,
+                },
+            ) => {
                 data.distance_meters = distance;
                 data.eta = eta;
+                data.remaining_distance_meters = remaining_distance_meters;
+                data.remaining_time_seconds = remaining_time_seconds;
             }
             // Ignore late guidance after a stop or while recalculating. An
             // active status opens a fresh route for the current session.
@@ -106,12 +139,13 @@ impl Navigation {
 }
 
 impl Guidance {
-    fn replace_turn(&mut self, instruction: Option<String>, road: Option<String>) {
-        if self.instruction != instruction || self.road != road {
+    fn replace_turn(&mut self, instruction: Option<String>, road: Option<String>, turn: TurnKind) {
+        if self.instruction != instruction || self.road != road || self.turn != turn {
             self.distance_meters = None;
         }
         self.instruction = instruction;
         self.road = road;
+        self.turn = turn;
     }
 }
 
@@ -133,39 +167,77 @@ fn meters(f: &Fields<'_>) -> Result<Option<u32>, String> {
         .transpose()
 }
 
-fn maneuver(kind: u64) -> Option<&'static str> {
+fn maneuver(kind: u64) -> Option<(&'static str, &'static str)> {
     Some(match kind {
-        1 => "Depart",
-        2 => "Continue",
-        3 => "Keep left",
-        4 => "Keep right",
-        5 => "Turn slightly left",
-        6 => "Turn slightly right",
-        7 => "Turn left",
-        8 => "Turn right",
-        9 => "Turn sharply left",
-        10 => "Turn sharply right",
-        11 | 12 => "Make a U-turn",
-        13 | 15 | 17 | 19 => "Take the ramp on the left",
-        14 | 16 | 18 | 20 => "Take the ramp on the right",
-        21 | 23 => "Take the exit on the left",
-        22 | 24 => "Take the exit on the right",
-        25 => "Keep left at the fork",
-        26 => "Keep right at the fork",
-        27 => "Merge left",
-        28 => "Merge right",
-        29 => "Merge",
-        32..=35 => "Take the roundabout",
-        36 => "Continue straight",
-        37 | 47 | 48 => "Take the ferry",
-        38 | 49 | 50 => "Take the train",
-        39 | 40 => "Arrive at destination",
-        41 => "Destination on the left",
-        42 => "Destination on the right",
-        43 | 45 => "Enter the roundabout",
-        44 | 46 => "Exit the roundabout",
+        1 => ("depart", "Depart"),
+        2 => ("followRoad", "Continue"),
+        3 => ("keepLeft", "Keep left"),
+        4 => ("keepRight", "Keep right"),
+        5 => ("slightLeft", "Turn slightly left"),
+        6 => ("slightRight", "Turn slightly right"),
+        7 => ("left", "Turn left"),
+        8 => ("right", "Turn right"),
+        9 => ("sharpLeft", "Turn sharply left"),
+        10 => ("sharpRight", "Turn sharply right"),
+        11 | 12 => ("uTurn", "Make a U-turn"),
+        13 | 15 | 17 | 19 => ("rampLeft", "Take the ramp on the left"),
+        14 | 16 | 18 | 20 => ("rampRight", "Take the ramp on the right"),
+        21 | 23 => ("exitLeft", "Take the exit on the left"),
+        22 | 24 => ("exitRight", "Take the exit on the right"),
+        25 => ("keepLeft", "Keep left at the fork"),
+        26 => ("keepRight", "Keep right at the fork"),
+        27 => ("merge", "Merge left"),
+        28 => ("merge", "Merge right"),
+        29 => ("merge", "Merge"),
+        32..=35 => ("roundabout", "Take the roundabout"),
+        36 => ("straight", "Continue straight"),
+        37 | 47 | 48 => ("ferry", "Take the ferry"),
+        38 | 49 | 50 => ("train", "Take the train"),
+        39 | 40 => ("arrive", "Arrive at destination"),
+        41 => ("arrive", "Destination on the left"),
+        42 => ("arrive", "Destination on the right"),
+        43 | 45 => ("roundabout", "Enter the roundabout"),
+        44 | 46 => ("roundabout", "Exit the roundabout"),
         _ => return None,
     })
+}
+
+impl TurnKind {
+    fn new(name: Option<&'static str>, exit: Option<u64>) -> Self {
+        let roundabout_exit = exit
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|&n| n > 0 && name == Some("roundabout"));
+        Self {
+            name,
+            roundabout_exit,
+        }
+    }
+}
+
+fn legacy_type(kind: u64, side: Option<u64>) -> Option<&'static str> {
+    let directional = |left, right| match side {
+        Some(1) => Some(left),
+        Some(2) => Some(right),
+        _ => None,
+    };
+    match kind {
+        1 => Some("depart"),
+        2 => Some("followRoad"),
+        14 => Some("straight"),
+        3 => directional("slightLeft", "slightRight"),
+        4 => directional("left", "right"),
+        5 => directional("sharpLeft", "sharpRight"),
+        6 => Some("uTurn"),
+        7 => directional("rampLeft", "rampRight").or(Some("ramp")),
+        8 => directional("exitLeft", "exitRight").or(Some("exit")),
+        9 => directional("keepLeft", "keepRight"),
+        10 => Some("merge"),
+        11..=13 => Some("roundabout"),
+        16 => Some("ferry"),
+        17 => Some("train"),
+        19 => Some("arrive"),
+        _ => None,
+    }
 }
 
 fn legacy_instruction(kind: u64, side: Option<u64>) -> Option<String> {
@@ -274,6 +346,10 @@ pub(super) fn parse(id: u16, body: &[u8]) -> Result<Event, String> {
             let kind = number_field(&f, 3)?;
             let side = number_field(&f, 2)?;
             Event::Turn {
+                turn: TurnKind::new(
+                    kind.and_then(|k| legacy_type(k, side)),
+                    number_field(&f, 5)?,
+                ),
                 instruction: kind.and_then(|k| legacy_instruction(k, side)),
                 road: text_field(&f, 1)?,
             }
@@ -282,23 +358,30 @@ pub(super) fn parse(id: u16, body: &[u8]) -> Result<Event, String> {
         0x8006 => {
             let step = nested(&f, 1, &[])?;
             let cue = text_field(&nested(&step, 4, &[1])?, 1)?;
-            let kind = number_field(&nested(&step, 1, &[])?, 1)?;
+            let action = nested(&step, 1, &[])?;
+            let maneuver = number_field(&action, 1)?.and_then(maneuver);
             let lanes = match f.get(&1) {
                 Some(Value::Bytes(step)) => lanes(step).unwrap_or_default(),
                 _ => Vec::new(),
             };
             Event::State {
+                turn: TurnKind::new(maneuver.map(|(name, _)| name), number_field(&action, 2)?),
                 lanes,
-                instruction: cue.or_else(|| kind.and_then(maneuver).map(str::to_owned)),
+                instruction: cue.or_else(|| maneuver.map(|(_, text)| text.to_owned())),
                 road: text_field(&nested(&step, 2, &[])?, 1)?,
                 destination: text_field(&nested(&f, 2, &[])?, 1)?,
             }
         }
         0x8007 => {
             let step = nested(&f, 1, &[])?;
+            let destination = nested(&f, 2, &[])?;
             Event::Position {
+                // Some phones use a negative signed distance when the estimate is unknown.
+                remaining_distance_meters: meters(&nested(&destination, 1, &[])?).unwrap_or(None),
+                remaining_time_seconds: number_field(&destination, 3)?
+                    .and_then(|n| u32::try_from(n).ok()),
                 distance: meters(&nested(&step, 1, &[])?)?,
-                eta: text_field(&nested(&f, 2, &[])?, 2)?,
+                eta: text_field(&destination, 2)?,
             }
         }
         _ => return Err("unsupported navigation message".into()),
@@ -378,6 +461,7 @@ mod tests {
             vec![vec![(-90, true), (0, false)], vec![(90, false)]]
         );
         nav.apply(Event::Turn {
+            turn: TurnKind::default(),
             instruction: g.instruction.clone(),
             road: g.road.clone(),
         });
@@ -438,6 +522,7 @@ mod tests {
             destination: Some("Home".into()),
             eta: Some("12:30".into()),
             distance_meters: Some(0),
+            ..Guidance::default()
         };
         assert_eq!(
             s.metadata.data.navigation,
@@ -602,6 +687,98 @@ mod tests {
             (CHANNEL, 0x8002, false, 0)
         );
         assert!(channels.stop_navigation().is_none());
+    }
+
+    #[test]
+    fn step_identity_and_first_destination_estimates_clear_independently() {
+        let step = |kind, exit| {
+            Proto::default()
+                .nested(
+                    1,
+                    Proto::default().nested(1, Proto::default().number(1, kind).number(2, exit)),
+                )
+                .nested(2, Proto::default().bytes(1, b"Home"))
+                .finish()
+        };
+        let estimates = Proto::default()
+            .nested(
+                1,
+                Proto::default().nested(1, Proto::default().number(1, 150)),
+            )
+            .nested(
+                2,
+                Proto::default()
+                    .nested(1, Proto::default().number(1, 12000))
+                    .number(3, 0),
+            )
+            .nested(2, Proto::default().number(3, 999))
+            .finish();
+        let mut nav = Navigation::Inactive;
+        nav.apply(Event::Active);
+        nav.apply(parse(0x8006, &step(32, 3)).unwrap());
+        nav.apply(parse(0x8007, &estimates).unwrap());
+        let Navigation::Active(data) = &nav else {
+            panic!()
+        };
+        assert_eq!(data.turn.name, Some("roundabout"));
+        assert_eq!(data.turn.roundabout_exit, Some(3));
+        assert_eq!(data.distance_meters, Some(150));
+        assert_eq!(data.remaining_distance_meters, Some(12000));
+        assert_eq!(data.remaining_time_seconds, Some(0));
+
+        nav.apply(parse(0x8006, &step(32, 2)).unwrap());
+        let Navigation::Active(data) = &nav else {
+            panic!()
+        };
+        assert_eq!(data.distance_meters, None);
+        assert_eq!(data.remaining_distance_meters, Some(12000));
+        nav.apply(parse(0x8006, &step(200, 1)).unwrap());
+        let Navigation::Active(data) = &nav else {
+            panic!()
+        };
+        assert_eq!(data.turn, TurnKind::default());
+        nav.apply(
+            parse(
+                0x8004,
+                &Proto::default().number(3, 13).number(5, 6).finish(),
+            )
+            .unwrap(),
+        );
+        let Navigation::Active(data) = &nav else {
+            panic!()
+        };
+        assert_eq!(data.turn.roundabout_exit, Some(6));
+        nav.apply(
+            parse(
+                0x8007,
+                &Proto::default()
+                    .nested(
+                        1,
+                        Proto::default().nested(1, Proto::default().number(1, 23)),
+                    )
+                    .nested(
+                        2,
+                        Proto::default()
+                            .nested(1, Proto::default().number(1, u64::MAX))
+                            .number(3, u64::MAX),
+                    )
+                    .finish(),
+            )
+            .unwrap(),
+        );
+        let Navigation::Active(data) = &nav else {
+            panic!()
+        };
+        assert_eq!(data.remaining_time_seconds, None);
+        assert_eq!(data.remaining_distance_meters, None);
+        assert_eq!(data.distance_meters, Some(23));
+        nav.apply(parse(0x8007, &estimates).unwrap());
+        nav.apply(parse(0x8006, &route(b"Proceed", b"Road", b"Work").finish()).unwrap());
+        let Navigation::Active(data) = &nav else {
+            panic!()
+        };
+        assert_eq!(data.remaining_time_seconds, None);
+        assert_eq!(data.remaining_distance_meters, None);
     }
 
     #[test]

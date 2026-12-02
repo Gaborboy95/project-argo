@@ -440,6 +440,10 @@ impl Session {
                 accept_transport_options(listener, options, transport)
                     .await
                     .map_err(|e| e.to_string())?;
+            information.send_modify(|info| {
+                info.follow_vehicle_map =
+                    display.appearance.map == crate::protocol::receiver::Appearance::Vehicle;
+            });
             let receiver = Receiver {
                 information,
                 pairing_directory: Some(pairing_directory),

@@ -30,6 +30,7 @@ import '../core/services/service_registry.dart';
 import '../core/vehicle/vehicle_data_service.dart';
 import '../core/projection/projection_vehicle_telemetry.dart';
 import '../core/settings/settings_service.dart';
+import '../core/settings/app_setting_keys.dart';
 import '../integrations/projection/projection_backend_selection.dart';
 import '../integrations/projection/ihs_projection_view_registry.dart';
 import '../integrations/projection/projection_ipc.dart';
@@ -79,8 +80,9 @@ Future<ProjectionService> registerProjectionServices({
     health.start();
   }
   final renderTest = ProjectionRenderTest.fromEnvironment(environment);
+  final settings = services.get<SettingsService>();
   final preferences = await ProjectionSettingsService.load(
-    services.get<SettingsService>(),
+    settings,
     diagnostics,
   );
   final vehicleData = services.contains<VehicleDataService>()
@@ -90,7 +92,10 @@ Future<ProjectionService> registerProjectionServices({
       ? null
       : () => ProjectionVehicleSensors.read(vehicleData);
   final backend = await selectProjectionBackend(
-    vehicleTelemetry: vehicleTelemetry,
+    vehicleTelemetry: () => ProjectionVehicleSensors.read(
+      vehicleData,
+      mapAppearance: settings.get(AppSettingKeys.androidAutoMapAppearance),
+    ),
     environment: environment,
     preferences: preferences,
     diagnostics: diagnostics,

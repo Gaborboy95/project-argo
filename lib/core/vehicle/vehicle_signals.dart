@@ -4,6 +4,8 @@ import 'vehicle_power_state.dart';
 
 /// The intentionally small catalog of normalized signals used by Argo.
 abstract final class VehicleSignals {
+  static final nightMode = _booleanSignal('vehicle.lighting.night_mode');
+
   static final engineRpm = VehicleSignal<double>(
     key: 'engine.rpm',
     decode: _finiteDouble('engine.rpm'),

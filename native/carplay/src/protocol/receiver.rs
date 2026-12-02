@@ -118,15 +118,38 @@ impl MediaButton {
 pub enum Appearance {
     #[default]
     Phone,
+    Vehicle,
     Day,
     Night,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DisplayAppearance {
+    #[serde(deserialize_with = "deserialize_ui_appearance")]
     pub ui: Appearance,
     pub map: Appearance,
+}
+
+fn deserialize_ui_appearance<'de, D>(deserializer: D) -> std::result::Result<Appearance, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match serde::Deserialize::deserialize(deserializer)? {
+        Appearance::Vehicle => Err(serde::de::Error::custom(
+            "Vehicle lighting controls the map only",
+        )),
+        ui => Ok(ui),
+    }
+}
+
+impl Default for DisplayAppearance {
+    fn default() -> Self {
+        Self {
+            ui: Appearance::Phone,
+            map: Appearance::Vehicle,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -476,7 +499,7 @@ fn display_info(display: &Display) -> Value {
         ),
     ] {
         let value = match preference {
-            Appearance::Phone => continue,
+            Appearance::Phone | Appearance::Vehicle => continue,
             Appearance::Day => 0,
             Appearance::Night => 1,
         };
@@ -781,6 +804,7 @@ pub enum MicrophoneMode {
 pub struct SessionInfo {
     pub name: String,
     pub recorded: bool,
+    pub follow_vehicle_map: bool,
     pub audio_available: bool,
     pub microphone_mode: MicrophoneMode,
     pub microphone_available: bool,
@@ -793,6 +817,11 @@ pub struct SessionInfo {
     pub navigation: Option<super::route_guidance::Guidance>,
     pub battery_percent: Option<u8>,
     pub external_power: Option<bool>,
+}
+impl SessionInfo {
+    pub fn vehicle_map_available(&self) -> bool {
+        self.follow_vehicle_map && self.recorded && self.media_commands
+    }
 }
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct PhoneDuck {
@@ -2003,6 +2032,7 @@ mod tests {
         let mut config = display();
         for (ui, map, ui_value, map_value) in [
             (Appearance::Phone, Appearance::Phone, None, None),
+            (Appearance::Phone, Appearance::Vehicle, None, None),
             (Appearance::Night, Appearance::Day, Some(1), Some(0)),
             (Appearance::Phone, Appearance::Night, None, Some(1)),
             (Appearance::Day, Appearance::Phone, Some(0), None),
@@ -2779,6 +2809,22 @@ mod tests {
                 } else {
                     w[0] > w[1]
                 }));
+            }
+            for night in [true, false] {
+                commands.send(Command::Night(night)).await.unwrap();
+                let mut header = [0; 2];
+                phone.read_exact(&mut header).await.unwrap();
+                let mut frame = vec![0; u16::from_le_bytes(header) as usize + 18];
+                frame[..2].copy_from_slice(&header);
+                phone.read_exact(&mut frame[2..]).await.unwrap();
+                let plain = receiver.decrypt(&frame).unwrap();
+                let boundary = plain.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                let event = parse(&plain[boundary..]).unwrap();
+                assert_eq!(event["type"].as_string(), Some("setNightMode"));
+                assert_eq!(
+                    event["params"].as_dictionary().unwrap()["nightMode"].as_boolean(),
+                    Some(night)
+                );
             }
             commands.send(Command::ReleaseAudio).await.unwrap();
             let mut header = [0; 2];

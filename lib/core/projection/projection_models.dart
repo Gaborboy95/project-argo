@@ -340,6 +340,10 @@ final class ProjectionSnapshot {
       guidance.instruction == null &&
       guidance.road == null &&
       guidance.distanceMeters == null &&
+      guidance.maneuverType == null &&
+      guidance.roundaboutExit == null &&
+      guidance.remainingDistanceMeters == null &&
+      guidance.remainingTimeSeconds == null &&
       guidance.destination == null &&
       guidance.eta == null &&
       guidance.lanes.isEmpty) {

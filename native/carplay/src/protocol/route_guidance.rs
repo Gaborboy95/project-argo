@@ -66,6 +66,10 @@ pub type Lane = Vec<(i16, bool)>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Guidance {
+    pub maneuver_type: Option<&'static str>,
+    pub roundabout_exit: Option<u8>,
+    pub remaining_time_seconds: Option<u32>,
+    pub remaining_distance_meters: Option<u32>,
     pub rerouting: bool,
     pub lanes: Vec<Lane>,
     pub instruction: Option<String>,
@@ -90,8 +94,34 @@ pub struct Route {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Maneuver {
+    kind: Option<u8>,
     instruction: Option<String>,
     road: Option<String>,
+}
+
+fn maneuver_type(kind: u8) -> Option<&'static str> {
+    Some(match kind {
+        1 | 20 => "left",
+        2 | 21 => "right",
+        3 => "straight",
+        5 => "followRoad",
+        4 | 18 | 26 => "uTurn",
+        6 | 7 | 19 | 28..=46 => "roundabout",
+        8 => "exit",
+        9 => "ramp",
+        11 => "depart",
+        12 | 24 | 25 => "arrive",
+        13 => "keepLeft",
+        14 => "keepRight",
+        15..=17 => "ferry",
+        22 => "exitLeft",
+        23 => "exitRight",
+        47 => "sharpLeft",
+        48 => "sharpRight",
+        49 => "slightLeft",
+        50 => "slightRight",
+        _ => return None,
+    })
 }
 
 fn field<T>(
@@ -151,6 +181,9 @@ impl Route {
                 .current
                 .and_then(|id| self.turns.iter().find(|(i, _)| *i == id))
                 .map(|(_, turn)| turn);
+            let kind = turn.and_then(|turn| turn.kind);
+            view.maneuver_type = kind.and_then(maneuver_type);
+            view.roundabout_exit = kind.filter(|n| (28..=46).contains(n)).map(|n| n - 27);
             view.instruction = turn.and_then(|turn| turn.instruction.clone());
             view.road = turn
                 .and_then(|turn| turn.road.clone())
@@ -184,6 +217,8 @@ impl Route {
         let road = field(m, 3, text)?;
         let destination = field(m, 4, text)?;
         let eta = field(m, 5, bytes)?.map(u64::from_be_bytes);
+        let remaining_time = field(m, 6, bytes)?.map(u64::from_be_bytes);
+        let remaining_distance = field(m, 7, bytes)?.map(u32::from_be_bytes);
         let offset = field(m, 21, bytes)?.map(i16::from_be_bytes);
         if offset.is_some_and(|minutes| !(-840..=840).contains(&minutes)) {
             return Err(Error::Bounds);
@@ -208,12 +243,12 @@ impl Route {
         if status.is_none() && self.visible.as_ref().is_none_or(|view| view.rerouting) {
             return Ok(());
         }
-        if let (Some(Some(next)), Some(previous)) = (
+        if let (Some(next), Some(previous)) = (
             &destination,
             self.visible
                 .as_ref()
                 .and_then(|view| view.destination.as_ref()),
-        ) && next != previous
+        ) && next.as_ref() != Some(previous)
         {
             // Some apps replace the route without first publishing an idle state.
             *self = Self::default();
@@ -237,6 +272,12 @@ impl Route {
         }
         if let Some(value) = eta.filter(|value| (1..=253_402_300_799).contains(value)) {
             view.eta_unix_seconds = Some(value);
+        }
+        if let Some(seconds) = remaining_time {
+            view.remaining_time_seconds = u32::try_from(seconds).ok();
+        }
+        if let Some(meters) = remaining_distance {
+            view.remaining_distance_meters = Some(meters);
         }
         if let Some(value) = offset {
             view.destination_offset_minutes = Some(value);
@@ -310,8 +351,9 @@ impl Route {
             .map(u16::from_be_bytes)
             .ok_or(Error::Malformed)?;
         let instruction = field(m, 2, text)?;
+        let kind = field(m, 3, bytes)?.map(u8::from_be_bytes);
         let road = field(m, 4, text)?;
-        if instruction.is_none() && road.is_none() {
+        if instruction.is_none() && road.is_none() && kind.is_none() {
             return Ok(());
         }
         let mut turn = self
@@ -321,6 +363,9 @@ impl Route {
             .and_then(|slot| self.turns.remove(slot))
             .map(|(_, turn)| turn)
             .unwrap_or_default();
+        if let Some(value) = kind {
+            turn.kind = Some(value);
+        }
         if let Some(value) = instruction {
             turn.instruction = value;
         }
@@ -346,6 +391,65 @@ mod tests {
 
     fn msg(id: u16, parameters: Vec<Parameter>) -> Message {
         Message { id, parameters }
+    }
+
+    #[test]
+    fn snapshots_keep_route_totals_and_display_only_the_selected_turn() {
+        let mut route = Route::default();
+        let turn = |index, kind| {
+            msg(
+                MANEUVER,
+                vec![
+                    Parameter::new(1, u16::to_be_bytes(index)),
+                    Parameter::new(3, [kind]),
+                ],
+            )
+        };
+        route.update(&turn(4, 30)).unwrap();
+        route.update(&turn(5, 49)).unwrap();
+        let active = msg(
+            UPDATE,
+            vec![
+                Parameter::new(1, [1]),
+                Parameter::string(4, "Office").unwrap(),
+                Parameter::new(6, 0_u64.to_be_bytes()),
+                Parameter::new(7, 12000_u32.to_be_bytes()),
+                Parameter::new(10, 55_u32.to_be_bytes()),
+                Parameter::new(13, [0, 4]),
+            ],
+        );
+        route.update(&active).unwrap();
+        let data = route.visible.as_ref().unwrap();
+        assert_eq!(
+            (data.maneuver_type, data.roundabout_exit),
+            (Some("roundabout"), Some(3))
+        );
+        assert_eq!(data.distance_meters, Some(55));
+        assert_eq!(data.remaining_distance_meters, Some(12000));
+        assert_eq!(data.remaining_time_seconds, Some(0));
+        route
+            .update(&msg(UPDATE, vec![Parameter::new(13, [0, 5])]))
+            .unwrap();
+        let data = route.visible.as_ref().unwrap();
+        assert_eq!(
+            (data.maneuver_type, data.roundabout_exit),
+            (Some("slightLeft"), None)
+        );
+        assert_eq!(data.remaining_distance_meters, Some(12000));
+        route.update(&turn(5, 255)).unwrap();
+        assert_eq!(route.visible.as_ref().unwrap().maneuver_type, None);
+        route
+            .update(&msg(UPDATE, vec![Parameter::new(4, [0])]))
+            .unwrap();
+        assert_eq!(route.visible, Some(Guidance::default()));
+        route.update(&active).unwrap();
+        route
+            .update(&msg(UPDATE, vec![Parameter::new(1, [5])]))
+            .unwrap();
+        let data = route.visible.as_ref().unwrap();
+        assert!(data.rerouting);
+        assert_eq!(data.remaining_time_seconds, None);
+        assert_eq!(data.remaining_distance_meters, None);
     }
 
     #[test]

@@ -178,6 +178,7 @@ pub struct VehicleTelemetry {
     pub speed_mm_s: Option<i32>,
     pub rpm_e3: Option<i32>,
     pub outside_c_e3: Option<i32>,
+    pub night_mode: Option<bool>,
 }
 
 impl VehicleTelemetry {
@@ -185,7 +186,7 @@ impl VehicleTelemetry {
         let mut reader = crate::ipc::PayloadReader::new(bytes);
         let mask = reader
             .u8()
-            .filter(|v| v & !7 == 0)
+            .filter(|v| v & !15 == 0)
             .ok_or("invalid vehicle telemetry mask")?;
         let mut field =
             |bit, range: std::ops::RangeInclusive<i32>| -> Result<Option<i32>, String> {
@@ -202,6 +203,7 @@ impl VehicleTelemetry {
             speed_mm_s: field(1, 0..=200000)?,
             rpm_e3: field(2, 0..=30000000)?,
             outside_c_e3: field(4, -100000..=150000)?,
+            night_mode: field(8, 0..=1)?.map(|value| value != 0),
         };
         if !reader.done() {
             return Err("trailing vehicle telemetry data".into());
@@ -209,11 +211,12 @@ impl VehicleTelemetry {
         Ok(result)
     }
 
-    fn samples(self) -> [(u32, Option<i32>); 3] {
+    fn samples(self) -> [(u32, Option<i32>); 4] {
         [
             (3, self.speed_mm_s),
             (4, self.rpm_e3),
             (11, self.outside_c_e3),
+            (10, self.night_mode.map(i32::from)),
         ]
     }
 }
@@ -665,7 +668,7 @@ impl Channels {
                         self.telemetry
                             .samples()
                             .into_iter()
-                            .filter_map(|(kind, v)| v.map(|_| kind)),
+                            .filter_map(|(kind, v)| (kind != 10 && v.is_some()).then_some(kind)),
                     );
                     crate::daemon_log!(
                         Info,
@@ -823,7 +826,7 @@ impl Channels {
         if channel == 1 && id == 0x8001 {
             let kind = number(1).ok_or("sensor request missing type")?;
             if let Ok(sensor) = u32::try_from(kind)
-                && self.offered_sensors.contains(&sensor)
+                && (sensor == 10 || self.offered_sensors.contains(&sensor))
             {
                 self.subscribed_sensors.insert(sensor);
                 let mut effects = vec![reply(1, 0x8002, Proto::default().number(1, 0).finish())];
@@ -837,7 +840,7 @@ impl Channels {
                 }
                 return Ok(effects);
             }
-            if !matches!(kind, 10 | 13) {
+            if kind != 13 {
                 return Ok(vec![reply(
                     1,
                     0x8002,
@@ -852,10 +855,7 @@ impl Channels {
                     1,
                     0x8003,
                     Proto::default()
-                        .nested(
-                            kind as u32,
-                            Proto::default().number(1, if kind == 13 { 31 } else { 0 }),
-                        )
+                        .nested(kind as u32, Proto::default().number(1, 31))
                         .finish(),
                 ),
             ]);
@@ -1560,6 +1560,7 @@ mod vehicle_sensor_tests {
         let sample = VehicleTelemetry {
             speed_mm_s: Some(10000),
             outside_c_e3: Some(-2000),
+            night_mode: None,
             rpm_e3: None,
         };
         assert!(c.update_telemetry(sample).is_empty());
@@ -1589,6 +1590,24 @@ mod vehicle_sensor_tests {
     }
 
     #[test]
+    fn night_subscription_waits_for_a_real_value_and_reports_transitions() {
+        let mut channels = Channels::new(Default::default());
+        channels.handle(0, 5, &[]).unwrap();
+        channels.handle(1, 7, &[]).unwrap();
+        assert!(matches!(&channels.handle(1, 0x8001, &[8,10]).unwrap()[..],
+            [Effect::Reply(ack)] if ack.id == 0x8002 && ack.body == [8,0]));
+        for value in [true, false] {
+            let sample = VehicleTelemetry::from_ipc(&[8, 0, 0, 0, u8::from(value)]).unwrap();
+            let updates = channels.update_telemetry(sample);
+            assert!(matches!(&updates[..], [record] if
+                record.id == 0x8003 && record.body == [0x52, 2, 8, u8::from(value)]));
+            assert!(channels.update_telemetry(sample).is_empty());
+            assert!(channels.update_telemetry(Default::default()).is_empty());
+        }
+        assert!(VehicleTelemetry::from_ipc(&[8, 0, 0, 0, 2]).is_err());
+    }
+
+    #[test]
     fn telemetry_ipc_validates_the_whole_snapshot_including_signed_temperature() {
         let mut bytes = vec![7];
         for value in [2500_i32, 800000, -3250] {
@@ -1599,7 +1618,8 @@ mod vehicle_sensor_tests {
             VehicleTelemetry {
                 speed_mm_s: Some(2500),
                 rpm_e3: Some(800000),
-                outside_c_e3: Some(-3250)
+                outside_c_e3: Some(-3250),
+                night_mode: None
             }
         );
         assert_eq!(

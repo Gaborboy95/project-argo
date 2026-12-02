@@ -33,6 +33,18 @@ final class ProjectionSettingsService {
   ProjectionConfigurationState get current =>
       backend?.configuration ?? const ProjectionConfigurationState();
 
+  String get mapAppearance =>
+      settings.get(AppSettingKeys.androidAutoMapAppearance);
+
+  Future<void> setMapAppearance(String value) async {
+    try {
+      await settings.set(AppSettingKeys.androidAutoMapAppearance, value);
+    } on Object catch (error) {
+      notice = 'Could not save map appearance: $error';
+    }
+    _notify();
+  }
+
   (double, double, double)? _viewport;
   (double, double, double)? get measuredViewport => _viewport;
   Future<void> calculateAutomatically() => update(
@@ -155,12 +167,13 @@ final class ProjectionSettingsService {
     final defaults =
         current.capabilities?.defaults ?? ProjectionPreferences.defaults();
     if (current.capabilities != null) {
-      await update(defaults);
+      await _update(defaults, resetMapAppearance: true);
       return;
     }
     saving = true;
     _notify();
     try {
+      await settings.reset(AppSettingKeys.androidAutoMapAppearance);
       await persist(settings, defaults);
       requested = defaults;
       notice =
@@ -178,7 +191,10 @@ final class ProjectionSettingsService {
     return _operation = _update(value);
   }
 
-  Future<void> _update(ProjectionPreferences value) async {
+  Future<void> _update(
+    ProjectionPreferences value, {
+    bool resetMapAppearance = false,
+  }) async {
     if (_closed || saving) return;
     final caps = current.capabilities;
     if (caps == null || !caps.supports(value)) {
@@ -191,6 +207,9 @@ final class ProjectionSettingsService {
     notice = null;
     _notify();
     try {
+      if (resetMapAppearance) {
+        await settings.reset(AppSettingKeys.androidAutoMapAppearance);
+      }
       await persist(settings, value);
       requested = value;
       final sent = effective;

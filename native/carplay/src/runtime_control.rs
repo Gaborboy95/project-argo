@@ -34,6 +34,10 @@ impl SessionTransport {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Status,
+    VehicleMap {
+        session: u64,
+        night: bool,
+    },
     VehicleStatus {
         session: u64,
         outside_temperature_c: Option<i16>,
@@ -195,7 +199,8 @@ impl Control {
         let mut presentation = self.presentation.lock().await;
         let session = match &request {
             Request::Status => self.session,
-            Request::VehicleStatus { session, .. }
+            Request::VehicleMap { session, .. }
+            | Request::VehicleStatus { session, .. }
             | Request::Activate { session }
             | Request::Foreground { session, .. }
             | Request::Visibility { session, .. }
@@ -219,6 +224,12 @@ impl Control {
             return Err(io::Error::other("session ended; reconnect required"));
         }
         match request {
+            Request::VehicleMap { night, .. } => {
+                if !self.information.borrow().vehicle_map_available() {
+                    return Err(io::Error::other("Vehicle map appearance unavailable"));
+                }
+                self.command(Command::Night(night))?;
+            }
             Request::VehicleStatus {
                 outside_temperature_c,
                 ..
@@ -245,7 +256,7 @@ impl Control {
                     json!({"id":"main","width":d.width,"height":d.height,"fps":d.fps_num/d.fps_den,"codec":if d.codec==crate::media::Codec::H264{"h264"}else{"hevc"},"first_frame":*video.first_frame.borrow(),"presentation_revision":presentation.revision,"native_parameters":d.view_parameters(video.crop).ok().map(|b|b.to_vec())})
                 });
                 return Ok(
-                    json!({"contract":1,"available":true,"vehicle_status_available":self.vehicle_temperature.is_some(),"microphone_policy":true,"foreground_available":true,"microphone_source":information.microphone_mode != MicrophoneMode::Silence,"microphone_mode":information.microphone_mode,"microphone_available":information.microphone_available,"microphone_muted":information.microphone_muted,"session":self.session,"device":self.device_id,"transport":self.transport,"name":if information.name.is_empty(){"iPhone"}else{&information.name},"recorded":information.recorded,"stage":format!("{:?}",*self.wired.borrow()),"selected":presentation.active,"visible":presentation.visible,"video":video,"audio":information.audio,"host_return_revision":information.host_return_revision,"phone_duck":information.phone_duck,"media":information.media,"navigation":information.navigation,"phone":{"battery_percent":information.battery_percent,"external_power":information.external_power},"knob":information.recorded && information.media_commands && video.is_some(),"map_zoom":information.recorded && information.media_commands && video.is_some(),"media_commands":if information.recorded && information.media_commands {vec!["previous","play","pause","playPause","next","navigationGuidance"]} else {vec![]}}),
+                    json!({"contract":1,"available":true,"vehicle_status_available":self.vehicle_temperature.is_some(),"vehicle_map_available":information.vehicle_map_available(),"microphone_policy":true,"foreground_available":true,"microphone_source":information.microphone_mode != MicrophoneMode::Silence,"microphone_mode":information.microphone_mode,"microphone_available":information.microphone_available,"microphone_muted":information.microphone_muted,"session":self.session,"device":self.device_id,"transport":self.transport,"name":if information.name.is_empty(){"iPhone"}else{&information.name},"recorded":information.recorded,"stage":format!("{:?}",*self.wired.borrow()),"selected":presentation.active,"visible":presentation.visible,"video":video,"audio":information.audio,"host_return_revision":information.host_return_revision,"phone_duck":information.phone_duck,"media":information.media,"navigation":information.navigation,"phone":{"battery_percent":information.battery_percent,"external_power":information.external_power},"knob":information.recorded && information.media_commands && video.is_some(),"map_zoom":information.recorded && information.media_commands && video.is_some(),"media_commands":if information.recorded && information.media_commands {vec!["previous","play","pause","playPause","next","navigationGuidance"]} else {vec![]}}),
                 );
             }
             Request::Foreground { selected, .. } => {
@@ -529,6 +540,39 @@ async fn handle(mut socket: UnixStream, owner: Arc<Control>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn map_lighting_needs_a_vehicle_controlled_map_and_live_event_channel() {
+        let (mut control, mut events) = fixture(2);
+        let (info, receiver) = watch::channel(SessionInfo::default());
+        control.information = receiver;
+        let command = |session, night| Request::VehicleMap { session, night };
+        let session = control.session;
+        for (follow, recorded, ready, accepted) in [
+            (false, true, true, false),
+            (true, false, true, false),
+            (true, true, false, false),
+            (true, true, true, true),
+        ] {
+            info.send_modify(|info| {
+                info.follow_vehicle_map = follow;
+                info.recorded = recorded;
+                info.media_commands = ready;
+            });
+            assert_eq!(
+                control.request(Request::Status).await.unwrap()["vehicle_map_available"],
+                accepted
+            );
+            assert!(control.request(command(session + 1, true)).await.is_err());
+            assert_eq!(
+                control.request(command(session, true)).await.is_ok(),
+                accepted
+            );
+        }
+        assert!(matches!(events.try_recv(), Ok(Command::Night(true))));
+        control.request(command(session, false)).await.unwrap();
+        assert!(matches!(events.try_recv(), Ok(Command::Night(false))));
+    }
+
     #[tokio::test]
     async fn temperature_commands_are_scoped_to_the_live_session() {
         let (mut control, _commands) = fixture(2);

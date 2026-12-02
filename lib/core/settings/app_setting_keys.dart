@@ -114,6 +114,19 @@ abstract final class AppSettingKeys {
     },
   );
 
+  static final androidAutoMapAppearance = SettingKey<String>(
+    id: 'projection.androidAuto.mapAppearance',
+    defaultValue: 'vehicle',
+    serialize: _serializeString,
+    deserialize: (value) {
+      if (value is String &&
+          const {'vehicle', 'phone', 'day', 'night'}.contains(value)) {
+        return value;
+      }
+      throw const FormatException('Unknown Android Auto map appearance.');
+    },
+  );
+
   static final appearanceThemeMode = SettingKey<String>(
     id: 'appearance.themeMode',
     defaultValue: 'dark',
@@ -291,6 +304,7 @@ abstract final class AppSettingKeys {
     ..register(showAllBluetoothDevices)
     ..register(microphoneInput)
     ..register(connectivityBand)
+    ..register(androidAutoMapAppearance)
     ..register(appearanceThemeMode)
     ..register(appearanceControlSize)
     ..register(appearanceSeedColor)

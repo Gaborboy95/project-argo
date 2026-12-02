@@ -244,13 +244,25 @@ class CarPlaySettingsCard extends StatelessWidget {
                       key: ValueKey('carplay-$field-${appearance[field]}'),
                       decoration: InputDecoration(labelText: label),
                       initialValue: appearance[field] as String? ?? 'phone',
-                      items: const [
-                        DropdownMenuItem(
+                      items: [
+                        if (field == 'map' &&
+                            settings['vehicle_map_supported'] == true)
+                          const DropdownMenuItem(
+                            value: 'vehicle',
+                            child: Text('Vehicle lighting'),
+                          ),
+                        const DropdownMenuItem(
                           value: 'phone',
                           child: Text('iPhone default'),
                         ),
-                        DropdownMenuItem(value: 'day', child: Text('Day')),
-                        DropdownMenuItem(value: 'night', child: Text('Night')),
+                        const DropdownMenuItem(
+                          value: 'day',
+                          child: Text('Day'),
+                        ),
+                        const DropdownMenuItem(
+                          value: 'night',
+                          child: Text('Night'),
+                        ),
                       ],
                       onChanged: enabled
                           ? (value) {

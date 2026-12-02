@@ -34,6 +34,7 @@ final class CarPlayProjectionBackend
   final String socketPath;
   final ProjectionVehicleTelemetry Function()? vehicleTelemetry;
   (int, int?)? _sentVehicleStatus;
+  (int, bool)? _sentVehicleMap;
   final bool Function()? microphoneMuted;
   final String? Function()? selectedMicrophone;
   (int, String)? _sentMicrophoneSource;
@@ -177,6 +178,13 @@ final class CarPlayProjectionBackend
       road: _text(value, 'road'),
       destination: _text(value, 'destination'),
       distanceMeters: _optionalInteger(value, 'distance_meters'),
+      maneuverType: _text(value, 'maneuver_type'),
+      roundaboutExit: _optionalInteger(value, 'roundabout_exit', max: 255),
+      remainingDistanceMeters: _optionalInteger(
+        value,
+        'remaining_distance_meters',
+      ),
+      remainingTimeSeconds: _optionalInteger(value, 'remaining_time_seconds'),
       eta: eta,
     );
   }
@@ -443,9 +451,24 @@ final class CarPlayProjectionBackend
         throw const FormatException('Invalid CarPlay identity');
       }
       _nativeSession = id;
-      final sample = vehicleTelemetry;
+      final sample = vehicleTelemetry?.call();
+      final night = sample?.nightMode;
+      if (night == null || data['vehicle_map_available'] != true) {
+        _sentVehicleMap = null;
+      } else if (_sentVehicleMap != (id, night)) {
+        try {
+          await _request({
+            'action': 'vehicle_map',
+            'session': id,
+            'night': night,
+          });
+          _sentVehicleMap = (id, night);
+        } on Object {
+          // A full command queue or a lost session can be retried on the next poll.
+        }
+      }
       if (sample != null && data['vehicle_status_available'] == true) {
-        final milliCelsius = sample().temperatureMilliCelsius;
+        final milliCelsius = sample.temperatureMilliCelsius;
         final celsius = milliCelsius == null
             ? null
             : (milliCelsius / 1000).round();
@@ -611,6 +634,7 @@ final class CarPlayProjectionBackend
       );
     } on Object catch (error) {
       _nativeSession = null;
+      _sentVehicleMap = null;
       _sentVehicleStatus = null;
       _metadataEpoch = null;
       _nativeMediaRevision = null;
@@ -674,16 +698,25 @@ final class CarPlayProjectionBackend
     await activate('${_nativeSession!}');
   }
 
+  Future<void> _pollAfterCommand() async {
+    // An in-flight status read may predate the command. Finish it before
+    // requesting updated state; overlapping commands can share the next poll.
+    await _polling;
+    if (_closed) return;
+    _timer?.cancel();
+    await _poll();
+  }
+
   @override
   Future<void> activate(String sessionId) async {
     await _command(sessionId, {'action': 'activate'});
-    await _refresh();
+    await _pollAfterCommand();
   }
 
   @override
   Future<void> disconnect(String sessionId) async {
     await _command(sessionId, {'action': 'disconnect'});
-    await _refresh();
+    await _pollAfterCommand();
   }
 
   @override
