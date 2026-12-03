@@ -451,30 +451,7 @@ camera assets leave the rest of the app usable. No new environment opt-in or
 systemd camera unit is needed. Runtime sockets are private under XDG_RUNTIME_DIR;
 see [camera configuration and ownership](../tool/camera/README.md).
 
-## Surround-camera client
-
-`ARGO_CAMERA_BACKEND=basic` is the standard default. `surround` selects the
-independently managed API 1.0 service and requires `lib/main_surround.dart` plus
-a native camera view built with `ARGO_WITH_SURROUND=ON`. `disabled` starts neither
-provider. Historical `legacy`/`external` values remain aliases; existing explicit
-release-manifest selection is respected. Unknown values fail configuration.
-Stop the old provider and its recording owners before selecting another provider.
-A missing socket is not proof that capture ownership has been released.
-
-`SURROUND_RUNTIME_DIR` overrides `$XDG_RUNTIME_DIR/surround-camera` for both
-Dart and native clients. It must be an absolute private directory; local socket
-paths must fit Linux's Unix socket limit. `ARGO_CAMERA_VIEW_LIBRARY` overrides the
-external presentation library, otherwise it comes from the selected bundle.
-The external client reconnects every two seconds, polls metadata every 500 ms,
-and closes only its subscriptions at navigation/shutdown. The external process
-is never launched, killed or stopped by Argo. Administration uses `admin.sock`;
-ordinary subscriptions use `control.sock` and native `media.sock`.
-
-Legacy `camera.rear` migrates through an engine compare-and-set assignment;
-Argo clears that setting only after a durable acknowledgement. Existing engine
-assignments take precedence. Failed migration retains the old preference.
-
-### Automatic camera presentation and normalized overlays
+## Automatic camera presentation and normalized overlays
 
 External mode enables reverse and low-speed PDC presentation when fresh authorized
 normalized signals exist. `ARGO_CAMERA_AUTOMATIC=0` disables automatic navigation;

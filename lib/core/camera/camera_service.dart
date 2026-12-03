@@ -68,19 +68,3 @@ abstract interface class CameraService {
   Future<void> refresh();
   Future<void> close();
 }
-
-/// Extended administration belongs to the independently managed engine.
-/// Values contain metadata only; frames never cross this interface.
-abstract interface class SurroundCameraControl {
-  Future<Map<String, dynamic>> command(
-    String operation, [
-    Map<String, Object?> arguments = const {},
-    bool administration = false,
-  ]);
-  Future<void> selectView(
-    String mode, {
-    String? group,
-    int? width,
-    int? height,
-  });
-}

@@ -1,34 +1,55 @@
+<div align="center">
+
 # Project Argo
 
-Argo is a Linux infotainment application for ivi-homescreen. It projects Android Auto and CarPlay, plays phone audio, handles calls and displays vehicle data. The built-in `generic` profile works without a vehicle. External Veloce Lua plugins translate vehicle-specific inputs into signals Argo understands.
+**Linux infotainment for the dashboard.**<br>
+Android Auto, CarPlay, calls and vehicle controls on one touchscreen.
+
+[Get started](docs/setup.md) · [Hardware compatibility](docs/status.md) · [Vehicle integrations](docs/vehicle-integrations.md)
+
+</div>
+
+![Argo home screen at idle, with the media drawer and persistent climate and volume controls](docs/media/dashboard.webp)
+
+## In the driver's seat
+
+Connect your phone over USB or Wi-Fi and open its apps on the centre display. Pull up the media drawer for playback controls, swipe the artwork to skip a track, or open the app launcher to switch tasks. Climate and volume stay within reach in the bottom bar.
+
+| Apps | Climate |
+| --- | --- |
+| ![Argo app launcher and dock](docs/media/apps.webp) | ![Dual-zone climate panel open in simulation](docs/media/climate.webp) |
+| Pin favourites and return to recently opened apps. | Adjust the two zones and fan. The vehicle profile supplies the available controls and confirms changes. |
+
+<table><tr><td width="29%"><img src="docs/media/phone.webp" alt="Recent calls on the Argo Phone page with example contacts"></td><td>
+
+**Phone and audio**<br>
+Browse recent calls, contacts or the keypad. An incoming call takes the media strip so the projected app can stay visible. The phone must grant access to its call history. [Media and phone guide](docs/media.md)
+
+**Navigation**<br>
+Use the maps on your phone through projection. Argo can also show the next turn, distance and lane data when the phone supplies them. A vehicle plugin can forward those instructions to the instrument cluster. Secondary map video defaults to off. [Android Auto](docs/wireless.md) · [CarPlay](docs/carplay.md)
+
+**Vehicle controls**<br>
+Use the generic profile to try Argo on a desk. On a vehicle, Veloce plugins translate steering buttons, rotary input and CAN signals. An assigned rear camera can open automatically in reverse. [Vehicle integration](docs/vehicle-integrations.md) · [Camera setup](tool/camera/README.md)
+
+</td></tr></table>
 
 ## Run Argo
 
-For a first installation, follow the [setup guide](docs/setup.md) to install the matching runtime, select a release and configure the phone receiver. Start the selected release from your graphical session.
+Follow the [setup guide](docs/setup.md) to install a matching IVI Homescreen runtime and configure your receiver. From a configured graphical session, start Argo with:
 
 ```sh
 systemctl --user start argo.target
 ```
 
-Use **Settings → Devices** to pair or connect a phone. Select **Settings → Application → Quit Argo** to end the session. For a desktop-only development run, use the [Flutter setup](docs/setup.md#desktop-and-simulation).
+Open **Settings → Devices** to connect your phone. For a first look on a Linux desktop, follow the [Flutter development setup](docs/setup.md#desktop-and-simulation). The desktop runner can exercise the shell and simulated controls. Native projection and camera surfaces use IVI Homescreen.
 
-## Capabilities
+## Developer guides
 
-- **Projection and navigation.** Connect over USB or Wi-Fi. Maps run on the central screen. Home and Media show turns, distances and lane guidance supplied by the phone. A vehicle plugin can read this guidance for the instrument cluster. Secondary map video is disabled by default. [Android Auto](docs/wireless.md) · [CarPlay](docs/carplay.md)
-- **Dashboard and media.** Drag the floating player to resize it, or swipe its artwork to change tracks. Media selects the audio source and shows Now Playing. Android Auto, CarPlay, Bluetooth music and optional AirPlay audio share output and focus controls. [Media, calls and voice input](docs/media.md)
-- **Phone.** Open recent calls, contacts or the keypad. An incoming hands-free call appears in the media strip. Approve Bluetooth call-history sharing on the phone to load its entries.
-- **Service Mode demo.** Open Settings → Vehicle and hold the model name. Expand a module to inspect its sample readings and stored events.
-- **Vehicle controls.** Veloce handles steering buttons, rotary input and CAN decoding. The vehicle profile defines climate controls and reports their confirmed values. An assigned rear camera can open automatically on a fresh reverse signal. [Vehicle integration guide](docs/vehicle-integrations.md) · [Camera setup](tool/camera/README.md)
-
-## Documentation
-
-| Task | Guide |
+| Task | Start here |
 | --- | --- |
-| Configure a deployment or check supported hardware | [Configuration](docs/configuration.md) · [Compatibility and tested scope](docs/status.md) |
-| Build the native receivers and IHS renderer | [Projection build guide](tool/projection/README.md) |
-| Try a sample plugin or hardware control | [Vehicle examples](tool/vehicle_integrations/README.md) · [Audio](tool/audio/README.md) · [Host power](tool/host_power/README.md) |
-| Contribute or choose an application edition | [Architecture](docs/architecture.md) · [Standard Edition](docs/standard-edition.md) · [Contributing](CONTRIBUTING.md) |
+| Configure a deployment and select devices | [Configuration](docs/configuration.md) · [Tested hardware and limitations](docs/status.md) |
+| Build Argo and the native receivers | [Architecture](docs/architecture.md) · [Native projection](tool/projection/README.md) · [Standard runtime](tool/release/README.md) |
+| Add controls for a vehicle | [Veloce examples](tool/vehicle_integrations/README.md) · [Audio](tool/audio/README.md) · [Host power](tool/host_power/README.md) |
+| Contribute a change | [Contributing](CONTRIBUTING.md) · [Standard Edition](docs/standard-edition.md) |
 
-## Acknowledgements
-
-Argo's native CarPlay, iAP2 and MFi work draws on LIVI by f-io / Lasse Heitgres and its contributors. [Credits](CREDITS.md) · [Protocol references and provenance](docs/carplay-livi-review.md)
+Argo's native CarPlay, iAP2 and MFi work draws on **LIVI** by f-io / Lasse Heitgres and its contributors. [Credits](CREDITS.md) · [Protocol provenance](docs/carplay-livi-review.md)

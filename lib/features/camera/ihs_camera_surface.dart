@@ -15,12 +15,9 @@ class IhsCameraSurface extends StatefulWidget {
     super.key,
     this.role = CameraRole.rear,
     this.diagnostics = false,
-    this.external = false,
   });
 
   final CameraRole role;
-  final bool external;
-  String get viewType => external ? 'argo.surround.view' : 'argo.camera.view';
   final bool diagnostics;
 
   @override
@@ -56,7 +53,7 @@ class _IhsCameraSurfaceState extends State<IhsCameraSurface> {
           if (mounted) _controller?.updateLayout(size, direction);
         });
         return PlatformViewLink(
-          viewType: widget.viewType,
+          viewType: 'argo.camera.view',
           onCreatePlatformView: (params) {
             return _controller = _IhsCameraController(
               viewId: params.id,

@@ -3,25 +3,11 @@
 This milestone remains in progress. Automated behavior and local builds do not
 establish physical acceptance on a phone, vehicle, capture adapter or GPU.
 
-## Frontend compositions
+## Standard frontend
 
-`lib/main.dart` is the standard frontend. `lib/main_surround.dart` injects the
-optional integration through `CameraIntegration`/`CameraFeatureContribution`.
-The standard import graph excludes surround service, calibration, recording and
-model-manager implementations. No dynamically downloaded Dart code is used.
-The optional engine remains independently managed; removing the integration does
-not delete any engine data.
-
-Camera configuration is `basic` (default), `surround`, or `disabled`. The historical
-`legacy` and `external` values remain aliases. An unknown value fails startup
-configuration. Selecting surround in a standard frontend displays an unavailable
-integration message; it never falls back to opening capture devices.
-
-Both providers use the cooperative physical-device lock. Basic mode discovery
-stops its capture before probing and takes that lock. A timeout does not release
-another process's ownership. There is no live provider-switch UI: stop the old
-provider and recording owners explicitly before changing startup configuration.
-Native cleanup failure retains its lock until process exit.
+The public application starts at `lib/main.dart`. The basic camera supports an assigned
+rear, front or side view. Set `ARGO_CAMERA_BACKEND=disabled` to run without capture.
+The release builds from public dependencies.
 
 The basic camera persists its exact stable assignment, selected mode and
 rotation/mirror/flip. It offers a bounded set of common raw/MJPEG modes intersected

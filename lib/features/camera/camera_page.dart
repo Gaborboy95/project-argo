@@ -98,7 +98,6 @@ class CameraPage extends StatelessWidget {
                       child: IgnorePointer(
                         child: IhsCameraSurface(
                           key: const ValueKey('rear-camera-native-view'),
-                          external: false,
                         ),
                       ),
                     ),

@@ -93,7 +93,7 @@ def main():
         if directory == 'projection': command += ['-p', 'argo-projectiond']
         run(command, env=env)
     for directory, name in [('projection/argo-projection-view', 'projection'), ('camera/argo-camera-view', 'camera')]:
-        run(['cmake', '-S', source / 'native' / directory, '-B', work / (name + '-view'), '-DCMAKE_BUILD_TYPE=Release', '-DIHS_PREFIX=' + str(prefix), '-DARGO_WITH_SURROUND=OFF'], env={**env, 'IHS_PREFIX': str(prefix)})
+        run(['cmake', '-S', source / 'native' / directory, '-B', work / (name + '-view'), '-DCMAKE_BUILD_TYPE=Release', '-DIHS_PREFIX=' + str(prefix)], env={**env, 'IHS_PREFIX': str(prefix)})
         run(['cmake', '--build', work / (name + '-view'), '-j2'], env=env)
         run(['ctest', '--test-dir', work / (name + '-view'), '--output-on-failure'], env=env)
     output = work / 'packages'
