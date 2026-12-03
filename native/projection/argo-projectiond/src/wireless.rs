@@ -100,6 +100,49 @@ impl Attempt {
     }
 }
 
+// A missing BlueZ service prevents creation of every Bluetooth owner, but a
+// wired session can still be active and must release its media resources.
+async fn serve_without_bluetooth(
+    host: &HostControl,
+    mut requests: mpsc::Receiver<Request>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let c = &host.connectivity;
+    loop {
+        let request = tokio::select! {
+            _ = shutdown.changed() => return,
+            request = requests.recv() => request,
+        };
+        let Some(request) = request else { return };
+        if request.action != "stopAll" {
+            continue;
+        }
+        host.projection_enabled.send_replace(false);
+        c.state.send_modify(|s| {
+            s.set_projection_enabled(false);
+            s.stopped = None;
+            s.cleanup_error.clear();
+        });
+        let cleanup = async {
+            host.voice.stop_test_and_wait().await?;
+            let _lease = host
+                .session_lease
+                .acquire()
+                .await
+                .map_err(|_| "Session owner unavailable")?;
+            Ok::<_, String>(())
+        };
+        let result = tokio::select! {
+            _ = shutdown.changed() => return,
+            result = cleanup => result,
+        };
+        match result {
+            Ok(()) => c.state.send_modify(|s| s.stopped = Some(request.prompt)),
+            Err(error) => c.state.send_modify(|s| s.cleanup_error = error),
+        }
+    }
+}
+
 pub async fn run(
     host: HostControl,
     state: watch::Sender<ProjectionRuntimeSnapshot>,
@@ -111,6 +154,7 @@ pub async fn run(
         Ok(v) => Arc::new(v),
         Err(e) => {
             c.progress("unavailable", format!("BlueZ: {e}"));
+            serve_without_bluetooth(&host, requests, shutdown).await;
             return;
         }
     };
@@ -1162,6 +1206,42 @@ pub(crate) fn retry_allowed(error: &Failure, explicitly_stopped: bool, attempt: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn quit_without_bluez_waits_for_the_wired_session() {
+        let (connectivity, requests) = crate::connectivity::Control::new();
+        let host = HostControl {
+            connectivity,
+            ..Default::default()
+        };
+        let lease = host.session_lease.clone().acquire_owned().await.unwrap();
+        let (stop, shutdown) = watch::channel(false);
+        let mut state = host.connectivity.state.subscribe();
+        let mut enabled = host.projection_enabled.subscribe();
+        let task_host = host.clone();
+        let task = tokio::spawn(async move {
+            serve_without_bluetooth(&task_host, requests, shutdown).await;
+        });
+        host.connectivity
+            .request(br#"{"action":"stopAll","prompt":42}"#)
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), enabled.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!*enabled.borrow());
+        assert_eq!(state.borrow().stopped, None);
+        drop(lease);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            state.wait_for(|s| s.stopped == Some(42)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        stop.send_replace(true);
+        task.await.unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "requires a powered BlueZ adapter with no active Android Auto attempt"]
