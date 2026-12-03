@@ -12,6 +12,8 @@ enum VehicleInputAction {
   right,
   rotary,
   cycleSession,
+  openPhone,
+  openRecentCalls,
   voice,
   playPause,
   next,

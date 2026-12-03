@@ -20,6 +20,7 @@ import '../../core/projection/projection_settings_service.dart';
 import '../../core/projection/projection_presentation_options.dart';
 import '../../core/projection/projection_render_test.dart';
 import '../../core/vehicle/vehicle_data_service.dart';
+import '../../core/vehicle/vehicle_profile.dart';
 import '../../features/projection/projection_page.dart';
 import '../../features/media/media_page.dart';
 import '../../features/parking/parking_page.dart';
@@ -61,6 +62,9 @@ void registerBuiltInAppModules(AppModuleRegistry registry) {
         label: 'Vehicle',
         icon: Icons.directions_car_outlined,
         builder: (_, services) => VehiclePage(
+          model: services.contains<VehicleProfile>()
+              ? services.get<VehicleProfile>().displayName
+              : 'Vehicle',
           vehicleData: services.get<VehicleDataService>(),
           power: services.get<HeadUnitPowerService>(),
         ),
@@ -107,6 +111,9 @@ void registerBuiltInAppModules(AppModuleRegistry registry) {
         icon: Icons.settings_outlined,
         builder: (context, services) => SettingsPage(
           devicesRequest: DashboardNavigation.of(context)?.devicesRequest ?? 0,
+          vehicleModel: services.contains<VehicleProfile>()
+              ? services.get<VehicleProfile>().displayName
+              : null,
           deviceConnections: services.contains<DeviceConnectionService>()
               ? services.get<DeviceConnectionService>()
               : null,
@@ -157,9 +164,11 @@ void registerBuiltInAppModules(AppModuleRegistry registry) {
   registry.register(
     AppModule(
       id: 'calls',
-      label: 'Calls',
+      label: 'Phone',
       icon: Icons.phone_outlined,
-      builder: (_, services) => CallsPage(
+      builder: (context, services) => CallsPage(
+        recentCallsRequest:
+            DashboardNavigation.of(context)?.recentCallsRequest ?? 0,
         service: services.contains<ConnectivityService>()
             ? services.get<ConnectivityService>()
             : null,

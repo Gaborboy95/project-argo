@@ -9,6 +9,7 @@ import '../../core/projection/carplay_link_diagnostics.dart';
 import 'carplay_link_settings_card.dart';
 import '../../core/lifecycle/application_exit_service.dart';
 import '../calls/calls_page.dart';
+import '../vehicle/vehicle_about.dart';
 import 'application_settings_card.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -28,6 +29,7 @@ class SettingsPage extends StatefulWidget {
   const SettingsPage({
     required this.audio,
     this.devicesRequest = 0,
+    this.vehicleModel,
     this.projectionSettings,
     this.settings,
     this.connectivity,
@@ -42,6 +44,7 @@ class SettingsPage extends StatefulWidget {
     super.key,
   });
   final int devicesRequest;
+  final String? vehicleModel;
   final Widget? modelsPage;
   final CameraService? camera;
   final CameraPresentationService? cameraPresentation;
@@ -183,6 +186,8 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         ),
+      if (widget.vehicleModel case final model?)
+        ('Vehicle', Icons.directions_car_outlined, VehicleAbout(model: model)),
       if (widget.modelsPage != null)
         ('AI & Models', Icons.model_training, widget.modelsPage!),
     ];

@@ -10,6 +10,10 @@ import 'package:argo/integrations/projection/projection_media_source.dart';
 
 import 'dart:async';
 
+import 'package:argo/core/connectivity/connectivity_service.dart';
+
+import '../../fixtures/phone_fixture.dart';
+
 import 'package:argo/core/projection/in_memory_projection_backend.dart';
 import 'package:argo/core/projection/projection_models.dart';
 import 'package:argo/core/projection/projection_service.dart';
@@ -36,8 +40,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets(
-    'the live navigation card follows Home and split view while the dock remains available',
+    'foreground projection hides duplicate guidance and split view restores it',
     (tester) async {
+      final phone = PhoneFixture();
+      addTearDown(phone.changes.close);
       final backend = InMemoryProjectionBackend();
       final service = _DirectProjectionService(backend);
       final settings = await SettingsService.load(
@@ -61,6 +67,7 @@ void main() {
             environment: ArgoEnvironment(
               services: ServiceRegistry()
                 ..register(settings)
+                ..register<ConnectivityService>(phone)
                 ..register<ProjectionService>(service),
               moduleRegistry: modules,
             ),
@@ -82,13 +89,30 @@ void main() {
       );
       await tester.pumpAndSettle();
       final cue = find.text('400 m · Take the next exit');
-      expect(cue, findsOneWidget);
+      expect(cue, findsNothing);
       final dock = tester.getRect(find.byType(DashboardDock));
-      expect(tester.getRect(cue).bottom, lessThan(dock.top));
+      phone.active = [
+        {'id': 'fixture-call', 'state': 'incoming', 'name': 'Test caller'},
+      ];
+      phone.changes.add(phone.connectivity);
+      await tester.pumpAndSettle();
+      final slot = find.byKey(const ValueKey('dashboard-call-slot'));
+      expect(slot, findsOneWidget);
+      expect(tester.getRect(slot).bottom, lessThan(dock.top));
+      expect(find.text('Incoming call'), findsOneWidget);
+      expect(cue, findsNothing);
+      await tester.tap(find.byTooltip('Answer'));
+      await tester.pumpAndSettle();
+      expect(phone.commands.single, ('callsAnswer', 'fixture-call'));
+      phone.active = [];
+      phone.changes.add(phone.connectivity);
+      await tester.pumpAndSettle();
+      expect(slot, findsNothing);
+      expect(find.byTooltip('Expand media'), findsOneWidget);
       await tester.tap(find.byTooltip('Media strip'));
       await tester.pumpAndSettle();
       expect(find.byTooltip('Expand media'), findsNothing);
-      expect(cue, findsOneWidget);
+      expect(cue, findsNothing);
       final car = find.byTooltip('Settings');
       final handle = find.byKey(const ValueKey('app-handle-settings'));
       bool homeInputBlocked() => tester

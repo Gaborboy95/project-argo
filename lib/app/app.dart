@@ -5,6 +5,7 @@ import 'theme/argo_theme.dart';
 import 'argo_environment.dart';
 import 'shell/app_shell.dart';
 import 'shell/dashboard_status_bar.dart';
+import '../integrations/veloce/veloce_runtime.dart';
 import 'argo_render_recovery.dart';
 import '../core/audio/audio_service.dart';
 import '../core/connectivity/connectivity_service.dart';
@@ -51,6 +52,9 @@ class _ArgoAppState extends State<ArgoApp> {
               ? services.get<ConnectivityService>()
               : null;
           final frame = DashboardStatusFrame(
+            plugins: services.contains<VeloceRuntime>()
+                ? services.get<VeloceRuntime>().pluginManager
+                : null,
             connectivity: connectivity,
             projection: services.contains<ProjectionService>()
                 ? services.get<ProjectionService>()

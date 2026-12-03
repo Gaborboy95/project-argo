@@ -254,9 +254,9 @@ and [WirePlumber Bluetooth configuration](https://pipewire.pages.freedesktop.org
 
 ## Bluetooth calls
 
-The Calls page uses the shared paired-device list and selected Bluetooth adapter.
-Press **Connect calls** for the chosen paired phone, then use **Call**, **Answer**
-or **Hang up / reject**. Call controls wait for the native operation result;
+Open **Phone** and select a paired device under **Phone & microphone**.
+Press **Connect** to use hands-free calling. **Answer**, **Decline** and **End call**
+appear in the media strip or on the open Phone page. Call controls wait for the native operation result;
 unsupported phone commands remain errors. Dial/answer/hangup are never retried
 automatically. Dial accepts the returned D-Bus call object path. PipeWire 1.4.2's
 implementation returns this path even though its introspection XML omits the output
@@ -302,8 +302,7 @@ cleanup fails closed until daemon restart.
 
 ## Contacts and recent calls
 
-After **Connect calls**, use **Import contacts** or **Import recent calls** on
-Calls. Approve Bluetooth contact/call-history sharing on the phone if prompted.
+In **Phone**, open **Contacts** or **Recents** and select the import button. Approve Bluetooth contact/call-history sharing on the phone if prompted.
 Argo uses the installed BlueZ OBEX session-bus service (`org.bluez.obex`), its
 `PhonebookAccess1` PBAP interface, and the same selected adapter and paired phone
 as call control. It requests the phone's internal address book (`int/pb`) or
@@ -324,7 +323,7 @@ Forget, loss of the call connection and Quit clear the memory cache and stop own
 OBEX work. A private runtime directory holds the downloaded page only while it is
 processed; normal completion and cancellation remove it. Downloads are limited
 to 256 KiB per page and serialized entries to 16 KiB inside the existing bounded
-IPC10 control snapshot. Contacts are not published to Lua or diagnostic logs.
+IPC10 control snapshot. The separate instrument-display permission `argo.calls.recent.read.v1` provides display labels from the current recent-calls page. The shared host snapshot and diagnostic logs omit call history.
 Daemon crashes can leave a private temporary directory under `$XDG_RUNTIME_DIR`;
 it contains personal data and can be removed after the daemon has stopped.
 Unconfirmed OBEX cleanup blocks further imports until daemon restart.
@@ -336,7 +335,7 @@ phone shares its history; terminal diagnostics do not reconstruct that history.
 ## Shared microphone and USB ADC
 
 Attach the USB ADC and select its source, or its prepared mix source, under
-**Settings → Sound → Voice input** or on **Calls**. The preferred PipeWire
+**Settings → Sound → Voice input** or under **Phone → Phone & microphone**. The preferred PipeWire
 `node.name` is saved as `connectivity.microphoneInput`. A missing preferred input
 never silently falls back to another microphone. With no saved selection, a sole
 available non-Bluetooth input can be selected automatically. Microphone mute is

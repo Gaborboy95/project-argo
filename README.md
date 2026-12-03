@@ -16,6 +16,8 @@ Use **Settings → Devices** to pair or connect a phone. Select **Settings → A
 
 - **Projection and navigation.** Connect over USB or Wi-Fi. Maps run on the central screen. Home and Media show turns, distances and lane guidance supplied by the phone. A vehicle plugin can read this guidance for the instrument cluster. Secondary map video is disabled by default. [Android Auto](docs/wireless.md) · [CarPlay](docs/carplay.md)
 - **Dashboard and media.** Drag the floating player to resize it, or swipe its artwork to change tracks. Media selects the audio source and shows Now Playing. Android Auto, CarPlay, Bluetooth music and optional AirPlay audio share output and focus controls. [Media, calls and voice input](docs/media.md)
+- **Phone.** Open recent calls, contacts or the keypad. An incoming hands-free call appears in the media strip. Approve Bluetooth call-history sharing on the phone to load its entries.
+- **Service Mode demo.** Open Settings → Vehicle and hold the model name. Expand a module to inspect its sample readings and stored events.
 - **Vehicle controls.** Veloce handles steering buttons, rotary input and CAN decoding. The vehicle profile defines climate controls and reports their confirmed values. An assigned rear camera can open automatically on a fresh reverse signal. [Vehicle integration guide](docs/vehicle-integrations.md) · [Camera setup](tool/camera/README.md)
 
 ## Documentation

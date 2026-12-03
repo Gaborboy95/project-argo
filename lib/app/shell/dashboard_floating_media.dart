@@ -121,32 +121,6 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
     super.dispose();
   }
 
-  Widget _withGuidance(Widget player) {
-    final guidance = widget.guidance;
-    if (guidance == null) return player;
-    return LayoutBuilder(
-      builder: (context, box) {
-        if (box.maxWidth >= 560) {
-          return Row(
-            children: [
-              Expanded(flex: 2, child: DashboardNavigationCard(guidance)),
-              Expanded(flex: 3, child: player),
-            ],
-          );
-        }
-        return Column(
-          children: [
-            SizedBox(
-              height: box.maxHeight * .4,
-              child: DashboardNavigationCard(guidance, singleLine: true),
-            ),
-            Expanded(child: player),
-          ],
-        );
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _extent,
@@ -190,8 +164,9 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
                         ignoring: blend >= .5,
                         child: Opacity(
                           opacity: 1 - blend,
-                          child: _withGuidance(
-                            DashboardMediaStrip(
+                          child: DashboardGuidanceStrip(
+                            guidance: widget.guidance,
+                            child: DashboardMediaStrip(
                               media: widget.media,
                               scale: widget.scale,
                               onOpen: () => _snap(1),
@@ -255,4 +230,41 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
       );
     },
   );
+}
+
+class DashboardGuidanceStrip extends StatelessWidget {
+  const DashboardGuidanceStrip({
+    required this.guidance,
+    required this.child,
+    super.key,
+  });
+  final ProjectionNavigation? guidance;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final guidance = this.guidance;
+    if (guidance == null) return child;
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth >= 560) {
+          return Row(
+            children: [
+              Expanded(flex: 2, child: DashboardNavigationCard(guidance)),
+              Expanded(flex: 3, child: child),
+            ],
+          );
+        }
+        return Column(
+          children: [
+            SizedBox(
+              height: box.maxHeight * .4,
+              child: DashboardNavigationCard(guidance, singleLine: true),
+            ),
+            Expanded(child: child),
+          ],
+        );
+      },
+    );
+  }
 }

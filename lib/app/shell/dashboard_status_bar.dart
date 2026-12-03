@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:veloce_lua_core/veloce_lua_core.dart';
+import 'package:veloce_lua_flutter/veloce_lua_flutter.dart';
 
 import '../../core/audio/audio_service.dart';
 import '../../core/audio/audio_snapshot.dart';
@@ -22,12 +24,14 @@ class DashboardStatusFrame extends StatelessWidget {
     this.projection,
     this.audio,
     this.clock,
+    this.plugins,
   });
   final Widget child;
   final ConnectivityService? connectivity;
   final ProjectionService? projection;
   final AudioService? audio;
   final DateTime Function()? clock;
+  final PluginManager? plugins;
 
   @override
   Widget build(BuildContext context) => Overlay.wrap(
@@ -42,6 +46,7 @@ class DashboardStatusFrame extends StatelessWidget {
               projection: projection,
               audio: audio,
               clock: clock,
+              plugins: plugins,
             ),
             Expanded(
               key: const ValueKey('dashboard-client-area'),
@@ -63,6 +68,7 @@ class DashboardStatusBar extends StatelessWidget {
     this.projection,
     this.audio,
     this.clock,
+    this.plugins,
   });
 
   static const height = 48.0;
@@ -80,6 +86,7 @@ class DashboardStatusBar extends StatelessWidget {
   final ProjectionService? projection;
   final AudioService? audio;
   final DateTime Function()? clock;
+  final PluginManager? plugins;
 
   @override
   Widget build(BuildContext context) {
@@ -114,6 +121,13 @@ class DashboardStatusBar extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 12),
+                    if (plugins case final manager?)
+                      Flexible(child: _PluginIndicators(manager: manager)),
+                    _Indicator(
+                      icon: Icons.signal_cellular_null,
+                      label: labels ? 'LTE —' : null,
+                      description: 'LTE signal · no modem data',
+                    ),
                     if (projection case final service?)
                       StreamBuilder<ProjectionSnapshot>(
                         stream: service.changes,
@@ -388,6 +402,44 @@ class _DashboardClockState extends State<_DashboardClock>
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PluginIndicators extends StatelessWidget {
+  const _PluginIndicators({required this.manager});
+  final PluginManager manager;
+
+  @override
+  Widget build(BuildContext context) {
+    final registry = manager.uiRegistry;
+    const point = PluginUiExtensionPoints.statusWidgets;
+    final renderer = PluginWidgetBuilder(
+      callbackInvoker: manager.invokeCallback,
+    );
+    return StreamBuilder<List<PluginUiContribution>>(
+      stream: registry.contributions(point),
+      initialData: registry.currentContributions(point),
+      builder: (context, snapshot) => FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerRight,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final item in snapshot.data ?? const <PluginUiContribution>[])
+              Tooltip(
+                message: item.title ?? item.id,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: 100,
+                    maxHeight: 40,
+                  ),
+                  child: renderer.build(item.content, pluginId: item.pluginId),
+                ),
+              ),
+          ],
         ),
       ),
     );

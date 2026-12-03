@@ -14,6 +14,7 @@ const JSON_BUDGET: usize = 16 * 1024;
 #[derive(Clone, Default, Serialize)]
 pub struct Snapshot {
     pub busy: bool,
+    pub failed: bool,
     pub kind: String,
     pub detail: String,
     pub offset: u16,
@@ -57,6 +58,7 @@ impl Book {
             if let Some(e) = result.cleanup {
                 self.blocked = true;
                 self.state = Snapshot {
+                    failed: true,
                     detail: e.clone(),
                     ..Default::default()
                 };
@@ -117,6 +119,7 @@ impl Book {
                     cleanup: Some(e), ..
                 }) => {
                     self.blocked = true;
+                    self.state.failed = true;
                     self.state.entries.clear();
                     self.state.detail = e;
                 }
@@ -124,11 +127,13 @@ impl Book {
                     result: Ok(state), ..
                 }) => self.state = state,
                 Ok(Outcome { result: Err(e), .. }) => {
+                    self.state.failed = true;
                     self.state.entries.clear();
                     self.state.detail = e;
                 }
                 Err(_) => {
                     self.blocked = true;
+                    self.state.failed = true;
                     self.state.entries.clear();
                     self.state.detail = "Phonebook worker failed".into();
                 }
@@ -295,6 +300,7 @@ async fn fetch(
     let (entries, count) = parse(&bytes)?;
     Ok(Snapshot {
         busy: false,
+        failed: false,
         kind: kind.into(),
         offset,
         more: count >= PAGE as usize && offset < 1000,

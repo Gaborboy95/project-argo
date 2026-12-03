@@ -235,6 +235,16 @@ Veloce generation. Undeclared reads fail; calls from unloaded/replaced generatio
 fail. No setters or transport commands are exposed. Defaults and existing Veloce
 APIs keep their usual authorization.
 
+An instrument-display plugin can request `argo.calls.recent.read.v1` and call
+`argo_host.recent_calls()` for the current hands-free phone. Its `status` is
+`offline`, `unloaded`, `loading`, `unavailable` or `ready`. A ready result
+contains up to 40 display labels from the current history page. An unnamed
+entry uses its first phone number. The steering actions `openPhone` and
+`openRecentCalls` open the dashboard phone and its history, respectively.
+
+Use Veloce’s `ui.status.widgets` extension point for a compact vehicle-specific
+status indicator. Register updated content under the same ID when the value changes.
+
 The returned version-1 structured snapshot has these fields (Lua `nil` denotes
 unknown; arrays are Lua sequence tables):
 

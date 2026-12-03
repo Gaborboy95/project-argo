@@ -1,239 +1,335 @@
-import '../../core/diagnostics/service_failure.dart';
-import '../shared/status_panel.dart';
-import '../../core/audio/microphone_ownership.dart';
-import '../shared/argo_components.dart';
-
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/diagnostics/service_failure.dart';
+import '../../app/navigation/dashboard_navigation.dart';
+import '../../core/audio/microphone_ownership.dart';
 import '../../core/connectivity/connectivity_service.dart';
+import '../shared/status_panel.dart';
+import '../shared/argo_components.dart';
+import 'call_controls.dart';
 import 'phonebook_card.dart';
 
-/// A view of the shared native call/microphone services; no Bluetooth profiles.
+enum _PhoneTab { recent, contacts, keypad }
+
 class CallsPage extends StatefulWidget {
-  const CallsPage({required this.service, super.key});
+  const CallsPage({
+    required this.service,
+    this.recentCallsRequest = 0,
+    super.key,
+  });
   final ConnectivityService? service;
+  final int recentCallsRequest;
   @override
   State<CallsPage> createState() => _CallsPageState();
 }
 
 class _CallsPageState extends State<CallsPage> {
   final number = TextEditingController();
+  _PhoneTab tab = _PhoneTab.recent;
   String? phone, error;
   bool busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.recentCallsRequest != 0) _wheelRecents();
+  }
+
+  @override
+  void didUpdateWidget(CallsPage old) {
+    super.didUpdateWidget(old);
+    if (old.recentCallsRequest != widget.recentCallsRequest) _wheelRecents();
+  }
+
+  void _wheelRecents() {
+    tab = _PhoneTab.recent;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || busy) return;
+      final calls = widget.service?.connectivity.calls;
+      if (calls?['phase'] != 'connected') return;
+      final book = calls?['phonebook'];
+      if (book is Map && book['busy'] == true) return;
+      phone = calls?['device'] as String?;
+      unawaited(command('callsPhonebook', target: 'recent:0'));
+    });
+  }
+
   @override
   void dispose() {
     number.dispose();
     super.dispose();
   }
 
-  Future<void> command(
-    String action, {
-    String target = '',
-    bool accept = false,
-  }) async {
+  Future<void> command(String action, {String target = ''}) async {
+    final service = widget.service;
+    if (busy || service == null) return;
     setState(() {
       busy = true;
       error = null;
     });
-    final operation = DateTime.now().microsecondsSinceEpoch;
-    final done = Completer<void>();
-    final subscription = widget.service!.connectivityChanges.listen((s) {
-      if (done.isCompleted) return;
-      if (s.calls?['operation'] == operation) {
-        final failure = s.calls?['error'];
-        if (failure == null) {
-          done.complete();
-        } else {
-          done.completeError(StateError(failure as String));
-        }
-      } else if (!s.available) {
-        done.completeError(StateError('Call controller disconnected'));
-      }
-    });
     try {
-      await widget.service!.connectivityCommand(
-        action,
-        target: target,
-        accept: accept,
-        prompt: operation,
-      );
-      await done.future.timeout(const Duration(seconds: 16));
+      await requestCall(service, action, target: target);
     } on Object catch (e) {
       if (mounted) setState(() => error = e.toString());
     } finally {
-      await subscription.cancel();
       if (mounted) setState(() => busy = false);
     }
   }
 
+  void choose(String value) => setState(() {
+    number.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    tab = _PhoneTab.keypad;
+  });
+
   @override
   Widget build(BuildContext context) {
     final service = widget.service;
-    if (service == null) {
-      return const Center(child: Text('Bluetooth call service unavailable'));
-    }
+    final theme = Theme.of(context);
     return StreamBuilder<ConnectivitySnapshot>(
-      stream: service.connectivityChanges,
-      initialData: service.connectivity,
-      builder: (context, snapshot) {
-        final state = snapshot.data!;
+      stream: service?.connectivityChanges,
+      initialData: service?.connectivity,
+      builder: (context, event) {
+        final state = event.data ?? const ConnectivitySnapshot();
         final calls = state.calls;
         final devices = state.devices
-            .where((d) => d.paired && d.id.startsWith('${state.adapter}/'))
+            .where((d) => d.paired && d.adapterId == state.adapter)
             .toList();
-        final chosen = devices.any((d) => d.id == phone)
-            ? phone
-            : devices.any((d) => d.id == state.selected)
-            ? state.selected
-            : null;
+        final chosen =
+            [
+                  phone,
+                  calls?['device'],
+                  state.selected,
+                  if (devices.length == 1) devices.first.id,
+                ]
+                .whereType<String>()
+                .where((id) => devices.any((d) => d.id == id))
+                .firstOrNull;
         final connected =
-            calls?['phase'] == 'connected' && calls?['device'] == chosen;
-        final entries = (calls?['calls'] as List?) ?? [];
-        return Padding(
-          padding: const EdgeInsets.all(24),
-          child: ListView(
-            children: [
-              Text('Calls', style: Theme.of(context).textTheme.headlineMedium),
-              const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                initialValue: chosen,
-                decoration: const InputDecoration(
-                  labelText: 'Paired phone on the selected Bluetooth adapter',
-                ),
-                items: [
-                  for (final d in devices)
-                    DropdownMenuItem(value: d.id, child: Text(d.name)),
-                ],
-                onChanged: busy ? null : (v) => setState(() => phone = v),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 12,
+            state.daemonConnected &&
+            chosen != null &&
+            calls?['phase'] == 'connected' &&
+            calls?['device'] == chosen;
+        final device = devices.where((d) => d.id == chosen).firstOrNull;
+        return ListView(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Row(
                 children: [
-                  FilledButton.icon(
-                    onPressed: busy || chosen == null
-                        ? null
-                        : () => command('callsConnect', target: chosen),
-                    icon: const Icon(Icons.phone_in_talk),
-                    label: const Text('Connect calls'),
+                  CircleAvatar(
+                    radius: 25,
+                    backgroundColor: theme.colorScheme.primaryContainer,
+                    child: Icon(
+                      Icons.phone_outlined,
+                      color: theme.colorScheme.onPrimaryContainer,
+                    ),
                   ),
-                  OutlinedButton(
-                    onPressed: busy ? null : () => command('callsDisconnect'),
-                    child: const Text('Disconnect calls'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'Calling SIM: controlled by the phone. Single-SIM phones use their SIM; on dual-SIM phones set the default calling SIM or answer any SIM prompt on the phone. This calling backend does not expose a SIM selector.',
-              ),
-              Text(
-                calls?['detail'] as String? ??
-                    'Checking installed PipeWire telephony support',
-              ),
-              if (calls?['error'] != null)
-                Text(
-                  calls!['error'] as String,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              if (error != null)
-                Text(
-                  error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              const Divider(height: 32),
-              MicrophoneCard(service: service),
-              const Divider(height: 32),
-              for (final call in entries)
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
+                  const SizedBox(width: 14),
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        Text('Phone', style: theme.textTheme.headlineMedium),
                         Text(
-                          call['name'] as String? ??
-                              call['number'] as String? ??
-                              'Unknown caller',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                        Text(call['state'] as String),
-                        Wrap(
-                          spacing: 12,
-                          children: [
-                            if (call['state'] == 'incoming' ||
-                                call['state'] == 'waiting')
-                              FilledButton(
-                                onPressed: busy
-                                    ? null
-                                    : () => command(
-                                        'callsAnswer',
-                                        target: call['id'] as String,
-                                      ),
-                                child: const Text('Answer'),
-                              ),
-                            OutlinedButton(
-                              onPressed: busy
-                                  ? null
-                                  : () => command(
-                                      'callsHangup',
-                                      target: call['id'] as String,
-                                    ),
-                              child: const Text('Hang up / reject'),
-                            ),
-                          ],
+                          connected ? device!.name : 'Hands-free disconnected',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ],
                     ),
                   ),
-                ),
-              TextField(
-                controller: number,
-                keyboardType: TextInputType.phone,
-                maxLength: 64,
-                decoration: const InputDecoration(
-                  labelText: 'Telephone number',
-                ),
+                  if (service != null && !connected && chosen != null)
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.bluetooth),
+                      label: const Text('Connect'),
+                      onPressed: busy
+                          ? null
+                          : () => command('callsConnect', target: chosen),
+                    )
+                  else if (DashboardNavigation.of(context) case final nav?
+                      when chosen == null)
+                    TextButton(
+                      onPressed: nav.openDevices,
+                      child: const Text('Devices'),
+                    ),
+                ],
               ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton.icon(
-                  onPressed: busy || !connected
-                      ? null
-                      : () => command('callsDial', target: number.text.trim()),
-                  icon: const Icon(Icons.call),
-                  label: const Text('Call'),
-                ),
+            ),
+            if (service != null)
+              ExpansionTile(
+                title: const Text('Phone & microphone'),
+                leading: const Icon(Icons.tune),
+                childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                children: [
+                  if (devices.isNotEmpty)
+                    DropdownButtonFormField<String>(
+                      key: ValueKey(chosen),
+                      initialValue: chosen,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Paired phone',
+                      ),
+                      items: [
+                        for (final d in devices)
+                          DropdownMenuItem(value: d.id, child: Text(d.name)),
+                      ],
+                      onChanged: busy
+                          ? null
+                          : (id) => setState(() {
+                              phone = id;
+                              number.clear();
+                            }),
+                    ),
+                  if (connected)
+                    TextButton(
+                      onPressed: busy ? null : () => command('callsDisconnect'),
+                      child: const Text('Disconnect calls'),
+                    ),
+                  if (calls?['detail'] case final String detail
+                      when detail.isNotEmpty)
+                    Text(detail),
+                  const Text(
+                    'For a dual-SIM phone, choose the default calling SIM on the phone.',
+                  ),
+                  MicrophoneCard(service: service),
+                  if (currentCalls(state).isNotEmpty)
+                    TextButton(
+                      onPressed: busy ? null : () => command('callsAudio'),
+                      child: const Text('Retry call audio'),
+                    ),
+                ],
               ),
-              if (entries.isNotEmpty)
-                TextButton(
-                  onPressed: busy ? null : () => command('callsAudio'),
-                  child: const Text(
-                    'Retry call audio after connecting microphone',
+            if (error ?? calls?['error'] case final String message)
+              Text(message, style: TextStyle(color: theme.colorScheme.error)),
+            if (service != null)
+              for (final call in currentCalls(state))
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: CallControls(
+                    key: ValueKey(call.id),
+                    call: call,
+                    service: service,
                   ),
                 ),
-              PhonebookCard(
-                book: calls?['phonebook'] as Map<String, dynamic>?,
-                enabled: connected && !busy,
-                request: (action, {target = ''}) =>
-                    command(action, target: target),
-                choose: (value) {
-                  setState(() => number.text = value);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Number filled above. Press Call to dial using the phone’s SIM policy.',
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final (item, label, icon) in [
+                  (_PhoneTab.recent, 'Recents', Icons.history),
+                  (_PhoneTab.contacts, 'Contacts', Icons.contacts_outlined),
+                  (_PhoneTab.keypad, 'Keypad', Icons.dialpad),
+                ])
+                  ChoiceChip(
+                    label: Text(label),
+                    avatar: Icon(icon, size: 18),
+                    showCheckmark: false,
+                    selected: item == tab,
+                    onSelected: (_) => setState(() => tab = item),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            if (tab == _PhoneTab.keypad)
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 330),
+                  child: Column(
+                    children: [
+                      TextField(
+                        controller: number,
+                        keyboardType: TextInputType.phone,
+                        maxLength: 64,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.headlineSmall,
+                        decoration: InputDecoration(
+                          labelText: 'Telephone number',
+                          counterText: '',
+                          suffixIcon: IconButton(
+                            tooltip: 'Backspace',
+                            icon: const Icon(Icons.backspace_outlined),
+                            onPressed: () => _editNumber(null),
+                          ),
+                        ),
                       ),
-                    ),
-                  );
-                },
+                      const SizedBox(height: 10),
+                      for (final row in ['123', '456', '789', '*0#'])
+                        Row(
+                          children: [
+                            for (final digit in row.split(''))
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(3),
+                                  child: OutlinedButton(
+                                    onPressed: () => _editNumber(digit),
+                                    onLongPress: digit == '0'
+                                        ? () => _editNumber('+')
+                                        : null,
+                                    child: Text(
+                                      digit,
+                                      style: theme.textTheme.titleLarge,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      const SizedBox(height: 12),
+                      ValueListenableBuilder(
+                        valueListenable: number,
+                        builder: (context, value, _) => FilledButton.icon(
+                          icon: const Icon(Icons.call),
+                          label: const Text('Call'),
+                          onPressed:
+                              connected && !busy && value.text.trim().isNotEmpty
+                              ? () => command(
+                                  'callsDial',
+                                  target: value.text.trim(),
+                                )
+                              : null,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ],
-          ),
+            if (tab != _PhoneTab.keypad)
+              PhonebookCard(
+                key: ValueKey((chosen, tab)),
+                kind: tab.name,
+                connected: connected,
+                book: connected
+                    ? (calls?['phonebook'] as Map<String, dynamic>?)
+                    : null,
+                enabled: connected && !busy,
+                request: command,
+                choose: choose,
+              ),
+          ],
         );
       },
+    );
+  }
+
+  void _editNumber(String? digit) {
+    final text = number.text;
+    final selection = number.selection;
+    var start = selection.isValid ? selection.start : text.length;
+    final end = selection.isValid ? selection.end : text.length;
+    if (digit == null && start == end && start > 0) start--;
+    final result = text.replaceRange(start, end, digit ?? '');
+    if (result.length > 64) return;
+    number.value = TextEditingValue(
+      text: result,
+      selection: TextSelection.collapsed(offset: start + (digit?.length ?? 0)),
     );
   }
 }

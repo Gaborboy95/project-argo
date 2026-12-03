@@ -1,6 +1,7 @@
 import '../../core/projection/projection_recovery.dart';
 import '../../core/projection/carplay_settings_service.dart';
 import '../../features/setup/setup_assistant.dart';
+import '../../features/calls/call_controls.dart';
 import '../../core/connectivity/connectivity_service.dart';
 import '../../core/connectivity/device_connection_service.dart';
 import '../../features/camera/camera_page.dart' show CameraActivityScope;
@@ -17,6 +18,7 @@ import '../../features/projection/projection_guidance.dart';
 import 'dashboard_climate.dart';
 import '../../core/audio/audio_service.dart';
 import '../../core/media/media_session_service.dart';
+import '../../core/media/media_state.dart';
 import '../../features/media/widgets/media_transport_controls.dart';
 import '../../integrations/veloce/vehicle_input_bridge.dart';
 import 'dashboard_panel.dart';
@@ -57,6 +59,19 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell>
     with SingleTickerProviderStateMixin {
   late int _selectedIndex;
+  ConnectivityService? _callService;
+  StreamSubscription<ConnectivitySnapshot>? _callSubscription;
+  DashboardCall? _call;
+  void _updateCall(ConnectivitySnapshot snapshot) {
+    final calls = currentCalls(snapshot);
+    final call = calls.where(ringing).firstOrNull ?? calls.firstOrNull;
+    if (!mounted || call == _call) return;
+    setState(() {
+      _call = call;
+      if (call != null && _panel == 'media') _panel = null;
+    });
+  }
+
   ProjectionService? _projection;
   StreamSubscription<ProjectionSnapshot>? _projectionSubscription;
   ProjectionSnapshot? _previous;
@@ -65,6 +80,7 @@ class _AppShellState extends State<AppShell>
   String? _activatingSession, _queuedHomeSession;
   int _requestedAfterRevision = 0;
   int _navigationEpoch = 0;
+  int _recentCallsRequest = 0;
   bool get _home =>
       widget.environment.moduleRegistry.modules[_selectedIndex].id == 'home';
   CameraService? get _camera =>
@@ -217,6 +233,11 @@ class _AppShellState extends State<AppShell>
   @override
   void initState() {
     super.initState();
+    if (widget.environment.services.contains<ConnectivityService>()) {
+      _callService = widget.environment.services.get<ConnectivityService>();
+      _updateCall(_callService!.connectivity);
+      _callSubscription = _callService!.connectivityChanges.listen(_updateCall);
+    }
     if (widget.environment.services.contains<VehicleInputBridge>()) {
       _vehicleInput = widget.environment.services.get<VehicleInputBridge>()
         ..attach(_handleVehicleInput);
@@ -464,6 +485,7 @@ class _AppShellState extends State<AppShell>
 
   @override
   void dispose() {
+    unawaited(_callSubscription?.cancel());
     _settingsReveal.dispose();
     _vehicleInput?.detach(_handleVehicleInput);
     unawaited(_camera?.stop());
@@ -480,6 +502,7 @@ class _AppShellState extends State<AppShell>
     return DashboardNavigation(
       openDevices: _openDevices,
       devicesRequest: _devicesRequest,
+      recentCallsRequest: _recentCallsRequest,
       child: ProjectionPresentationScope(
         waiting: _waitingSession != null,
         error: _activationError,
@@ -516,7 +539,19 @@ class _AppShellState extends State<AppShell>
                   }
 
                   final panel = _panel;
-                  final route = activeNavigation(_projection?.current)?.$2;
+                  final route = _shortcutOwner == null
+                      ? activeNavigation(_projection?.current)?.$2
+                      : null;
+                  final call = _call;
+                  final callVisible =
+                      call != null &&
+                      modules[_selectedIndex].id != 'calls' &&
+                      panel == null &&
+                      _settingsTravel == null &&
+                      !_reverseOwnsPresentation;
+                  final media = services.contains<MediaSessionService>()
+                      ? services.get<MediaSessionService>()
+                      : null;
                   final sheetHeight = geometry.dockTop < 360
                       ? geometry.dockTop
                       : geometry.dockTop * .82;
@@ -526,7 +561,12 @@ class _AppShellState extends State<AppShell>
                         left: 0,
                         right: 0,
                         top: 0,
-                        height: geometry.dockTop,
+                        height:
+                            callVisible &&
+                                !_home &&
+                                modules[_selectedIndex].id != 'camera'
+                            ? geometry.primaryHeight
+                            : geometry.dockTop,
                         child: ProjectionPresentationScope(
                           waiting: _waitingSession != null,
                           error: _activationError,
@@ -591,6 +631,7 @@ class _AppShellState extends State<AppShell>
                       if (_settingsTravel == null &&
                           _home &&
                           !_mediaVisible &&
+                          !callVisible &&
                           !_reverseOwnsPresentation &&
                           panel == null &&
                           route != null)
@@ -610,50 +651,86 @@ class _AppShellState extends State<AppShell>
                         bottom:
                             geometry.dockHeight +
                             DashboardGeometry.mediaEdgeGap,
-                        child: Visibility(
-                          visible:
-                              _settingsTravel == null &&
-                              !_reverseOwnsPresentation &&
-                              _mediaVisible &&
-                              ((_panel == null &&
-                                      (_home ||
-                                          modules[_selectedIndex].id ==
-                                              'camera')) ||
-                                  _panel == 'media'),
-                          maintainState: true,
-                          child: DashboardFloatingMedia(
-                            guidance: (_home || _panel == 'media')
-                                ? route
-                                : null,
-                            onDevices:
-                                services.contains<DeviceConnectionService>() &&
-                                    byId.containsKey('settings')
-                                ? _openDevices
-                                : null,
-                            collapsedHeight: geometry.closedMediaHeight,
-                            expandedHeight:
-                                (sheetHeight - DashboardGeometry.mediaEdgeGap)
-                                    .clamp(
-                                      geometry.closedMediaHeight,
-                                      double.infinity,
-                                    ),
-                            open: _panel == 'media',
-                            onOpen: () {
-                              if (!_reverseOwnsPresentation) {
-                                setState(() => _panel = 'media');
-                              }
-                            },
-                            onClose: () {
-                              if (_panel == 'media') {
-                                _dismissPanel();
-                              }
-                            },
-                            media: services.contains<MediaSessionService>()
-                                ? services.get<MediaSessionService>()
-                                : null,
-                            scale: scale,
-                          ),
-                        ),
+                        child: callVisible
+                            ? SizedBox(
+                                key: const ValueKey('dashboard-call-slot'),
+                                height: geometry.closedMediaHeight,
+                                child: DashboardGuidanceStrip(
+                                  guidance: route,
+                                  child: CallControls(
+                                    key: ValueKey(call.id),
+                                    call: call,
+                                    service: _callService!,
+                                  ),
+                                ),
+                              )
+                            : Visibility(
+                                visible:
+                                    _settingsTravel == null &&
+                                    !_reverseOwnsPresentation &&
+                                    _mediaVisible &&
+                                    ((_panel == null &&
+                                            (_home ||
+                                                modules[_selectedIndex].id ==
+                                                    'camera')) ||
+                                        _panel == 'media'),
+                                maintainState: true,
+                                child: StreamBuilder<MediaSessionSnapshot>(
+                                  stream: media?.changes,
+                                  initialData: media?.current,
+                                  builder: (context, sources) {
+                                    final hasSources =
+                                        sources.data?.sources.isNotEmpty ??
+                                        false;
+                                    final textScale = MediaQuery.textScalerOf(
+                                      context,
+                                    ).scale(1).clamp(1.0, 2.0);
+                                    final idealHeight =
+                                        (hasSources ? 460.0 : 300.0) *
+                                            textScale +
+                                        (route == null ? 0 : 64);
+                                    final maxHeight =
+                                        (sheetHeight -
+                                                DashboardGeometry.mediaEdgeGap)
+                                            .clamp(
+                                              geometry.closedMediaHeight,
+                                              double.infinity,
+                                            );
+                                    return DashboardFloatingMedia(
+                                      guidance: (_home || _panel == 'media')
+                                          ? route
+                                          : null,
+                                      onDevices:
+                                          services
+                                                  .contains<
+                                                    DeviceConnectionService
+                                                  >() &&
+                                              byId.containsKey('settings')
+                                          ? _openDevices
+                                          : null,
+                                      collapsedHeight:
+                                          geometry.closedMediaHeight,
+                                      expandedHeight: idealHeight.clamp(
+                                        geometry.closedMediaHeight,
+                                        maxHeight,
+                                      ),
+                                      open: _panel == 'media',
+                                      onOpen: () {
+                                        if (!_reverseOwnsPresentation) {
+                                          setState(() => _panel = 'media');
+                                        }
+                                      },
+                                      onClose: () {
+                                        if (_panel == 'media') {
+                                          _dismissPanel();
+                                        }
+                                      },
+                                      media: media,
+                                      scale: scale,
+                                    );
+                                  },
+                                ),
+                              ),
                       ),
                       Positioned(
                         key: const ValueKey('fixed-dashboard-dock'),
@@ -679,18 +756,24 @@ class _AppShellState extends State<AppShell>
                             _dismissPanel();
                             _selectId('home');
                           },
-                          onMedia: () => setState(() {
-                            if (!_home &&
-                                modules[_selectedIndex].id != 'camera') {
-                              _mediaVisible = true;
-                              _panel = _panel == 'media' ? null : 'media';
+                          onMedia: () {
+                            if (callVisible) {
+                              _openApp('calls');
                               return;
                             }
-                            _mediaVisible = !_mediaVisible;
-                            if (!_mediaVisible && _panel == 'media') {
-                              _panel = null;
-                            }
-                          }),
+                            setState(() {
+                              if (!_home &&
+                                  modules[_selectedIndex].id != 'camera') {
+                                _mediaVisible = true;
+                                _panel = _panel == 'media' ? null : 'media';
+                                return;
+                              }
+                              _mediaVisible = !_mediaVisible;
+                              if (!_mediaVisible && _panel == 'media') {
+                                _panel = null;
+                              }
+                            });
+                          },
                           onApps: () => _togglePanel('apps'),
                           onSettingsPull: (delta) => _pullSettings(
                             delta,
@@ -801,6 +884,17 @@ class _AppShellState extends State<AppShell>
       return;
     }
     final services = widget.environment.services;
+    if (action == VehicleInputAction.openPhone ||
+        action == VehicleInputAction.openRecentCalls) {
+      if (!widget.environment.moduleRegistry.modules.any(
+        (module) => module.id == 'calls',
+      )) {
+        return;
+      }
+      if (action == VehicleInputAction.openRecentCalls) _recentCallsRequest++;
+      _openApp('calls');
+      return;
+    }
     if (action == VehicleInputAction.cycleSession) {
       if (!_modal &&
           _automaticOwner == null &&
@@ -1022,7 +1116,10 @@ class _AppShellState extends State<AppShell>
       builder: (context, bounds) {
         final splitFraction = hasBackdrop ? _split(bounds.biggest) : 0.0;
         Widget appSheet(AppModule module, double split, Widget page) {
-          final guidance = split > 0 && module.id != 'media'
+          final guidance =
+              split > 0 &&
+                  module.id != 'media' &&
+                  (_call == null || module.id == 'calls' || _modal)
               ? activeNavigation(_projection?.current)?.$2
               : null;
           return DashboardAppSheet(

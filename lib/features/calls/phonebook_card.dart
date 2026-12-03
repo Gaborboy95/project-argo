@@ -4,13 +4,16 @@ import 'package:material_ui/material_ui.dart';
 class PhonebookCard extends StatefulWidget {
   const PhonebookCard({
     required this.book,
+    this.kind,
+    this.connected = true,
     required this.enabled,
     required this.request,
     required this.choose,
     super.key,
   });
   final Map<String, dynamic>? book;
-  final bool enabled;
+  final String? kind;
+  final bool enabled, connected;
   final Future<void> Function(String action, {String target}) request;
   final void Function(String number) choose;
   @override
@@ -21,8 +24,11 @@ class _PhonebookCardState extends State<PhonebookCard> {
   String query = '';
   @override
   Widget build(BuildContext context) {
-    final book = widget.book;
-    final loading = book?['busy'] == true;
+    final selected = widget.kind;
+    final book = selected == null || widget.book?['kind'] == selected
+        ? widget.book
+        : null;
+    final loading = widget.book?['busy'] == true;
     final recent = book?['kind'] == 'recent';
     final offset = book?['offset'] as int? ?? 0;
     final entries = (book?['entries'] as List? ?? []).where(
@@ -33,56 +39,80 @@ class _PhonebookCardState extends State<PhonebookCard> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Divider(height: 32),
-        Text(
-          'Phone contacts and recent calls',
-          style: Theme.of(context).textTheme.titleLarge,
-        ),
-        const Text(
-          'Import from the connected phone after approving Bluetooth contact/call-history sharing. Entries stay only until disconnect or Clear. Choosing a number fills the dial field; press Call separately.',
-        ),
+        Text(switch (selected) {
+          'recent' => 'Recent calls',
+          'contacts' => 'Phone contacts',
+          _ => 'Phone contacts and recent calls',
+        }, style: Theme.of(context).textTheme.titleLarge),
+        if (!widget.connected)
+          const Text(
+            'Connect a hands-free phone to see its calls and contacts.',
+          )
+        else if (book == null || book['kind'] == '')
+          const Text(
+            'Allow contact and call-history sharing on your phone to load this list.',
+          ),
         const SizedBox(height: 12),
         Wrap(
           spacing: 12,
           runSpacing: 8,
           children: [
-            OutlinedButton(
-              onPressed: widget.enabled && !loading
-                  ? () => widget.request('callsPhonebook', target: 'contacts:0')
-                  : null,
-              child: const Text('Import contacts'),
-            ),
-            OutlinedButton(
-              onPressed: widget.enabled && !loading
-                  ? () => widget.request('callsPhonebook', target: 'recent:0')
-                  : null,
-              child: const Text('Import recent calls'),
-            ),
-            TextButton(
-              onPressed: () => widget.request('callsPhonebookClear'),
-              child: Text(loading ? 'Cancel import' : 'Clear'),
-            ),
+            if (selected != 'recent')
+              OutlinedButton(
+                onPressed: widget.enabled && !loading
+                    ? () =>
+                          widget.request('callsPhonebook', target: 'contacts:0')
+                    : null,
+                child: const Text('Import contacts'),
+              ),
+            if (selected != 'contacts')
+              OutlinedButton(
+                onPressed: widget.enabled && !loading
+                    ? () => widget.request('callsPhonebook', target: 'recent:0')
+                    : null,
+                child: const Text('Import recent calls'),
+              ),
+            if (loading || book != null && book['kind'] != '')
+              TextButton(
+                onPressed: () => widget.request('callsPhonebookClear'),
+                child: Text(loading ? 'Cancel import' : 'Clear'),
+              ),
           ],
         ),
         if (loading) const LinearProgressIndicator(),
-        Text(book?['detail'] as String? ?? 'No contacts imported'),
+        if (book?['detail'] case final String detail
+            when detail.isNotEmpty &&
+                (book?['failed'] == true ||
+                    loading ||
+                    (book?['entries'] as List?)?.isEmpty != false))
+          Text(detail),
         if ((book?['entries'] as List? ?? []).isNotEmpty) ...[
-          Text(
-            recent ? 'Recent calls — phone-provided order' : 'Contacts',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
           TextField(
-            decoration: const InputDecoration(labelText: 'Search this page'),
+            decoration: const InputDecoration(
+              labelText: 'Search this page',
+              prefixIcon: Icon(Icons.search),
+            ),
             onChanged: (v) => setState(() => query = v),
           ),
           for (final entry in entries) ...[
             for (final number in entry['numbers'] as List)
               ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(entry['name'] as String),
-                subtitle: Text(number as String),
-                trailing: const Icon(Icons.north),
-                onTap: widget.enabled ? () => widget.choose(number) : null,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                leading: CircleAvatar(
+                  child: Icon(recent ? Icons.history : Icons.person_outline),
+                ),
+                title: Text(
+                  entry['name'] == 'Unnamed contact'
+                      ? number as String
+                      : entry['name'] as String,
+                ),
+                subtitle: entry['name'] == 'Unnamed contact'
+                    ? null
+                    : Text(number as String),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: widget.enabled
+                    ? () => widget.choose(number as String)
+                    : null,
               ),
             if ((entry['numbers'] as List).isEmpty)
               ListTile(

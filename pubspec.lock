@@ -356,6 +356,13 @@ packages:
       relative: true
     source: path
     version: "0.1.0"
+  veloce_lua_flutter:
+    dependency: "direct main"
+    description:
+      path: "../veloce/packages/veloce_lua_flutter"
+      relative: true
+    source: path
+    version: "0.1.0"
   veloce_lua_native:
     dependency: "direct main"
     description:

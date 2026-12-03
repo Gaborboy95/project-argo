@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'vehicle_about.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/power/head_unit_power_service.dart';
@@ -13,8 +15,10 @@ class VehiclePage extends StatefulWidget {
     super.key,
     required this.vehicleData,
     required this.power,
+    this.model = 'Vehicle',
   });
 
+  final String model;
   final VehicleDataService vehicleData;
   final HeadUnitPowerService power;
 
@@ -89,10 +93,8 @@ class _VehiclePageState extends State<VehiclePage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.directions_car_outlined, size: 56),
-            const SizedBox(height: 16),
-            Text('Vehicle', style: Theme.of(context).textTheme.headlineMedium),
-            const SizedBox(height: 24),
+            VehicleAbout(model: widget.model),
+            const SizedBox(height: 12),
             Card(
               child: Padding(
                 padding: const EdgeInsets.symmetric(

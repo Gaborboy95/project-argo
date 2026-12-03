@@ -25,12 +25,20 @@ final class ArgoHostStateBridge {
   Timer? _logTimer;
   String? _pendingLog;
   static const readCapability = Capability('argo.host.read.v1');
+  static const recentCallsCapability = Capability('argo.calls.recent.read.v1');
   static const topic = 'argo.host.state.changed.v1';
-  static CapabilityCatalog get catalog =>
-      CapabilityCatalog([...BuiltInCapabilities.all, readCapability]);
+  static CapabilityCatalog get catalog => CapabilityCatalog([
+    ...BuiltInCapabilities.all,
+    readCapability,
+    recentCallsCapability,
+  ]);
   static CapabilityManager capabilityManager() => CapabilityManager(
     catalog: catalog,
-    enabledCapabilities: [...BuiltInCapabilities.safeDefaults, readCapability],
+    enabledCapabilities: [
+      ...BuiltInCapabilities.safeDefaults,
+      readCapability,
+      recentCallsCapability,
+    ],
   );
   static PluginLoader loader() => PluginLoader(
     manifestParser: PluginManifestParser(capabilityCatalog: catalog),
@@ -83,6 +91,38 @@ final class ArgoHostStateBridge {
       PluginApiNamespace(
         name: 'argo_host',
         methods: {
+          'recent_calls': PluginApiMethod(
+            capability: recentCallsCapability,
+            handler: (call) {
+              call.requireArgumentCount(0);
+              final snapshot = _connectivity?.connectivity;
+              final calls = snapshot?.calls;
+              if (snapshot?.daemonConnected != true ||
+                  calls?['phase'] != 'connected') {
+                return {'status': 'offline'};
+              }
+              final book = calls?['phonebook'];
+              if (book is! Map || book['kind'] != 'recent') {
+                return {'status': 'unloaded'};
+              }
+              if (book['busy'] == true) return {'status': 'loading'};
+              if (book['failed'] == true) return {'status': 'unavailable'};
+              final rows = book['entries'];
+              return {
+                'status': 'ready',
+                'entries': [
+                  if (rows is List)
+                    for (final entry in rows.whereType<Map>().take(40))
+                      if (entry['name'] case final String name)
+                        name == 'Unnamed contact' &&
+                                entry['numbers'] is List &&
+                                (entry['numbers'] as List).firstOrNull is String
+                            ? (entry['numbers'] as List).first as String
+                            : name,
+                ],
+              };
+            },
+          ),
           'snapshot': PluginApiMethod(
             capability: readCapability,
             handler: (call) {

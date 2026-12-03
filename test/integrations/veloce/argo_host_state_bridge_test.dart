@@ -26,12 +26,19 @@ void main() {
       final demo = Directory(
         'tool/vehicle_integrations/example-vehicle/plugins/host_media',
       );
-      for (final name in ['allowed', 'denied']) {
+      for (final name in ['allowed', 'denied', 'cluster']) {
         final directory = Directory('${root.path}/$name');
         await directory.create();
         final manifest = jsonDecode(
           await File('${demo.path}/manifest.json').readAsString(),
         ) as Map<String, dynamic>;
+        if (name == 'cluster') {
+          manifest['id'] = 'dev.example.cluster';
+          manifest['permissions'] = [
+            ...manifest['permissions'] as List,
+            'argo.calls.recent.read.v1',
+          ];
+        }
         if (name == 'denied') {
           manifest['id'] = 'dev.example.denied';
           manifest['permissions'] = ['events', 'logging'];
@@ -227,6 +234,58 @@ void main() {
           devices: devices,
           calls: calls,
         ),
+      );
+      Object? recents(String plugin) => manager.apiRegistry.invoke(
+        PluginApiCall(
+          pluginId: plugin,
+          generation: manager.pluginRegistry[plugin]!.generation!,
+          namespace: 'argo_host',
+          method: 'recent_calls',
+          arguments: const [],
+        ),
+      );
+      const cluster = 'dev.example.cluster';
+      expect(() => recents(id), throwsA(isA<Exception>()));
+      void setBook(String kind, {bool connected = true, bool failed = false}) {
+        connectivity.emit(
+          ConnectivitySnapshot(
+            daemonConnected: connected,
+            devices: devices,
+            calls: {
+              ...calls,
+              'phonebook': {
+                'kind': kind,
+                'failed': failed,
+                'entries': [
+                  {
+                    'name': 'History fixture',
+                    'numbers': ['+1555001'],
+                  },
+                  {
+                    'name': 'Unnamed contact',
+                    'numbers': ['+1555002'],
+                  },
+                ],
+              },
+            },
+          ),
+        );
+      }
+
+      setBook('contacts');
+      expect(recents(cluster), {'status': 'unloaded'});
+      setBook('recent', failed: true);
+      expect(recents(cluster), {'status': 'unavailable'});
+      setBook('recent', connected: false);
+      expect(recents(cluster), {'status': 'offline'});
+      setBook('recent');
+      expect(recents(cluster), {
+        'status': 'ready',
+        'entries': ['History fixture', '+1555002'],
+      });
+      expect(
+        jsonEncode(read(nextGeneration)),
+        isNot(contains('History fixture')),
       );
       final withCalls = read(nextGeneration);
       expect(withCalls['calls'], {
