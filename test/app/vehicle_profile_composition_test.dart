@@ -12,6 +12,24 @@ import 'package:argo/core/vehicle/vehicle_profiles.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'configured model leaves the selected profile and its capabilities intact',
+    () {
+      final profiles = VehicleProfileRegistry();
+      registerBuiltInVehicleProfiles(profiles);
+      final services = ServiceRegistry();
+      final selected = registerVehicleProfileServices(
+        services: services,
+        profiles: profiles,
+        environment: const {},
+        modelName: 'Test vehicle',
+      );
+      expect(selected.id, VehicleProfiles.genericId);
+      expect(services.get<VehicleProfile>().displayName, 'Test vehicle');
+      expect(selected.capabilities, profiles.get(selected.id).capabilities);
+    },
+  );
+
   test('registers the default built-in profile during composition', () {
     final profiles = VehicleProfileRegistry();
     registerBuiltInVehicleProfiles(profiles);

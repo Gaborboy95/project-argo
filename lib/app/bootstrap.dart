@@ -76,6 +76,24 @@ Future<Widget> bootstrapArgoApplication({
     },
   );
   return lifecycle.runStartup(() async {
+    void settingsDiagnostics(SettingsDiagnostic diagnostic) {
+      _reportSettingsDiagnostic(diagnostics, diagnostic);
+    }
+
+    final settings = await SettingsService.load(
+      schema: AppSettingKeys.createSchema(),
+      store: JsonFileSettingsStore(
+        file: ArgoSettingsFile.fromEnvironment(processEnvironment),
+        onDiagnostic: settingsDiagnostics,
+      ),
+      onDiagnostic: settingsDiagnostics,
+    );
+    lifecycle.registerShutdown(
+      name: 'settings',
+      phase: AppShutdownPhase.persistState,
+      shutdown: settings.close,
+    );
+
     final runtimeMode = ArgoRuntimeMode.fromEnvironment(processEnvironment);
     final integrationRoot = vehicleIntegrationsDirectoryFromEnvironment(
       processEnvironment,
@@ -99,7 +117,12 @@ Future<Widget> bootstrapArgoApplication({
     final activeProfile = registerVehicleProfileServices(
       services: services,
       profiles: vehicleProfiles,
-      environment: processEnvironment,
+      modelName: settings.get(AppSettingKeys.vehicleModel),
+      environment: {
+        if (settings.get(AppSettingKeys.vehicleProfileId).isNotEmpty)
+          'ARGO_VEHICLE_PROFILE': settings.get(AppSettingKeys.vehicleProfileId),
+        ...processEnvironment,
+      },
       externalIntegrations: integrationDiscovery.bundles,
       discoveryFailures: integrationDiscovery.failures,
     );
@@ -131,24 +154,6 @@ Future<Widget> bootstrapArgoApplication({
         stdout.writeln('[Argo simulation] scenario: ${scenarioFile.path}');
       }
     }
-
-    void settingsDiagnostics(SettingsDiagnostic diagnostic) {
-      _reportSettingsDiagnostic(diagnostics, diagnostic);
-    }
-
-    final settings = await SettingsService.load(
-      schema: AppSettingKeys.createSchema(),
-      store: JsonFileSettingsStore(
-        file: ArgoSettingsFile.fromEnvironment(processEnvironment),
-        onDiagnostic: settingsDiagnostics,
-      ),
-      onDiagnostic: settingsDiagnostics,
-    );
-    lifecycle.registerShutdown(
-      name: 'settings',
-      phase: AppShutdownPhase.persistState,
-      shutdown: settings.close,
-    );
 
     Map<Object?, Object?> cameraRelease = const {};
     final bundle = processEnvironment['ARGO_WIRELESS_BUNDLE'];

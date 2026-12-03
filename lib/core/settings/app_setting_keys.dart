@@ -13,6 +13,25 @@ abstract final class AppSettingKeys {
     throw const FormatException('Expected stable camera identity');
   }
 
+  static final vehicleModel = _vehicleText('vehicle.model');
+  static final vehicleProfileId = _vehicleText('vehicle.profile');
+
+  static SettingKey<String> _vehicleText(String id) => SettingKey<String>(
+    id: id,
+    defaultValue: '',
+    serialize: (value) => value,
+    deserialize: (value) {
+      if (value is String &&
+          value.trim().length <= 128 &&
+          !value.contains(RegExp(r'[\x00-\x1f]'))) {
+        return value.trim();
+      }
+      throw const FormatException(
+        'Expected a short vehicle identifier or name',
+      );
+    },
+  );
+
   static final setupStep = SettingKey<int>(
     id: 'setup.assistant.step',
     defaultValue: 0,
@@ -291,6 +310,8 @@ abstract final class AppSettingKeys {
   static final projectionSafeInsetBottom = _projectionInsetKey('bottom');
 
   static SettingsSchema createSchema() => SettingsSchema()
+    ..register(vehicleModel)
+    ..register(vehicleProfileId)
     ..register(cameraRear)
     ..register(showCameraInReverse)
     ..register(setupStep)

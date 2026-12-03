@@ -1,5 +1,15 @@
 # Configuration reference
 
+## Vehicle identity
+
+In the `values` object of `~/.config/project-argo/settings.json`, set
+`"vehicle.model": "My car"` to change the model shown on Vehicle and Service
+Mode. An optional `vehicle.profile` selects an installed integration at startup.
+An explicit `ARGO_VEHICLE_PROFILE` takes precedence. An empty model uses the
+profile’s display name. Argo also honours `XDG_CONFIG_HOME` and `ARGO_SETTINGS_FILE`.
+
+## Environment variables
+
 These are runtime process environment
 options, including release/AOT builds, not `--dart-define` settings. All are
 optional unless a prerequisite below makes them required. App selections are

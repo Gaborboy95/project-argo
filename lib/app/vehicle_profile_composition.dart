@@ -13,6 +13,7 @@ VehicleProfile registerVehicleProfileServices({
   required ServiceRegistry services,
   required VehicleProfileRegistry profiles,
   required Map<String, String> environment,
+  String modelName = '',
   Iterable<VehicleIntegrationBundle> externalIntegrations = const [],
   Iterable<VehicleIntegrationDiscoveryFailure> discoveryFailures = const [],
 }) {
@@ -38,10 +39,18 @@ VehicleProfile registerVehicleProfileServices({
     }
   }
 
-  final activeProfile = selectVehicleProfile(
+  final selected = selectVehicleProfile(
     environment: environment,
     profiles: profiles,
   );
+  final activeProfile = modelName.isEmpty
+      ? selected
+      : VehicleProfile(
+          id: selected.id,
+          displayName: modelName,
+          climate: selected.climate,
+          capabilities: selected.capabilities,
+        );
   services
     ..register<VehicleProfile>(activeProfile)
     ..register<VehicleCapabilityService>(
