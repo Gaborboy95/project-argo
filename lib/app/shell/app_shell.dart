@@ -1,3 +1,4 @@
+import '../../integrations/spotify/spotify_connect_source.dart';
 import '../../core/projection/projection_recovery.dart';
 import '../../core/projection/carplay_settings_service.dart';
 import '../../features/setup/setup_assistant.dart';
@@ -697,6 +698,11 @@ class _AppShellState extends State<AppShell>
                                               double.infinity,
                                             );
                                     return DashboardFloatingMedia(
+                                      spotify:
+                                          services
+                                              .contains<SpotifyConnectSource>()
+                                          ? services.get<SpotifyConnectSource>()
+                                          : null,
                                       guidance: (_home || _panel == 'media')
                                           ? route
                                           : null,
