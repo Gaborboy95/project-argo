@@ -50,10 +50,12 @@ def receive():
         raise RuntimeError("Soloist could not import its API key; check your key and update Soloist")
     with contextlib.ExitStack() as stack:
         # Keep Spotify account volume independent of Argo's call/navigation gain.
+        # Keep the filter processing between tracks. A suspended pw-loopback
+        # can acknowledge pactl volume changes without applying the new gain.
         loop = stack.enter_context(process(
             ["pw-loopback", "-n", SINK, "-c", "2",
-             "-i", f"media.class=Audio/Sink node.name={SINK} priority.session=0 node.description=Argo-Spotify",
-             "-o", "media.role=Music node.description=Spotify node.passive=true"],
+             "-i", f"media.class=Audio/Sink node.name={SINK} priority.session=0 node.always-process=true node.pause-on-idle=false state.restore-props=false node.description=Argo-Spotify",
+             "-o", "media.role=Music node.description=Spotify node.passive=false node.always-process=true node.pause-on-idle=false"],
             **QUIET))
         deadline = time.monotonic() + 6
         while subprocess.run(["pactl", "set-sink-volume", SINK, "0%"], **QUIET).returncode:
@@ -64,7 +66,11 @@ def receive():
             [soloist, "--device-name", "Argo",
              "--data-dir", str(data), "--cache-dir", str(cache), "--cache-size", "256",
              "--audio-device", SINK, "--ws", "127.0.0.1:0"],
-            env={**os.environ, "PULSE_SINK": SINK}, **QUIET))
+            # Restore no desktop target for this one stream. In particular a
+            # saved metadata target of -1 would bypass the Argo focus sink.
+            env={**os.environ, "PULSE_SINK": SINK, "PIPEWIRE_NODE": SINK,
+                 "PIPEWIRE_PROPS": "{ node.dont-move = true node.dont-fallback = true state.restore-target = false }"},
+            **QUIET))
         deadline = time.monotonic() + 8
         while True:
             if receiver.poll() is not None:
