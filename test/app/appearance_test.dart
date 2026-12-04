@@ -1,3 +1,8 @@
+import 'dart:convert';
+import 'dart:ui' as ui;
+
+import 'package:argo/app/theme/argo_theme.dart';
+import 'package:flutter/services.dart';
 import 'package:argo/app/app.dart';
 import 'package:argo/app/argo_environment.dart';
 import 'package:argo/app/navigation/app_module.dart';
@@ -11,6 +16,60 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'the bundled fallback renders distinct simplified and traditional Chinese glyphs',
+    (tester) async {
+      final settings = await SettingsService.load(
+        schema: AppSettingKeys.createSchema(),
+        store: _Store(),
+      );
+      final theme = ArgoTheme.build(settings, Brightness.dark);
+      final style = theme.textTheme.titleLarge!;
+      final family = style.fontFamilyFallback!.last;
+      expect(
+        theme.primaryTextTheme.bodyMedium!.fontFamilyFallback!.last,
+        family,
+      );
+      await tester.runAsync(() async {
+        final entries = jsonDecode(
+          await rootBundle.loadString('FontManifest.json'),
+        ) as List;
+        final entry = entries.singleWhere((e) => e['family'] == family);
+        // Widget tests start with a test font. Load the production declaration
+        // before rendering through the same paragraph engine used by the IVI.
+        final asset = entry['fonts'].single['asset'] as String;
+        await (FontLoader(family)..addFont(rootBundle.load(asset))).load();
+        final glyphs = '周杰伦倫龍捲風龙卷风・'.characters;
+        final masks = <String>{};
+        for (final glyph in glyphs) {
+          final painter = TextPainter(
+            text: TextSpan(
+              text: glyph,
+              style: style.copyWith(fontSize: 36, color: Colors.white),
+            ),
+            textDirection: TextDirection.ltr,
+          )..layout();
+          final recorder = ui.PictureRecorder();
+          painter.paint(Canvas(recorder), Offset.zero);
+          final picture = recorder.endRecording();
+          final image = await picture.toImage(64, 64);
+          final pixels = (await image.toByteData())!.buffer.asUint8List();
+          expect(pixels.any((v) => v != 0), isTrue);
+          masks.add(base64Encode(pixels));
+          image.dispose();
+          picture.dispose();
+          painter.dispose();
+        }
+        expect(
+          masks.length,
+          glyphs.length,
+          reason: 'Missing glyphs would share the same replacement box.',
+        );
+      });
+      await settings.close();
+    },
+  );
+
   testWidgets(
     'appearance persists, recovers invalid values and resets only appearance',
     (tester) async {

@@ -47,6 +47,10 @@ abstract final class ArgoTheme {
               : const Color(0xffc7cbcf),
         );
     final base = ThemeData(colorScheme: scheme, useMaterial3: true);
+    final fallback = [
+      ...?base.textTheme.bodyMedium?.fontFamilyFallback,
+      'Argo CJK',
+    ];
     final size = settings.get(AppSettingKeys.appearanceControlSize);
     return base.copyWith(
       cardTheme: CardThemeData(
@@ -76,7 +80,10 @@ abstract final class ArgoTheme {
       ),
       textTheme: base.typography.englishLike
           .merge(base.textTheme)
-          .apply(fontSizeFactor: size),
+          .apply(fontSizeFactor: size, fontFamilyFallback: fallback),
+      primaryTextTheme: base.primaryTextTheme.apply(
+        fontFamilyFallback: fallback,
+      ),
       iconTheme: base.iconTheme.copyWith(size: 24 * size),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(minimumSize: Size(48 * size, 48 * size)),

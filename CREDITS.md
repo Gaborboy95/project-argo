@@ -58,3 +58,9 @@ Android Auto portrait density fitting was informed by
 including `AnnouncedDensityPolicy.kt` and its 730-dp width heuristic. Argo implements
 the geometry-dependent limit independently; no Open Headunit source or assets are
 bundled. This heuristic does not establish a Google requirement or guarantee.
+
+## Chinese text
+
+Argo bundles the Droid Sans Fallback font from the Android Open Source Project for
+Chinese song titles, artist names and other display text. The original Apache
+2.0 notice ships with the font. [Upstream font](https://android.googlesource.com/platform/frameworks/base/+/android-8.1.0_r7/data/fonts/DroidSansFallbackFull.ttf) · [License and notices](assets/fonts/Droid-NOTICE.txt)

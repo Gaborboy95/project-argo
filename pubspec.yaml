@@ -29,3 +29,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/dashboard/sedan.webp
+    - assets/fonts/Droid-NOTICE.txt
+  fonts:
+    - family: Argo CJK
+      fonts:
+        - asset: assets/fonts/DroidSansFallbackFull.ttf
