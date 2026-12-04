@@ -495,3 +495,30 @@ For a managed release, put `ARGO_SHAIRPORT_SYNC` in the `environment` object of
 `~/.config/project-argo/deployment.json` if the service needs an explicit executable
 path. Source builds can also set `ARGO_AIRPLAY_AUDIO_HELPER` to the helper executable.
 Set `ARGO_AIRPLAY_AUDIO=0` to disable this source.
+
+## Spotify Connect
+
+On Linux, Media can use Spotify Soloist to play directly over Wi-Fi or Ethernet.
+Choose **Spotify Connect · Argo** in Media, then select **Argo** in the Spotify
+app's device picker on the same network. Argo displays the current track and
+offers the playback controls reported by Spotify. Calls and guidance adjust
+only this audio stream. Selecting another source stops the receiver.
+
+1. Install the current official Soloist binary in `~/.local/bin` or
+   `/usr/local/bin`. Generate your personal Soloist API key with a Premium
+   account. Each Soloist build expires 90 days after its build date.
+   [Spotify setup and downloads](https://developer.spotify.com/documentation/soloist/tutorials/getting-started)
+2. Save the key on its own line in
+   `~/.config/project-argo/spotify/soloist.key`. Set the file mode to `600`.
+   Use your XDG config directory if customized.
+3. With PipeWire, pipewire-pulse, WirePlumber, `pw-loopback`, `pactl` and
+   `socat` installed, run `tool/audio/spotify/install` once as the desktop
+   user and restart Argo. The per-user socket starts the receiver on demand,
+   including when the IVI simulator has an isolated CAN network.
+   To disable it, run `systemctl --user disable --now argo-spotify.socket`
+   after switching media sources.
+
+For lossless playback, use a Premium account and select **Lossless** in the
+connected device's media quality settings in Spotify. Soloist supports up to
+24-bit/44.1 kHz. The local amplifier, output device and PipeWire sample-rate
+configuration determine the final output. [Spotify Soloist](https://github.com/spotify/soloist)

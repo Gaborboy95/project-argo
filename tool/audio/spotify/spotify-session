@@ -1,0 +1,94 @@
+#!/usr/bin/python3 -I
+"""Run the optional Connect receiver for the lifetime of one local Argo session."""
+import contextlib
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+SINK = "argo_spotify_connect"
+QUIET = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+
+
+@contextlib.contextmanager
+def process(args, **options):
+    child = subprocess.Popen(args, **options)
+    try:
+        yield child
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
+def receive():
+    home = Path.home()
+    config = Path(os.environ.get("XDG_CONFIG_HOME", home / ".config"))
+    key = config / "project-argo/spotify/soloist.key"
+    if key.stat().st_uid != os.getuid() or key.stat().st_mode & 0o077:
+        raise RuntimeError("Soloist key must be owner-only (chmod 600)")
+    api_key = key.read_text().strip()
+    if not api_key or any(ch.isspace() for ch in api_key):
+        raise RuntimeError("Invalid Soloist key file")
+    soloist = shutil.which("soloist") or str(home / ".local/bin/soloist")
+    data = Path(os.environ.get("XDG_DATA_HOME", home / ".local/share")) / "project-argo/soloist"
+    cache = Path(os.environ.get("XDG_CACHE_HOME", home / ".cache")) / "project-argo/soloist"
+    data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Current Soloist can import the private key on stdin, outside process listings.
+    imported = subprocess.run([soloist, "setup-api-key", "--data-dir", str(data)],
+                              input=api_key + "\n", text=True, timeout=5,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if imported.returncode:
+        raise RuntimeError("Soloist could not import its API key; check your key and update Soloist")
+    with contextlib.ExitStack() as stack:
+        # Keep Spotify account volume independent of Argo's call/navigation gain.
+        loop = stack.enter_context(process(
+            ["pw-loopback", "-n", SINK, "-c", "2",
+             "-i", f"media.class=Audio/Sink node.name={SINK} priority.session=0 node.description=Argo-Spotify",
+             "-o", "media.role=Music node.description=Spotify node.passive=true"],
+            **QUIET))
+        deadline = time.monotonic() + 6
+        while subprocess.run(["pactl", "set-sink-volume", SINK, "0%"], **QUIET).returncode:
+            if loop.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("Spotify PipeWire route unavailable")
+            time.sleep(.1)
+        receiver = stack.enter_context(process(
+            [soloist, "--device-name", "Argo",
+             "--data-dir", str(data), "--cache-dir", str(cache), "--cache-size", "256",
+             "--audio-device", SINK, "--ws", "127.0.0.1:0"],
+            env={**os.environ, "PULSE_SINK": SINK}, **QUIET))
+        deadline = time.monotonic() + 8
+        while True:
+            if receiver.poll() is not None:
+                raise RuntimeError(f"Soloist exited with status {receiver.returncode}")
+            # Accept only runtime files belonging to this process.
+            try:
+                if int((data / "soloist.pid").read_text()) == receiver.pid:
+                    port = int((data / "ws.port").read_text())
+                    if 0 < port < 65536:
+                        break
+            except (FileNotFoundError, ValueError):
+                pass
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Soloist control socket unavailable")
+            time.sleep(.1)
+        relay = stack.enter_context(process(["socat", "STDIO", f"TCP4:127.0.0.1:{port}"]))
+        while relay.poll() is None and receiver.poll() is None and loop.poll() is None:
+            time.sleep(.1)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        receive()
+    except (OSError, RuntimeError) as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)

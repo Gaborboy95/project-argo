@@ -1,0 +1,10 @@
+[Unit]
+Description=Argo Spotify Connect playback session
+
+[Service]
+ExecStart=%h/.local/libexec/argo/spotify-session
+StandardInput=socket
+StandardOutput=inherit
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStopSec=3

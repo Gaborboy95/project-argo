@@ -1,0 +1,12 @@
+[Unit]
+Description=Argo Spotify Connect audio source
+
+[Socket]
+ListenStream=%t/project-argo/spotify.sock
+SocketMode=0600
+DirectoryMode=0700
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

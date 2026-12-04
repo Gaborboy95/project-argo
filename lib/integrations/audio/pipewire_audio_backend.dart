@@ -129,6 +129,7 @@ final class PipeWireAudioBackend implements AudioBackend, AudioOutputSetup {
             node['info'] is Map &&
             node['info']['props'] is Map &&
             node['info']['props']['media.class'] == 'Audio/Sink' &&
+            node['info']['props']['node.name'] != 'argo_spotify_connect' &&
             node['info']['props']['node.name'] is String)
           (
             node['id'] as int,

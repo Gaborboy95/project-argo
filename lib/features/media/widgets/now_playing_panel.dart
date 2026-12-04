@@ -16,6 +16,7 @@ String mediaKindLabel(MediaSourceKind kind) => switch (kind) {
   MediaSourceKind.bluetooth => 'Bluetooth',
   MediaSourceKind.local => 'Local media',
   MediaSourceKind.airPlay => 'AirPlay',
+  MediaSourceKind.spotifyConnect => 'Spotify Connect',
 };
 
 IconData mediaKindIcon(MediaSourceKind kind) => switch (kind) {
@@ -24,6 +25,7 @@ IconData mediaKindIcon(MediaSourceKind kind) => switch (kind) {
   MediaSourceKind.bluetooth => Icons.bluetooth,
   MediaSourceKind.local => Icons.library_music_outlined,
   MediaSourceKind.airPlay => Icons.airplay,
+  MediaSourceKind.spotifyConnect => Icons.speaker_group_outlined,
 };
 
 String mediaTime(int milliseconds) {
@@ -322,6 +324,8 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
             Text(
               details.title?.trim().isNotEmpty == true
                   ? details.title!
+                  : source.kind == MediaSourceKind.spotifyConnect
+                  ? 'Select Argo in the Spotify device picker'
                   : 'Track details unavailable',
               maxLines: narrow ? 3 : 2,
               overflow: TextOverflow.ellipsis,

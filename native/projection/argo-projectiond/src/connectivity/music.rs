@@ -676,7 +676,7 @@ impl Music {
                 self.snapshot.detail = "Music stopped; Connect starts a new attempt".into();
             }
             "musicSelect" => {
-                let external = matches!(r.target.as_str(), "projection" | "airplay");
+                let external = matches!(r.target.as_str(), "projection" | "airplay" | "spotify");
                 if external && self.snapshot.selected == r.target {
                     return Ok(());
                 }

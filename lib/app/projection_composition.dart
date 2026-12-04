@@ -5,6 +5,7 @@ import '../core/projection/carplay_link_diagnostics.dart';
 import '../integrations/projection/carplay_link_diagnostics_client.dart';
 import '../integrations/bluetooth/bluetooth_call_audio.dart';
 import '../integrations/airplay/airplay_audio_source.dart';
+import '../integrations/spotify/spotify_connect_source.dart';
 
 import 'dart:io';
 
@@ -251,6 +252,37 @@ Future<ProjectionService> registerProjectionServices({
     diagnostics: diagnostics,
   );
   AirPlayAudioSource? airPlayAudio;
+  SpotifyConnectSource? spotify;
+  Future<void> takeExternalEntertainment(String target) async {
+    if (bluetoothMedia != null && connectivity?.connectivity.music != null) {
+      await bluetoothMedia.request('musicSelect', target: target);
+    }
+    await projection.selectEntertainment(null);
+  }
+
+  final runtime = environment['XDG_RUNTIME_DIR'];
+  if ((isLinux ?? Platform.isLinux) &&
+      !renderTest.enabled &&
+      runtime != null &&
+      runtime.startsWith('/')) {
+    spotify = await SpotifyConnectSource.discover(
+      socketPath: '$runtime/project-argo/spotify.sock',
+      media: media,
+      audio: services.get<AudioService>(),
+      diagnostics: diagnostics,
+      takeEntertainment: () async {
+        await airPlayAudio?.stop();
+        await takeExternalEntertainment('spotify');
+      },
+    );
+    if (spotify != null) {
+      lifecycle.registerShutdown(
+        name: 'spotify.connect',
+        phase: AppShutdownPhase.stopActivity,
+        shutdown: spotify.close,
+      );
+    }
+  }
   if ((isLinux ?? Platform.isLinux) &&
       environment['ARGO_AIRPLAY_AUDIO'] != '0' &&
       !renderTest.enabled) {
@@ -261,11 +293,8 @@ Future<ProjectionService> registerProjectionServices({
         diagnostics: diagnostics,
         environment: environment,
         takeEntertainment: () async {
-          if (bluetoothMedia != null &&
-              connectivity?.connectivity.music != null) {
-            await bluetoothMedia.request('musicSelect', target: 'airplay');
-          }
-          await projection.selectEntertainment(null);
+          await spotify?.stop();
+          await takeExternalEntertainment('airplay');
         },
       );
     } on ProcessException catch (error) {
@@ -283,6 +312,7 @@ Future<ProjectionService> registerProjectionServices({
         ? services.get<ConnectivityService>()
         : null,
     selectSource: (source) async {
+      await spotify?.stop();
       await airPlayAudio?.stop();
       if (bluetoothMedia != null && connectivity?.connectivity.music != null) {
         await bluetoothMedia.request('musicSelect', target: 'projection');
@@ -291,6 +321,7 @@ Future<ProjectionService> registerProjectionServices({
     },
   );
   bluetoothMedia?.beforeBluetoothSelection = () async {
+    await spotify?.stop();
     await airPlayAudio?.stop();
     await projection.selectEntertainment(null);
   };

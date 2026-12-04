@@ -2,7 +2,14 @@ import '../list_equals.dart';
 import '../projection/projection_types.dart';
 
 /// Cached facts only: unknown values are null; times are integer milliseconds.
-enum MediaSourceKind { androidAuto, carPlay, bluetooth, local, airPlay }
+enum MediaSourceKind {
+  androidAuto,
+  carPlay,
+  bluetooth,
+  local,
+  airPlay,
+  spotifyConnect,
+}
 
 enum MediaPlaybackState { unknown, stopped, playing, paused, error, seeking }
 

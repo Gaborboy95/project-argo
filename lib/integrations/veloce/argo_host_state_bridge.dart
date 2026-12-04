@@ -232,6 +232,7 @@ final class ArgoHostStateBridge {
               source.kind == MediaSourceKind.bluetooth ||
               source.kind == MediaSourceKind.local ||
               source.kind == MediaSourceKind.airPlay ||
+              source.kind == MediaSourceKind.spotifyConnect ||
               live.any(
                 (session) =>
                     session.id == source.sessionId &&
