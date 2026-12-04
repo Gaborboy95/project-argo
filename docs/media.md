@@ -522,3 +522,24 @@ For lossless playback, use a Premium account and select **Lossless** in the
 connected device's media quality settings in Spotify. Soloist supports up to
 24-bit/44.1 kHz. The local amplifier, output device and PipeWire sample-rate
 configuration determine the final output. [Spotify Soloist](https://github.com/spotify/soloist)
+
+### Search and library on the head unit
+
+1. Create a Web API app in your [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
+   Register the exact redirect URI `http://127.0.0.1:43821/callback`. In Development Mode
+   the app owner needs Premium. Add any additional listeners to the app's user list.
+2. Save the **Client ID** on one line in `~/.config/project-argo/spotify/client-id`
+   (or under your XDG config directory). The PKCE flow uses this public identifier;
+   the client secret stays in the Spotify dashboard.
+3. Run `tool/audio/spotify/install` as your desktop user. Open Spotify in Argo Media,
+   choose the sign-in action, and approve access in the browser **on the same host**.
+   Use the same Spotify account you paired to the Soloist receiver.
+4. Choose a playlist or liked song, or search for a track, album or playlist on
+   the head unit. Catalog requests use the host's network even in the IVI simulator.
+
+Argo stores the library grant in the owner-only file `spotify/library-session.json`
+beside the client ID. Signing out of the library removes this grant. Spotify also
+lets you revoke the app from your [account's app settings](https://www.spotify.com/account/apps/).
+To disable the library host, run
+`systemctl --user disable --now argo-spotify-catalog.socket` and
+`systemctl --user stop argo-spotify-catalog.service`.

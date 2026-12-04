@@ -2,7 +2,7 @@
 set -eu
 dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 config=${XDG_CONFIG_HOME:-$HOME/.config}
-for cmd in pw-loopback pactl socat systemctl; do command -v "$cmd" >/dev/null || { echo "Install $cmd first." >&2; exit 1; }; done
+for cmd in pw-loopback pactl socat systemctl python3 xdg-open; do command -v "$cmd" >/dev/null || { echo "Install $cmd first." >&2; exit 1; }; done
 test -x "$HOME/.local/bin/soloist" || command -v soloist >/dev/null || { echo 'Install Spotify Soloist first.' >&2; exit 1; }
 install -d -m 700 "$config/project-argo/spotify"
 # noclobber also preserves a credential on repeated installations.
@@ -10,7 +10,9 @@ if [ ! -e "$config/project-argo/spotify/soloist.key" ]; then
     (umask 077; set -C; : > "$config/project-argo/spotify/soloist.key")
 fi
 install -d "$HOME/.local/libexec/argo" "$config/systemd/user"
-install -m 755 "$dir/spotify-session" "$HOME/.local/libexec/argo/spotify-session"
-install -m 644 "$dir/argo-spotify.socket" "$dir/argo-spotify@.service" "$config/systemd/user/"
+install -m 755 "$dir/spotify-session" "$dir/spotify-catalog" "$HOME/.local/libexec/argo/"
+install -m 644 "$dir/argo-spotify.socket" "$dir/argo-spotify@.service" \
+    "$dir/argo-spotify-catalog.socket" "$dir/argo-spotify-catalog.service" "$config/systemd/user/"
 systemctl --user daemon-reload
-systemctl --user enable --now argo-spotify.socket
+systemctl --user enable --now argo-spotify.socket argo-spotify-catalog.socket
+systemctl --user try-restart argo-spotify-catalog.service

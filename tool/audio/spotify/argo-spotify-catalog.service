@@ -1,0 +1,7 @@
+[Unit]
+Description=Argo Spotify library and account sign-in
+
+[Service]
+ExecStart=%h/.local/libexec/argo/spotify-catalog
+UMask=0077
+NoNewPrivileges=yes
