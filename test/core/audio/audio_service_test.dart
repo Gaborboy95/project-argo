@@ -45,7 +45,7 @@ void main() {
         settings: settings,
         diagnostics: DiagnosticsService(),
       );
-      expect(audio.current.masterVolume, 0.5);
+      expect(audio.current.masterVolume, 0.3);
     },
   );
 
@@ -78,9 +78,9 @@ void main() {
         audio.volumeStep(AudioVolumeDirection.up),
         audio.volumeStep(AudioVolumeDirection.up),
       ]);
-      expect(audio.current.masterVolume, 0.6);
+      expect(audio.current.masterVolume, 0.4);
       final count = changes.length;
-      await audio.setMasterVolume(0.6);
+      await audio.setMasterVolume(0.4);
       expect(changes, hasLength(count));
     },
   );
@@ -151,6 +151,7 @@ void main() {
 
   test('restores persisted user audio settings', () async {
     await audio.setMasterVolume(0.8);
+    await settings.set(AppSettingKeys.audioStartupMaxVolume, 1.0);
     await audio.setMuted(true);
     await audio.setBalance(-0.4);
     await audio.setEqualizer(const AudioEqualizer(bassDb: 3));

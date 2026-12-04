@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'spotify_catalog.dart';
+import 'spotify_resume.dart';
 
 import '../../core/audio/audio_service.dart';
 import '../../core/audio/audio_types.dart';
@@ -26,6 +27,7 @@ final class SpotifyConnectSource {
     this._socketPath,
     this._setGain,
     this._catalog,
+    this._resumeStore,
   );
   static const id = 'spotify.connect';
   final CachedMediaSessionService media;
@@ -34,6 +36,15 @@ final class SpotifyConnectSource {
   final Future<void> Function() takeEntertainment;
   final String _socketPath;
   final SpotifyCatalog _catalog;
+  final SpotifyResumeStore? _resumeStore;
+  Timer? _retryPosition;
+  int _positionAttempts = 0;
+  String? _pendingTrackStart;
+  Timer? _checkpointTimer, _fadeTimer;
+  SpotifyCheckpoint? _lastCheckpoint;
+  Future<void> _writing = Future.value();
+  bool _restoring = false, _manualControl = false;
+  double _fade = 1;
   Map? _playbackSnapshot;
   String? _coverUrl, _coverPath;
   DateTime? _retryCoverAfter;
@@ -64,11 +75,14 @@ final class SpotifyConnectSource {
     required String socketPath,
     Future<void> Function(double)? setGain,
     SpotifyCatalog? catalog,
+    bool resumeOnStartup = false,
+    File? resumeFile,
   }) async {
     if ((await FileStat.stat(socketPath)).type ==
         FileSystemEntityType.notFound) {
       return null;
     }
+    final file = resumeFile ?? SpotifyResumeStore.defaultFile;
     final source = SpotifyConnectSource._(
       media,
       audio,
@@ -87,7 +101,16 @@ final class SpotifyConnectSource {
             }
           },
       catalog ?? SpotifyCatalog(),
+      file == null ? null : SpotifyResumeStore(file),
     );
+    try {
+      source._lastCheckpoint = await source._resumeStore?.read();
+    } on FileSystemException {
+      diagnostics.warning(
+        'spotify.connect',
+        'Could not read Spotify playback position.',
+      );
+    }
     await audio.registerSource(
       AudioSource(id: id, role: AudioSourceRole.media),
     );
@@ -113,6 +136,7 @@ final class SpotifyConnectSource {
       }
     });
     source._publish();
+    if (resumeOnStartup) unawaited(source._resumeOnStartup());
     return source;
   }
 
@@ -160,6 +184,11 @@ final class SpotifyConnectSource {
         onError: (Object _) => _lost(ws),
       );
       await ready.future.timeout(const Duration(seconds: 4));
+      if (_restoring &&
+          media.current.activeSourceId != null &&
+          media.current.activeSourceId != id) {
+        throw const SpotifyPlaybackException('Another media source is active.');
+      }
       await takeEntertainment();
       if (_closed || _ws != ws) throw StateError('Spotify receiver stopped');
       await audio.setSourceActive(id, true);
@@ -176,8 +205,15 @@ final class SpotifyConnectSource {
     unawaited(stop());
   }
 
-  void _send(String command, {String? uri}) {
-    _ws!.add(jsonEncode({'type': 'command', 'command': command, 'uri': ?uri}));
+  void _send(String command, {String? uri, int? positionMs}) {
+    _ws!.add(
+      jsonEncode({
+        'type': 'command',
+        'command': command,
+        'uri': ?uri,
+        'position_ms': ?positionMs,
+      }),
+    );
   }
 
   static String _playableUri(String input) {
@@ -201,30 +237,134 @@ final class SpotifyConnectSource {
   /// selects the local source and restores its Connect session if necessary.
   Future<void> play({String? uri}) async {
     final playableUri = uri == null ? null : _playableUri(uri);
+    _manualControl = true;
     if (media.current.activeSourceId != id) await media.selectSource(id);
     final ws = _ws;
     await _serialize(() async {
-      _requireSelected(ws);
+      await _ensurePlaybackDevice(ws);
+      await _request('play', uri: playableUri);
+      _fadeIn();
+    });
+  }
+
+  Future<void> _ensurePlaybackDevice(WebSocket? ws) async {
+    _requireSelected(ws);
+    await _waitUntil(
+      ws!,
+      () => _loggedIn,
+      'Open Spotify once and choose Argo in the device list to link this receiver.',
+    );
+    if (!_deviceActive) {
+      await _request('activate');
       await _waitUntil(
-        ws!,
-        () => _loggedIn,
-        'Open Spotify once and choose Argo in the device list to link this receiver.',
+        ws,
+        () => _deviceActive,
+        'Argo could not become the active Spotify device. Try again.',
       );
-      if (!_deviceActive) {
-        await _request('activate');
+    }
+    _requireSelected(ws);
+    if (!_loggedIn || !_deviceActive) {
+      throw const SpotifyPlaybackException(
+        'The Spotify playback session changed. Try again.',
+      );
+    }
+  }
+
+  Future<void> _resumeOnStartup() async {
+    try {
+      final saved = _lastCheckpoint;
+      if (saved == null ||
+          !saved.playing ||
+          _closed ||
+          _manualControl ||
+          _http != null ||
+          media.current.activeSourceId != null ||
+          !audio.current.backendAvailable) {
+        return;
+      }
+      _restoring = true;
+      _fade = 0;
+      await media.selectSource(id);
+      final ws = _ws;
+      await _serialize(() async {
+        await _gainTail;
+        if (!_restoring || _manualControl) return;
+        _requireSelected(ws);
+        await _ensurePlaybackDevice(ws);
+        if (!_restoring || _manualControl) return;
+        _send('get_state');
+        await _waitUntil(
+          ws!,
+          () => _playbackSnapshot != null,
+          'Spotify playback state unavailable.',
+        );
+        if (!_restoring || _manualControl) return;
+        final sameItem = _details.trackId == saved.uri;
+        if (!sameItem || _details.playback != MediaPlaybackState.playing) {
+          await _request('play', uri: sameItem ? null : saved.uri);
+        }
+        _send('get_state');
         await _waitUntil(
           ws,
-          () => _deviceActive,
-          'Argo could not become the active Spotify device. Try again.',
+          () =>
+              _details.trackId == saved.uri &&
+              _details.playback == MediaPlaybackState.playing,
+          'Spotify could not restore the last item.',
         );
-      }
-      _requireSelected(ws);
-      if (!_loggedIn || !_deviceActive) {
-        throw const SpotifyPlaybackException(
-          'The Spotify playback session changed. Try again.',
+        if (!_restoring || _manualControl) return;
+        bool atSavedPosition() {
+          final current = spotifyPosition(
+            _playbackSnapshot,
+            _details.durationMs,
+          );
+          return current != null && (current - saved.positionMs).abs() <= 1500;
+        }
+
+        if (!atSavedPosition()) {
+          final actions = _playbackSnapshot?['available_actions'];
+          if (actions is! Map || !actions.containsKey('seek')) {
+            throw const SpotifyPlaybackException(
+              'Spotify cannot seek in this item.',
+            );
+          }
+          await _request('seek', positionMs: saved.positionMs);
+          _send('get_state');
+          await _waitUntil(
+            ws,
+            atSavedPosition,
+            'Spotify could not restore the saved position.',
+          );
+        }
+        if (!_restoring || _manualControl) return;
+        if (!audio.current.backendAvailable) {
+          throw const SpotifyPlaybackException('Audio output unavailable.');
+        }
+        _restoring = false;
+        _remember();
+        _fadeIn();
+      });
+    } on Object {
+      if (_restoring && !_manualControl) {
+        diagnostics.warning(
+          'spotify.connect',
+          'Spotify startup resume unavailable.',
         );
+        await stop();
       }
-      await _request('play', uri: playableUri);
+    } finally {
+      _restoring = false;
+    }
+  }
+
+  void _fadeIn() {
+    if (_fade == 1 || _fadeTimer != null) return;
+    _fadeTimer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
+      _fade = (timer.tick / 20).clamp(0.0, 1.0);
+      _updateGain();
+      if (_fade == 1) {
+        timer.cancel();
+        _fadeTimer = null;
+      }
     });
   }
 
@@ -277,6 +417,7 @@ final class SpotifyConnectSource {
     'previous': 'skip_prev',
   };
   Future<void> _command(String command) {
+    _manualControl = true;
     final ws = _ws;
     return _serialize(() async {
       _requireSelected(ws);
@@ -289,14 +430,15 @@ final class SpotifyConnectSource {
         throw StateError('Spotify control unavailable');
       }
       await _request(action);
+      _fadeIn();
     });
   }
 
-  Future<void> _request(String action, {String? uri}) async {
+  Future<void> _request(String action, {String? uri, int? positionMs}) async {
     final reply = _reply = Completer<void>();
     _pending = action;
     try {
-      _send(action, uri: uri);
+      _send(action, uri: uri, positionMs: positionMs);
       await reply.future.timeout(const Duration(seconds: 4));
     } on TimeoutException {
       // A late reply has no request ID and must not acknowledge the next press.
@@ -336,6 +478,7 @@ final class SpotifyConnectSource {
           _clearTrack();
           break;
         }
+        _normalizePosition(event, event['position']);
         _playbackSnapshot = event;
         final url = _cover(event['item']);
         if (url != _coverUrl ||
@@ -352,7 +495,25 @@ final class SpotifyConnectSource {
             for (final a in _actions.entries)
               if (actions.containsKey(a.value)) a.key,
         ];
-      case 'track_changed' || 'playback_changed' || 'options_changed':
+        _remember();
+        _recoverPosition();
+      case 'position_sync':
+        if (_playbackSnapshot case final state? when event['position'] is Map) {
+          _normalizePosition(state, event['position']);
+          _details = _readDetails(state, _coverPath);
+          _remember();
+          _recoverPosition();
+        }
+      case 'track_changed':
+        final next = event['item'];
+        if (_details.trackId != null &&
+            next is Map &&
+            next['uri'] != _details.trackId) {
+          _pendingTrackStart = next['uri'] as String?;
+        }
+        if (_loggedIn && _deviceActive) _send('get_state');
+        return;
+      case 'playback_changed' || 'options_changed':
         if (_loggedIn && _deviceActive) _send('get_state');
         return;
       case 'command_result':
@@ -371,6 +532,62 @@ final class SpotifyConnectSource {
         return;
     }
     _publish();
+  }
+
+  // Keep the receiver's position in one local timebase. Re-publishing metadata
+  // or artwork must not reset the clock between genuine playback updates.
+  void _normalizePosition(Map state, dynamic incoming) {
+    final uri = switch (state['item']) {
+      {'uri': String uri} => uri,
+      _ => null,
+    };
+    final duration = switch (state['item']) {
+      {'decorations': {'playback': {'duration_ms': int ms}}} => ms,
+      _ => null,
+    };
+    final same = uri != null && uri == _details.trackId;
+    if (!same) {
+      _retryPosition?.cancel();
+      _retryPosition = null;
+      _positionAttempts = 0;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final playing = state['status'] == 'playing';
+    final rate = !playing
+        ? 0.0
+        : switch (incoming) {
+            {'speed': num speed} when speed >= 0 => speed.toDouble(),
+            _ => 1.0,
+          };
+    final sample = {'position': incoming, 'status': state['status']};
+    var ms = spotifyPosition(sample, duration, now: now);
+    if (ms != null) {
+      _retryPosition?.cancel();
+      _retryPosition = null;
+      _positionAttempts = 0;
+    } else if (same) {
+      ms = spotifyPosition(_playbackSnapshot, duration, now: now);
+    } else if (uri != null && uri == _pendingTrackStart && playing) {
+      ms = 0;
+    }
+    if (uri == _pendingTrackStart) _pendingTrackStart = null;
+    state['position'] = ms == null
+        ? null
+        : {'position_ms': ms, 'timestamp_ms': now, 'speed': rate};
+  }
+
+  void _recoverPosition() {
+    if (_details.trackId == null ||
+        _details.positionMs != null ||
+        _retryPosition != null ||
+        _positionAttempts >= 3) {
+      return;
+    }
+    _positionAttempts++;
+    _retryPosition = Timer(Duration(seconds: _positionAttempts * 2), () {
+      _retryPosition = null;
+      if (_loggedIn && _deviceActive) _send('get_state');
+    });
   }
 
   static String? _cover(dynamic item) {
@@ -439,6 +656,14 @@ final class SpotifyConnectSource {
         {'position_ms': int ms} => ms,
         _ => null,
       },
+      positionTimestampMs: switch (event['position']) {
+        {'timestamp_ms': int ms} => ms,
+        _ => null,
+      },
+      playbackRate: switch (event['position']) {
+        {'speed': num speed} => speed.toDouble(),
+        _ => 1,
+      },
       playback: switch (event['status']) {
         'playing' => MediaPlaybackState.playing,
         'idle' => MediaPlaybackState.stopped,
@@ -448,7 +673,67 @@ final class SpotifyConnectSource {
     );
   }
 
+  void _remember({bool finalSample = false}) {
+    final store = _resumeStore;
+    if (store == null || _restoring) return;
+    final playing = _details.playback == MediaPlaybackState.playing;
+    final stopped = _details.playback == MediaPlaybackState.stopped;
+    if (!playing &&
+        _details.playback != MediaPlaybackState.paused &&
+        !stopped) {
+      return;
+    }
+    final previous = _lastCheckpoint;
+    final uri = _details.trackId ?? (stopped ? previous?.uri : null);
+    final ms = spotifyPosition(_playbackSnapshot, _details.durationMs);
+    if (!SpotifyResumeStore.canRemember(uri)) return;
+    if (playing && !finalSample) {
+      _checkpointTimer ??= Timer.periodic(
+        const Duration(seconds: 10),
+        (_) => _remember(),
+      );
+    } else {
+      _checkpointTimer?.cancel();
+      _checkpointTimer = null;
+    }
+    // A bad reading may retain the last verified position for this item. An
+    // unknown position on a different item must retire the stale checkpoint.
+    final position = ms ?? (previous?.uri == uri ? previous?.positionMs : null);
+    final saved = position == null
+        ? null
+        : (uri: uri!, positionMs: position, playing: playing);
+    if (previous == saved) return;
+    if (!finalSample &&
+        playing &&
+        previous != null &&
+        saved != null &&
+        previous.playing &&
+        previous.uri == saved.uri &&
+        (previous.positionMs - saved.positionMs).abs() < 5000) {
+      return;
+    }
+    _lastCheckpoint = saved;
+    _writing = _writing
+        .then((_) async {
+          if (_lastCheckpoint == saved) await store.write(saved);
+        })
+        .catchError((Object error) {
+          if (_lastCheckpoint == saved) _lastCheckpoint = null;
+          diagnostics.warning(
+            'spotify.connect',
+            'Could not save Spotify playback position.',
+            error: error,
+          );
+        });
+  }
+
   void _clearTrack() {
+    _checkpointTimer?.cancel();
+    _checkpointTimer = null;
+    _retryPosition?.cancel();
+    _retryPosition = null;
+    _positionAttempts = 0;
+    _pendingTrackStart = null;
     _playbackSnapshot = null;
     _coverUrl = _coverPath = null;
     _retryCoverAfter = null;
@@ -459,7 +744,7 @@ final class SpotifyConnectSource {
   void _updateGain() {
     final ws = _ws;
     if (ws == null || !_selected) return;
-    final next = audio.current.effectiveSourceGains[id] ?? 0;
+    final next = (audio.current.effectiveSourceGains[id] ?? 0) * _fade;
     if (next == _gain) return;
     _gain = next;
     _gainTail = _gainTail
@@ -477,6 +762,12 @@ final class SpotifyConnectSource {
   }
 
   Future<void> stop() {
+    _manualControl = true;
+    _remember(finalSample: true);
+    _restoring = false;
+    _fadeTimer?.cancel();
+    _fadeTimer = null;
+    _fade = 1;
     if (_http == null) return _retiring;
     final http = _http!, ws = _ws, events = _events;
     _http = null;
@@ -514,6 +805,7 @@ final class SpotifyConnectSource {
         http.close(force: true);
         await events?.cancel();
         await audio.setSourceActive(id, false);
+        await _writing;
       }
     }();
     return _retiring;

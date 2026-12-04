@@ -12,6 +12,38 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test(
+    'restores a capped level before mute and permits manual volume later',
+    () async {
+      final settings = await SettingsService.load(
+        schema: AppSettingKeys.createSchema(),
+        store: _Store(),
+      );
+      addTearDown(settings.close);
+      await settings.set(AppSettingKeys.audioMasterVolume, .9);
+      await settings.set(AppSettingKeys.audioStartupMaxVolume, .2);
+      await settings.set(AppSettingKeys.audioMuted, true);
+      final backend = _Backend();
+      final audio = await DefaultAudioService.start(
+        backend: backend,
+        settings: settings,
+        diagnostics: DiagnosticsService(),
+      );
+      addTearDown(audio.close);
+      expect(backend.operations, [
+        'start',
+        'select:desktop',
+        'volume:0.2',
+        'mute:true',
+      ]);
+      expect(audio.current.masterVolume, .2);
+      expect(audio.current.muted, isTrue);
+      await audio.setMasterVolume(.8);
+      expect(backend.operations.last, 'volume:0.8');
+      expect(audio.current.muted, isTrue);
+    },
+  );
+
+  test(
     'generic restore resolves saved output before any level or mute write',
     () async {
       final settings = await SettingsService.load(

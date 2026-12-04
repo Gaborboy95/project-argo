@@ -22,6 +22,8 @@ final class MediaDetails {
     this.application,
     this.playback = MediaPlaybackState.unknown,
     this.positionMs,
+    this.positionTimestampMs,
+    this.playbackRate = 1,
     this.durationMs,
     this.playlist,
     this.shuffle,
@@ -36,6 +38,10 @@ final class MediaDetails {
   final String? title, artist, album, application, artworkPath;
   final MediaPlaybackState playback;
   final int? positionMs, durationMs;
+
+  /// Local Unix time at which the provider measured [positionMs].
+  final int? positionTimestampMs;
+  final double playbackRate;
   final String? playlist;
   final bool? shuffle, repeat, repeatOne;
 
@@ -52,6 +58,8 @@ final class MediaDetails {
       application == other.application &&
       playback == other.playback &&
       positionMs == other.positionMs &&
+      positionTimestampMs == other.positionTimestampMs &&
+      playbackRate == other.playbackRate &&
       durationMs == other.durationMs &&
       playlist == other.playlist &&
       shuffle == other.shuffle &&
@@ -71,6 +79,8 @@ final class MediaDetails {
     application,
     playback,
     positionMs,
+    positionTimestampMs,
+    playbackRate,
     durationMs,
     playlist,
     shuffle,

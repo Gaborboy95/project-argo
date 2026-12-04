@@ -8,6 +8,7 @@ import '../../core/media/media_session_service.dart';
 import '../../core/media/media_state.dart';
 import '../../features/media/media_artwork.dart';
 import '../../features/media/widgets/media_track_gestures.dart';
+import '../../features/media/widgets/media_playback_progress.dart';
 import '../../features/media/widgets/media_transport_controls.dart';
 import '../../features/media/widgets/now_playing_panel.dart';
 import 'dashboard_panel.dart';
@@ -251,23 +252,19 @@ class _DashboardMediaStripState extends State<DashboardMediaStrip> {
           );
         },
       );
-      final duration = source?.details.durationMs;
-      final position = source?.details.positionMs;
       final player = Stack(
         fit: StackFit.expand,
         children: [
           compact,
-          if (duration != null && duration > 0 && position != null)
+          if (source != null)
             Positioned(
               left: 0,
               right: 0,
               bottom: 0,
               child: IgnorePointer(
-                child: LinearProgressIndicator(
-                  value: (position / duration).clamp(0, 1),
-                  minHeight: 2,
-                  semanticsLabel:
-                      'Playback position ${mediaTime(position)} of ${mediaTime(duration)}',
+                child: MediaPlaybackProgress(
+                  details: source.details,
+                  compact: true,
                 ),
               ),
             ),

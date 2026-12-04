@@ -518,6 +518,12 @@ only this audio stream. Selecting another source stops the receiver.
    To disable it, run `systemctl --user disable --now argo-spotify.socket`
    after switching media sources.
 
+In **Car → Sound**, set **Maximum startup volume** for all audio sources.
+The default is 30%. A quieter output or mute stays in effect, and you can turn
+the volume up after startup. Enable **Resume Spotify on startup** to fade in
+the last playing track or episode from its saved position. A paused session
+stays paused. Argo keeps the checkpoint in your local state directory.
+
 For lossless playback, use a Premium account and select **Lossless** in the
 connected device's media quality settings in Spotify. Soloist supports up to
 24-bit/44.1 kHz. The local amplifier, output device and PipeWire sample-rate

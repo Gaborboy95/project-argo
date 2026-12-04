@@ -258,21 +258,24 @@ void main() {
   );
 
   test('rejects anonymous audio commands', () async {
+    final initial = fixture.audio.current.masterVolume;
     await fixture.publish();
-    expect(fixture.audio.current.masterVolume, 0.5);
+    expect(fixture.audio.current.masterVolume, initial);
     expect(fixture.diagnostics.latest?.message, contains('anonymous'));
   });
 
   test('rejects unrelated plugins', () async {
+    final initial = fixture.audio.current.masterVolume;
     await fixture.publish(sourcePluginId: 'unrelated.plugin');
-    expect(fixture.audio.current.masterVolume, 0.5);
+    expect(fixture.audio.current.masterVolume, initial);
     expect(fixture.diagnostics.latest?.message, contains('unauthorized'));
   });
 
   test('accepts running plugin inside selected integration', () async {
     fixture.registerAuthorized();
+    final initial = fixture.audio.current.masterVolume;
     await fixture.publish(sourcePluginId: fixture.pluginId);
-    expect(fixture.audio.current.masterVolume, 0.55);
+    expect(fixture.audio.current.masterVolume, closeTo(initial + .05, .000001));
   });
 
   test('mute and source commands have fixed safe effects', () async {

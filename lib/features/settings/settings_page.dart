@@ -79,7 +79,7 @@ class _SettingsPageState extends State<SettingsPage> {
         Icons.volume_up_outlined,
         Column(
           children: [
-            AudioSettingsCard(audio: widget.audio),
+            AudioSettingsCard(audio: widget.audio, settings: widget.settings),
             if (widget.connectivity != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),

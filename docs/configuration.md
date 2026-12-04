@@ -144,6 +144,8 @@ The service's `set`/`reset` is the supported in-app change path.
 | `connectivity.selectedDevice` | String `""`, bounded device identity | Selected physical phone in Devices; shared by Android Auto and CarPlay. Empty means no selected device. |
 | `connectivity.deviceInventory` | String `"[]"`, bounded JSON catalog | Remembered phone names, Bluetooth addresses, connection types and confirmed projection identity bindings. It contains no pairing credentials, media or Wi-Fi secrets. |
 | `audio.master.volume` | Number `0.5`, 0..1 | Requested master volume; real backend applies supported operation. |
+| `audio.startup.maxVolume` | Number `0.30`, 0..1 | Maximum output volume at startup. Lower levels and mute are preserved. Adjust in Car → Sound. |
+| `spotify.resumeOnStartup` | Boolean `false` | Resume the last playing Spotify track or episode with a fade-in when Argo starts. |
 | `audio.master.muted` | Boolean `false` | Requested mute. |
 | `audio.output.balance` | Number `0`, -1..1 | Saved preference; current wpctl backend cannot apply. |
 | `audio.output.fader` | Number `0`, -1..1 | Saved preference; current wpctl backend cannot apply. |

@@ -265,10 +265,14 @@ Future<ProjectionService> registerProjectionServices({
       !renderTest.enabled &&
       runtime != null &&
       runtime.startsWith('/')) {
+    final audio = services.get<AudioService>();
     spotify = await SpotifyConnectSource.discover(
       socketPath: '$runtime/project-argo/spotify.sock',
       media: media,
-      audio: services.get<AudioService>(),
+      audio: audio,
+      resumeOnStartup:
+          audio.current.backendAvailable &&
+          settings.get(AppSettingKeys.spotifyResumeOnStartup),
       diagnostics: diagnostics,
       takeEntertainment: () async {
         await airPlayAudio?.stop();

@@ -84,7 +84,10 @@ final class DefaultAudioService implements AudioService {
       volumeStepSize: volumeStepSize,
       focusPolicy: focusPolicy,
       initial: AudioSnapshot(
-        masterVolume: settings.get(AppSettingKeys.audioMasterVolume),
+        masterVolume: settings.get(AppSettingKeys.audioMasterVolume).clamp(
+          0.0,
+          settings.get(AppSettingKeys.audioStartupMaxVolume),
+        ),
         muted: settings.get(AppSettingKeys.audioMuted),
         balance: settings.get(AppSettingKeys.audioBalance),
         fader: settings.get(AppSettingKeys.audioFader),
@@ -138,6 +141,7 @@ final class DefaultAudioService implements AudioService {
   var _nextFocusId = 1;
   var _closed = false;
   var _backendStarted = false;
+  var _startupVolumePending = true;
 
   @override
   AudioSnapshot get current => _current;
@@ -175,12 +179,13 @@ final class DefaultAudioService implements AudioService {
   Future<void> _restoreBackend() async {
     if (!backend.current.available) return;
     final capabilities = backend.current.capabilities;
-    // Host-managed setup must not overwrite the desktop volume/mute on launch
-    // or transfer an old output's volume to a newly selected output.
+    // PipeWire owns each output's level and mute. Only lower the selected
+    // output if its live level exceeds the startup ceiling.
     if (backend is AudioOutputSetup) {
       if (_current.selectedOutput != null) {
         await backend.selectOutput(_current.selectedOutput);
       }
+      await _limitFirstOutput();
       _onBackendChanged(backend.current);
       return;
     }
@@ -192,13 +197,28 @@ final class DefaultAudioService implements AudioService {
     if (capabilities.masterVolume) {
       await backend.setMasterVolume(_current.masterVolume);
     }
-    if (capabilities.mute) await backend.setMuted(_current.muted);
+    _startupVolumePending = false;
+    if (capabilities.mute) {
+      final muted = _current.muted || backend.current.muted;
+      await backend.setMuted(muted);
+      _replace(muted: muted);
+    }
     if (capabilities.balance || capabilities.fader) {
       await backend.setChannelGains(_channelGains());
     }
     if (capabilities.equalizer) {
       await backend.setEqualizer(_current.equalizer);
     }
+  }
+
+  Future<void> _limitFirstOutput() async {
+    if (!_startupVolumePending) return;
+    final state = backend.current;
+    final ceiling = settings.get(AppSettingKeys.audioStartupMaxVolume);
+    if (state.capabilities.masterVolume && state.masterVolume > ceiling) {
+      await backend.setMasterVolume(ceiling);
+    }
+    _startupVolumePending = false;
   }
 
   @override
@@ -326,6 +346,8 @@ final class DefaultAudioService implements AudioService {
     try {
       if (backend.current.available) {
         await backend.selectOutput(normalized);
+        // The saved output may only become available after startup.
+        await _limitFirstOutput();
       } else if (_current.failure != null) {
         throw StateError('The audio service is still unavailable.');
       }

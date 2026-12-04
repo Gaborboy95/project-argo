@@ -11,7 +11,10 @@ import '../../../core/projection/projection_models.dart';
 import '../../../core/projection/projection_types.dart';
 import '../media_artwork.dart';
 import 'media_track_gestures.dart';
+import 'media_playback_progress.dart';
 import 'media_transport_controls.dart';
+
+export 'media_playback_progress.dart' show mediaTime;
 
 String mediaKindLabel(MediaSourceKind kind) => switch (kind) {
   MediaSourceKind.androidAuto => 'Android Auto',
@@ -30,15 +33,6 @@ IconData mediaKindIcon(MediaSourceKind kind) => switch (kind) {
   MediaSourceKind.airPlay => Icons.airplay,
   MediaSourceKind.spotifyConnect => Icons.speaker_group_outlined,
 };
-
-String mediaTime(int milliseconds) {
-  final seconds = math.max(0, milliseconds ~/ 1000);
-  final minutes = seconds ~/ 60;
-  if (minutes >= 60) {
-    return '${minutes ~/ 60}:${(minutes % 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
-  }
-  return '$minutes:${(seconds % 60).toString().padLeft(2, '0')}';
-}
 
 /// Shared now-playing content for Media and the expanded dashboard player.
 /// Its host owns scrolling and the size reserved for projection.
@@ -190,7 +184,7 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
                   child: _track(source, narrow),
                 ),
                 const SizedBox(height: 20),
-                _progress(source.details),
+                MediaPlaybackProgress(details: source.details),
                 if (!controlsFirst) ...[
                   const SizedBox(height: 20),
                   _controls(source, available),
@@ -426,35 +420,6 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
           ],
         );
       },
-    );
-  }
-
-  Widget _progress(MediaDetails details) {
-    final duration = details.durationMs;
-    final position = details.positionMs;
-    final meaningful = duration != null && duration > 0;
-    if (position == null && !meaningful) return const SizedBox.shrink();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (meaningful && position != null) ...[
-          LinearProgressIndicator(
-            key: const ValueKey('media-reported-progress'),
-            semanticsLabel:
-                'Playback position ${mediaTime(position)} of ${mediaTime(duration)}',
-            value: (position / duration).clamp(0, 1),
-            minHeight: 4,
-            borderRadius: BorderRadius.circular(2),
-          ),
-          const SizedBox(height: 8),
-        ],
-        Row(
-          children: [
-            Expanded(child: Text(position == null ? '—' : mediaTime(position))),
-            if (meaningful) Text(mediaTime(duration)),
-          ],
-        ),
-      ],
     );
   }
 

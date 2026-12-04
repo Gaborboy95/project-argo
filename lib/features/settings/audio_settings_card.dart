@@ -1,4 +1,6 @@
 import '../../core/diagnostics/service_failure.dart';
+import '../../core/settings/app_setting_keys.dart';
+import '../../core/settings/settings_service.dart';
 import '../shared/status_panel.dart';
 import '../shared/argo_components.dart';
 import 'audio_output_setup.dart';
@@ -10,8 +12,9 @@ import '../../core/audio/audio_snapshot.dart';
 import '../../core/audio/audio_types.dart';
 
 class AudioSettingsCard extends StatelessWidget {
-  const AudioSettingsCard({required this.audio, super.key});
+  const AudioSettingsCard({required this.audio, this.settings, super.key});
   final AudioService audio;
+  final SettingsService? settings;
   @override
   Widget build(BuildContext context) => StreamBuilder<AudioSnapshot>(
     stream: audio.changes,
@@ -62,6 +65,56 @@ class AudioSettingsCard extends StatelessWidget {
                     ? (v) => _run(context, () => audio.setMuted(v))
                     : null,
               ),
+              if (settings case final preferences?)
+                StreamBuilder<SettingChange>(
+                  stream: preferences.changes.where(
+                    (change) =>
+                        change.keyId ==
+                            AppSettingKeys.audioStartupMaxVolume.id ||
+                        change.keyId ==
+                            AppSettingKeys.spotifyResumeOnStartup.id,
+                  ),
+                  builder: (context, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 16),
+                      AudioSettingSlider(
+                        label: 'Maximum startup volume',
+                        value: preferences.get(
+                          AppSettingKeys.audioStartupMaxVolume,
+                        ),
+                        minimum: 0,
+                        maximum: 1,
+                        percentage: true,
+                        enabled: true,
+                        commit: (value) => preferences.set(
+                          AppSettingKeys.audioStartupMaxVolume,
+                          value,
+                        ),
+                      ),
+                      const Text(
+                        'A quieter volume or muted output stays that way when Argo starts.',
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Resume Spotify on startup'),
+                        subtitle: const Text(
+                          'Continue from where you left off with a short fade-in.',
+                        ),
+                        value: preferences.get(
+                          AppSettingKeys.spotifyResumeOnStartup,
+                        ),
+                        onChanged: (value) => _run(
+                          context,
+                          () => preferences.set(
+                            AppSettingKeys.spotifyResumeOnStartup,
+                            value,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               if (s.capabilities.balance)
                 AudioSettingSlider(
                   label: 'Balance',

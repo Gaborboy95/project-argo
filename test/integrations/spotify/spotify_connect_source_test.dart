@@ -66,6 +66,7 @@ void main() {
         audio: audio,
         diagnostics: DiagnosticsService(),
         socketPath: address.address,
+        resumeFile: File('${dir.path}/resume.json'),
         catalog: catalog,
         takeEntertainment: () async {
           selections++;
@@ -166,8 +167,25 @@ void main() {
           'is_active': true,
         }),
       );
-      remote!.add(jsonEncode(state));
+      remote!.add(
+        jsonEncode({
+          ...state,
+          'position': {'position_ms': -3385693, 'speed': 1},
+        }),
+      );
       await until(() => media.current.activeSource?.details.title == 'Song');
+      expect(media.current.activeSource!.details.positionMs, isNull);
+      remote!.add(
+        jsonEncode({
+          'type': 'position_sync',
+          'position': {'position_ms': 1000, 'speed': 1},
+        }),
+      );
+      await until(() => media.current.activeSource?.details.positionMs == 1000);
+      expect(
+        media.current.activeSource!.details.positionTimestampMs,
+        isNotNull,
+      );
       expect(media.current.activeSource!.details.artist, 'Artist');
       expect(media.current.activeSource!.commands, ['pause', 'next']);
       expect(catalog.requests.keys, ['first']);
@@ -260,4 +278,200 @@ void main() {
       expect(playRequests.last, playlist);
     },
   );
+  test('startup restores the car track and seek while muted, ramps with focus, and leaves paused sessions quiet', () async {
+    final dir = await Directory.systemTemp.createTemp('spotify-startup-');
+    final file = File('${dir.path}/checkpoint.json');
+    const savedUri = 'spotify:track:0123456789ABCDEFGHIJKL';
+    const otherUri = 'spotify:track:abcdefghijklmnopqrstuv';
+    await file.writeAsString(
+      jsonEncode({'uri': savedUri, 'positionMs': 20000, 'playing': true}),
+    );
+    final settings = await SettingsService.load(
+      schema: AppSettingKeys.createSchema(),
+      store: _Store(),
+    );
+    final audio = await DefaultAudioService.start(
+      backend: InMemoryAudioBackend(),
+      settings: settings,
+      diagnostics: DiagnosticsService(),
+    );
+    final media = CachedMediaSessionService();
+    final address = InternetAddress(
+      '${dir.path}/sock',
+      type: InternetAddressType.unix,
+    );
+    final server = await HttpServer.bind(address, 0);
+    final gains = <double>[];
+    final commands = <Map>[];
+    final gainsAtControl = <double>[];
+    int connections = 0;
+    bool declineSeek = false, holdPlay = false;
+    WebSocket? remote;
+    String uri = otherUri, status = 'paused';
+    int ms = 1000;
+    void publish() => remote!.add(
+      jsonEncode({
+        'type': 'playback_state',
+        'status': status,
+        'is_active': true,
+        'item': {
+          'uri': uri,
+          'decorations': {
+            'playback': {'duration_ms': 100000},
+          },
+        },
+        'position': {
+          'position_ms': ms,
+          'timestamp_ms': DateTime.now().millisecondsSinceEpoch,
+          'speed': status == 'playing' ? 1 : 0,
+        },
+        'available_actions': {'pause': {}, 'seek': {}, 'play': {}},
+      }),
+    );
+    server.listen((request) async {
+      connections++;
+      remote = await WebSocketTransformer.upgrade(request);
+      remote!.add(
+        jsonEncode({
+          'type': 'auth_state',
+          'logged_in': true,
+          'is_active': true,
+        }),
+      );
+      publish();
+      remote!.listen((raw) {
+        final cmd = jsonDecode(raw as String) as Map;
+        commands.add(cmd);
+        if (cmd['command'] == 'get_state') {
+          publish();
+          return;
+        }
+        gainsAtControl.add(gains.last);
+        if (cmd['command'] == 'seek' && declineSeek) {
+          remote!.add(
+            jsonEncode({'type': 'error', 'message': 'seek declined'}),
+          );
+          return;
+        }
+        if (cmd['command'] == 'play' && holdPlay) return;
+        if (cmd['command'] == 'play') {
+          uri = cmd['uri'] as String? ?? uri;
+          status = 'playing';
+        }
+        if (cmd['command'] == 'seek') ms = cmd['position_ms'] as int;
+        remote!.add(
+          jsonEncode({'type': 'command_result', 'command': cmd['command']}),
+        );
+        publish();
+      });
+    });
+    Future<SpotifyConnectSource?> discover(bool resume) =>
+        SpotifyConnectSource.discover(
+          media: media,
+          audio: audio,
+          diagnostics: DiagnosticsService(),
+          takeEntertainment: () async {},
+          socketPath: address.address,
+          setGain: (v) async {
+            gains.add(v);
+          },
+          resumeFile: file,
+          resumeOnStartup: resume,
+        );
+    SpotifyConnectSource? source;
+    addTearDown(() async {
+      await source?.close();
+      await remote?.close();
+      await server.close(force: true);
+      await media.close();
+      await audio.close();
+      await settings.close();
+      await dir.delete(recursive: true);
+    });
+    source = await discover(false);
+    expect(connections, 0);
+    await source!.close();
+    source = await discover(true);
+    await until(() => gains.any((v) => v > 0));
+    expect(
+      commands.where((c) => c['command'] == 'play').single['uri'],
+      savedUri,
+    );
+    expect(
+      commands.where((c) => c['command'] == 'seek').single['position_ms'],
+      20000,
+    );
+    expect(gainsAtControl, [0, 0]);
+    expect(gains.first, 0);
+    expect(gains.last, lessThan(1.0));
+    await audio.registerSource(
+      AudioSource(id: 'call', role: AudioSourceRole.communication),
+    );
+    await audio.setSourceActive('call', true);
+    final focus = await audio.requestFocus('call');
+    final ducked = gains.length;
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    expect(gains.skip(ducked), isNotEmpty);
+    expect(gains.skip(ducked).every((g) => g <= 0.15), isTrue);
+    await focus.release();
+    // A receiver seek, pause and artwork/state refresh must keep their actual
+    // timeline anchor. Bad millisecond readings must not replace it with zero.
+    ms = 41000;
+    status = 'paused';
+    publish();
+    await until(() => media.current.activeSource?.details.positionMs == 41000);
+    remote!.add(
+      jsonEncode({
+        'type': 'position_sync',
+        'position': {'position_ms': 49000, 'speed': 0},
+      }),
+    );
+    await until(() => media.current.activeSource?.details.positionMs == 49000);
+    remote!.add(
+      jsonEncode({
+        'type': 'position_sync',
+        'position': {'position_ms': -3300000, 'speed': 0},
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+    expect(media.current.activeSource!.details.positionMs, 49000);
+    expect(media.current.activeSource!.details.playbackRate, 0);
+    await source!.close();
+    final saved = jsonDecode(await file.readAsString());
+    expect(saved, {'uri': savedUri, 'positionMs': 49000, 'playing': false});
+    expect((await file.stat()).mode & 0x3f, 0);
+    source = await discover(true);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(connections, 1);
+    await source!.close();
+    await file.writeAsString(
+      jsonEncode({'uri': savedUri, 'positionMs': 20000, 'playing': true}),
+    );
+    declineSeek = true;
+    uri = savedUri;
+    status = 'paused';
+    ms = 1000;
+    commands.clear();
+    gains.clear();
+    source = await discover(true);
+    await until(
+      () =>
+          commands.any((c) => c['command'] == 'seek') &&
+          media.current.activeSourceId == null,
+    );
+    expect(commands.where((c) => c['command'] == 'play').single['uri'], isNull);
+    expect(gains.every((v) => v == 0), isTrue);
+    expect(jsonDecode(await file.readAsString())['positionMs'], 20000);
+    await source!.close();
+    holdPlay = true;
+    declineSeek = false;
+    status = 'paused';
+    commands.clear();
+    source = await discover(true);
+    await until(() => commands.any((c) => c['command'] == 'play'));
+    media.reflectSelection(null);
+    await source!.stop();
+    expect(commands.where((c) => c['command'] == 'seek'), isEmpty);
+    expect(gains.every((v) => v == 0), isTrue);
+  });
 }

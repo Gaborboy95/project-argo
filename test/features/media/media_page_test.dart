@@ -1,3 +1,5 @@
+import 'package:argo/features/media/widgets/media_playback_progress.dart';
+
 import 'dart:async';
 
 import 'package:argo/core/media/media_session_service.dart';
@@ -70,6 +72,56 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets(
+    'Spotify progress follows a timestamp and resets on pause and seek',
+    (tester) async {
+      final start = tester.binding.clock.now().millisecondsSinceEpoch;
+      Future<void> show(
+        int? position,
+        MediaPlaybackState playback, {
+        bool compact = false,
+        double rate = 1,
+      }) => tester.pumpWidget(
+        MaterialApp(
+          home: MediaPlaybackProgress(
+            clock: tester.binding.clock.now,
+            compact: compact,
+            details: MediaDetails(
+              positionMs: position,
+              positionTimestampMs: start,
+              durationMs: 120000,
+              playback: playback,
+              playbackRate: rate,
+            ),
+          ),
+        ),
+      );
+      await show(17000, MediaPlaybackState.playing);
+      expect(find.text('0:17'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.text('0:20'), findsOneWidget);
+      await show(20000, MediaPlaybackState.paused);
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.text('0:20'), findsOneWidget);
+      await show(5000, MediaPlaybackState.paused);
+      expect(find.text('0:05'), findsOneWidget);
+      await show(22000, MediaPlaybackState.playing, compact: true, rate: 1.5);
+      expect(
+        find.bySemanticsLabel('Playback position 0:34 of 2:00'),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(minutes: 2));
+      expect(
+        find.bySemanticsLabel('Playback position 2:00 of 2:00'),
+        findsOneWidget,
+      );
+      await show(null, MediaPlaybackState.playing);
+      expect(find.text('—'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets(
     'guidance follows the selected live phone after leaving its map',
     (tester) async {

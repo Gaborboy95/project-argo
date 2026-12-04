@@ -218,6 +218,23 @@ abstract final class AppSettingKeys {
     deserialize: _unitDouble('audio.master.volume'),
   );
 
+  static final audioStartupMaxVolume = SettingKey<double>(
+    id: 'audio.startup.maxVolume',
+    defaultValue: .30,
+    serialize: _serializeDouble,
+    deserialize: _unitDouble('audio.startup.maxVolume'),
+  );
+
+  static final spotifyResumeOnStartup = SettingKey<bool>(
+    id: 'spotify.resumeOnStartup',
+    defaultValue: false,
+    serialize: (value) => value,
+    deserialize: (value) {
+      if (value is bool) return value;
+      throw const FormatException('Expected a boolean.');
+    },
+  );
+
   static final audioMuted = SettingKey<bool>(
     id: 'audio.master.muted',
     defaultValue: false,
@@ -333,6 +350,8 @@ abstract final class AppSettingKeys {
     ..register(dockFavorites)
     ..register(recentModules)
     ..register(audioMasterVolume)
+    ..register(audioStartupMaxVolume)
+    ..register(spotifyResumeOnStartup)
     ..register(audioMuted)
     ..register(audioBalance)
     ..register(audioFader)

@@ -125,6 +125,58 @@ void main() {
     expect(calls.where((c) => c.startsWith('wpctl set-default')), hasLength(1));
   });
 
+  test(
+    'startup caps the selected live output once and preserves its mute',
+    () async {
+      final calls = <String>[];
+      var level = .15;
+      final backend = PipeWireAudioBackend(
+        processRunner: (exe, args) async {
+          calls.add('$exe ${args.join(' ')}');
+          if (exe == 'pw-dump') {
+            return ProcessResult(
+              1,
+              0,
+              '[{"id":42,"info":{"props":{"media.class":"Audio/Sink","node.name":"speaker"}}}]',
+              '',
+            );
+          }
+          if (args.first == 'set-default') level = .95;
+          if (args.first == 'set-volume') level = double.parse(args[2]);
+          return ProcessResult(
+            1,
+            0,
+            args.first == 'get-volume' ? 'Volume: $level [MUTED]' : '',
+            '',
+          );
+        },
+      );
+      final settings = await SettingsService.load(
+        schema: AppSettingKeys.createSchema(),
+        store: MemoryCameraSettings(),
+      );
+      addTearDown(settings.close);
+      await settings.set(AppSettingKeys.audioPreferredOutput, 'speaker');
+      await settings.set(AppSettingKeys.audioStartupMaxVolume, .20);
+      final audio = await DefaultAudioService.start(
+        backend: backend,
+        settings: settings,
+        diagnostics: DiagnosticsService(),
+      );
+      addTearDown(audio.close);
+      expect(audio.current.masterVolume, .2);
+      expect(audio.current.muted, isTrue);
+      expect(calls.where((c) => c.contains('set-volume')), [
+        'wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.200000 --limit 1.0',
+      ]);
+      await audio.setMasterVolume(.8);
+      await audio.selectOutput(null);
+      expect(audio.current.masterVolume, .8);
+      expect(calls.where((c) => c.contains('set-volume')), hasLength(2));
+      expect(calls.any((c) => c.contains('set-mute')), isFalse);
+    },
+  );
+
   test('PipeWire command failure includes stderr', () async {
     final backend = PipeWireAudioBackend(
       processRunner: (_, _) async =>

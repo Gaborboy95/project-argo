@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:argo/core/audio/audio_service.dart';
+import 'package:argo/core/audio/in_memory_audio_backend.dart';
 import 'package:argo/core/diagnostics/diagnostics_service.dart';
 import 'package:argo/core/settings/app_setting_keys.dart';
 import 'package:argo/core/settings/settings_service.dart';
@@ -11,6 +12,56 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('startup settings persist without changing the current volume', (
+    tester,
+  ) async {
+    final store = _AudioStore()..document = SettingsDocument();
+    final settings = await SettingsService.load(
+      schema: AppSettingKeys.createSchema(),
+      store: store,
+    );
+    final audio = await DefaultAudioService.start(
+      backend: InMemoryAudioBackend(),
+      settings: settings,
+      diagnostics: DiagnosticsService(),
+    );
+    final initial = audio.current.masterVolume;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: AudioSettingsCard(audio: audio, settings: settings),
+          ),
+        ),
+      ),
+    );
+    final slider = find.byWidgetPredicate(
+      (w) => w is AudioSettingSlider && w.label == 'Maximum startup volume',
+    );
+    expect(tester.widget<AudioSettingSlider>(slider).value, .3);
+    await tester.widget<AudioSettingSlider>(slider).commit(.15);
+    final toggle = find.widgetWithText(
+      SwitchListTile,
+      'Resume Spotify on startup',
+    );
+    expect(tester.widget<SwitchListTile>(toggle).value, false);
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, true);
+    expect(audio.current.masterVolume, initial);
+    final reopened = await SettingsService.load(
+      schema: AppSettingKeys.createSchema(),
+      store: store,
+    );
+    expect(reopened.get(AppSettingKeys.audioStartupMaxVolume), .15);
+    expect(reopened.get(AppSettingKeys.spotifyResumeOnStartup), true);
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(audio.close);
+    await settings.close();
+    await reopened.close();
+  });
+
   testWidgets(
     'missing saved output keeps setup usable and prevents audio on another default until retry',
     (tester) async {
@@ -154,13 +205,16 @@ void main() {
 }
 
 class _AudioStore implements SettingsStore {
-  @override
-  Future<SettingsDocument> read() async => SettingsDocument(
+  SettingsDocument document = SettingsDocument(
     values: {
       AppSettingKeys.audioPreferredOutput.id: 'saved.output',
       AppSettingKeys.audioMasterVolume.id: .85,
     },
   );
   @override
-  Future<void> write(SettingsDocument document) async {}
+  Future<SettingsDocument> read() async => document;
+  @override
+  Future<void> write(SettingsDocument value) async {
+    document = value;
+  }
 }
