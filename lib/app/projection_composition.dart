@@ -276,6 +276,7 @@ Future<ProjectionService> registerProjectionServices({
       },
     );
     if (spotify != null) {
+      services.register<SpotifyConnectSource>(spotify);
       lifecycle.registerShutdown(
         name: 'spotify.connect',
         phase: AppShutdownPhase.stopActivity,

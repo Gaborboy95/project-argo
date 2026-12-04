@@ -76,6 +76,8 @@ void main() {
       expect(await discover(), isNull);
       http = await HttpServer.bind(address, 0);
       final commands = <String>[];
+      final playRequests = <String?>[];
+      var deliverActivation = true;
       final gone = Completer<void>();
       final state = {
         'type': 'playback_state',
@@ -111,7 +113,9 @@ void main() {
         );
         remote!.listen(
           (raw) {
-            final cmd = jsonDecode(raw as String)['command'] as String;
+            final request = jsonDecode(raw as String) as Map;
+            final cmd = request['command'] as String;
+            if (cmd == 'play') playRequests.add(request['uri'] as String?);
             commands.add(cmd);
             if (cmd == 'get_state') {
               remote!.add(jsonEncode(state));
@@ -119,6 +123,11 @@ void main() {
               remote!.add(
                 jsonEncode({'type': 'command_result', 'command': cmd}),
               );
+              if (cmd == 'activate' && deliverActivation) {
+                remote!.add(
+                  jsonEncode({'type': 'device_changed', 'is_active': true}),
+                );
+              }
             }
           },
           onDone: () {
@@ -158,10 +167,52 @@ void main() {
       remote!.add(jsonEncode({'type': 'device_changed', 'is_active': false}));
       await until(() => media.current.activeSource?.details.title == null);
       expect(media.current.activeSource!.commands, isEmpty);
-      await source!.stop();
+      const playlist = 'spotify:playlist:37i9dQZF1DXcBWIGoYBM5M';
+      await source!.play(
+        uri: 'https://open.spotify.com/intl-hu/playlist/37i9dQZF1DXcBWIGoYBM5M?si=example',
+      );
+      expect(commands.where((cmd) => cmd == 'activate'), hasLength(1));
+      expect(playRequests, [playlist]);
+      await source.play();
+      expect(commands.where((cmd) => cmd == 'activate'), hasLength(1));
+      expect(playRequests, [playlist, null]);
+      await expectLater(
+        source.play(uri: 'spotify:artist:invalid'),
+        throwsA(isA<SpotifyPlaybackException>()),
+      );
+      deliverActivation = false;
+      remote!.add(jsonEncode({'type': 'device_changed', 'is_active': false}));
+      await until(() => media.current.activeSource?.details.title == null);
+      final cancelled = expectLater(
+        source.play(uri: playlist),
+        throwsA(isA<SpotifyPlaybackException>()),
+      );
+      await until(() => commands.where((cmd) => cmd == 'activate').length == 2);
+      media.reflectSelection(null);
+      await cancelled;
+      expect(playRequests, [playlist, null]);
+      await source.stop();
       await gone.future.timeout(const Duration(seconds: 3));
       expect(media.current.activeSourceId, isNull);
       expect(gains.last, 0);
+      // A button press from a different selected source may see a temporary
+      // logged-out snapshot before Soloist restores its remembered account.
+      final previous = remote;
+      deliverActivation = true;
+      final coldPlay = source.play(uri: playlist);
+      await until(
+        () => remote != previous && media.current.activeSourceId == id,
+      );
+      remote!.add(
+        jsonEncode({
+          'type': 'auth_state',
+          'logged_in': true,
+          'is_active': false,
+        }),
+      );
+      await coldPlay;
+      expect(selections, 2);
+      expect(playRequests.last, playlist);
     },
   );
 }

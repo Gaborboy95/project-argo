@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../integrations/spotify/spotify_connect_source.dart';
+
 import '../../core/media/media_session_service.dart';
 import '../../core/media/media_state.dart';
 import '../../features/media/media_artwork.dart';
@@ -20,8 +22,10 @@ class DashboardMediaStrip extends StatefulWidget {
     this.onOpen,
     this.onDismiss,
     this.onDevices,
+    this.spotify,
   });
   final MediaSessionService? media;
+  final SpotifyConnectSource? spotify;
   final double scale;
   final bool expanded, dragEnabled;
   final VoidCallback? onOpen, onDismiss, onDevices;
@@ -157,6 +161,7 @@ class _DashboardMediaStripState extends State<DashboardMediaStrip> {
           padding: const EdgeInsets.all(16),
           child: NowPlayingPanel(
             media: widget.media,
+            spotify: widget.spotify,
             scale: widget.scale,
             onClose: widget.onDismiss,
             onDevices: widget.onDevices,

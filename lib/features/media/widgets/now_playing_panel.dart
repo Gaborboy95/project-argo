@@ -2,6 +2,9 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../integrations/spotify/spotify_connect_source.dart';
+import 'spotify_library_panel.dart';
+
 import '../../../core/media/media_session_service.dart';
 import '../../../core/media/media_state.dart';
 import '../../../core/projection/projection_models.dart';
@@ -43,6 +46,7 @@ class NowPlayingPanel extends StatefulWidget {
   const NowPlayingPanel({
     super.key,
     required this.media,
+    this.spotify,
     this.projectionSnapshot,
     this.onDevices,
     this.onClose,
@@ -50,6 +54,7 @@ class NowPlayingPanel extends StatefulWidget {
     this.prioritizeControls = false,
   });
   final MediaSessionService? media;
+  final SpotifyConnectSource? spotify;
   final ProjectionSnapshot? projectionSnapshot;
   final VoidCallback? onDevices, onClose;
   final double scale;
@@ -60,7 +65,7 @@ class NowPlayingPanel extends StatefulWidget {
 }
 
 class _NowPlayingPanelState extends State<NowPlayingPanel> {
-  bool _busy = false;
+  bool _busy = false, _showSpotify = false;
   String? _error, _errorSource;
 
   Future<void> _run(
@@ -105,6 +110,18 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
     builder: (context, state) {
       final snapshot = state.data ?? widget.media?.current;
       final source = snapshot?.activeSource;
+      final spotify = widget.spotify;
+      if (_showSpotify && spotify != null) {
+        final playing = source?.id == SpotifyConnectSource.id ? source : null;
+        return SpotifyLibraryPanel(
+          onBack: () => setState(() => _showSpotify = false),
+          onPlay: spotify.play,
+          current: playing,
+          onPause: playing?.commands.contains('pause') == true
+              ? () => widget.media!.command(SpotifyConnectSource.id, 'pause')
+              : null,
+        );
+      }
       final error = state.hasError
           ? 'Media information is temporarily unavailable.'
           : _errorSource == null || _errorSource == source?.id
@@ -126,6 +143,12 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
                       style: Theme.of(context).textTheme.headlineSmall,
                     ),
                   ),
+                  if (spotify != null)
+                    TextButton.icon(
+                      icon: const Icon(Icons.library_music_outlined),
+                      label: const Text('Spotify'),
+                      onPressed: () => setState(() => _showSpotify = true),
+                    ),
                   if (widget.onClose != null)
                     IconButton(
                       tooltip: 'Close media',
@@ -229,7 +252,16 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
       onChanged: available
           ? (id) {
               if (id != null && id != snapshot.activeSourceId) {
-                _run(() => widget.media!.selectSource(id), selection: true);
+                _run(() async {
+                  await widget.media!.selectSource(id);
+                  if (mounted &&
+                      widget.spotify != null &&
+                      widget.media?.current.activeSourceId ==
+                          SpotifyConnectSource.id &&
+                      id == SpotifyConnectSource.id) {
+                    setState(() => _showSpotify = true);
+                  }
+                }, selection: true);
               }
             }
           : null,

@@ -13,6 +13,8 @@ import '../../core/media/media_session_service.dart';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../integrations/spotify/spotify_connect_source.dart';
+
 import '../../core/power/head_unit_power_service.dart';
 import '../../core/audio/audio_service.dart';
 import '../../core/projection/projection_service.dart';
@@ -84,6 +86,9 @@ void registerBuiltInAppModules(AppModuleRegistry registry) {
         label: 'Media',
         icon: Icons.music_note_outlined,
         builder: (context, services) => MediaPage(
+          spotify: services.contains<SpotifyConnectSource>()
+              ? services.get<SpotifyConnectSource>()
+              : null,
           onDevices: services.contains<DeviceConnectionService>()
               ? DashboardNavigation.of(context)?.openDevices ??
                     () => Navigator.of(context).push(

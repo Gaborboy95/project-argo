@@ -8,6 +8,11 @@ import '../../core/diagnostics/diagnostics_service.dart';
 import '../../core/media/media_session_service.dart';
 import '../../core/media/media_state.dart';
 
+class SpotifyPlaybackException implements Exception {
+  const SpotifyPlaybackException(this.message);
+  final String message;
+}
+
 /// Soloist renders PCM on the host. This client receives playback facts and
 /// applies Argo's entertainment focus to the receiver's private PipeWire sink.
 final class SpotifyConnectSource {
@@ -41,6 +46,7 @@ final class SpotifyConnectSource {
   MediaDetails _details = const MediaDetails();
   List<String> _commands = const [];
   double? _gain;
+  Future<void> _controlTail = Future.value();
   Future<void> _gainTail = Future.value(), _retiring = Future.value();
 
   static Future<SpotifyConnectSource?> discover({
@@ -89,7 +95,12 @@ final class SpotifyConnectSource {
       if (selected) {
         source._updateGain();
       } else {
-        unawaited(source.stop());
+        final deselected = source._ws;
+        scheduleMicrotask(() {
+          if (!source._selected && source._ws == deselected) {
+            unawaited(source.stop());
+          }
+        });
       }
     });
     source._publish();
@@ -156,8 +167,98 @@ final class SpotifyConnectSource {
     unawaited(stop());
   }
 
-  void _send(String command) {
-    _ws!.add(jsonEncode({'type': 'command', 'command': command}));
+  void _send(String command, {String? uri}) {
+    _ws!.add(jsonEncode({'type': 'command', 'command': command, 'uri': ?uri}));
+  }
+
+  static String _playableUri(String input) {
+    var value = input.trim();
+    final link = Uri.tryParse(value);
+    if (link?.scheme == 'https' && link?.host == 'open.spotify.com') {
+      final path = link!.pathSegments.where((p) => p.isNotEmpty).toList();
+      if (path.length == 3 && path.first.startsWith('intl-')) path.removeAt(0);
+      if (path.length == 2) value = 'spotify:${path.first}:${path.last}';
+    }
+    if (!RegExp(r'^spotify:(track|album|playlist|episode):[A-Za-z0-9]{22}$')
+        .hasMatch(value)) {
+      throw const SpotifyPlaybackException(
+        'Enter a Spotify link or URI for a track, album, playlist or episode.',
+      );
+    }
+    return value;
+  }
+
+  /// Browsing the catalog never takes audio focus. An explicit play request
+  /// selects the local source and restores its Connect session if necessary.
+  Future<void> play({String? uri}) async {
+    final playableUri = uri == null ? null : _playableUri(uri);
+    if (media.current.activeSourceId != id) await media.selectSource(id);
+    final ws = _ws;
+    await _serialize(() async {
+      _requireSelected(ws);
+      await _waitUntil(
+        ws!,
+        () => _loggedIn,
+        'Open Spotify once and choose Argo in the device list to link this receiver.',
+      );
+      if (!_deviceActive) {
+        await _request('activate');
+        await _waitUntil(
+          ws,
+          () => _deviceActive,
+          'Argo could not become the active Spotify device. Try again.',
+        );
+      }
+      _requireSelected(ws);
+      if (!_loggedIn || !_deviceActive) {
+        throw const SpotifyPlaybackException(
+          'The Spotify playback session changed. Try again.',
+        );
+      }
+      await _request('play', uri: playableUri);
+    });
+  }
+
+  Future<void> _serialize(Future<void> Function() task) {
+    final next = _controlTail.then((_) => task());
+    _controlTail = next.catchError((Object _) {});
+    return next;
+  }
+
+  void _requireSelected(WebSocket? ws) {
+    if (_closed ||
+        ws == null ||
+        _ws != ws ||
+        media.current.activeSourceId != id) {
+      throw const SpotifyPlaybackException(
+        'Spotify is no longer the selected source.',
+      );
+    }
+  }
+
+  Future<void> _waitUntil(
+    WebSocket ws,
+    bool Function() ready,
+    String message,
+  ) async {
+    _requireSelected(ws);
+    if (ready()) return;
+    final changed = Completer<void>();
+    final watch = media.changes.listen((_) {
+      if (!changed.isCompleted &&
+          (ready() || _ws != ws || media.current.activeSourceId != id)) {
+        changed.complete();
+      }
+    });
+    try {
+      await changed.future.timeout(
+        const Duration(seconds: 6),
+        onTimeout: () => throw SpotifyPlaybackException(message),
+      );
+      _requireSelected(ws);
+    } finally {
+      await watch.cancel();
+    }
   }
 
   static const _actions = {
@@ -166,19 +267,27 @@ final class SpotifyConnectSource {
     'next': 'skip_next',
     'previous': 'skip_prev',
   };
-  Future<void> _command(String command) async {
-    final action = _actions[command];
-    if (action == null ||
-        !_commands.contains(command) ||
-        !_deviceActive ||
-        !_loggedIn ||
-        _ws == null) {
-      throw StateError('Spotify control unavailable');
-    }
+  Future<void> _command(String command) {
+    final ws = _ws;
+    return _serialize(() async {
+      _requireSelected(ws);
+      final action = _actions[command];
+      if (action == null ||
+          !_commands.contains(command) ||
+          !_deviceActive ||
+          !_loggedIn ||
+          _ws == null) {
+        throw StateError('Spotify control unavailable');
+      }
+      await _request(action);
+    });
+  }
+
+  Future<void> _request(String action, {String? uri}) async {
     final reply = _reply = Completer<void>();
     _pending = action;
     try {
-      _send(action);
+      _send(action, uri: uri);
       await reply.future.timeout(const Duration(seconds: 4));
     } on TimeoutException {
       // A late reply has no request ID and must not acknowledge the next press.

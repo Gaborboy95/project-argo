@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../integrations/spotify/spotify_connect_source.dart';
+
 import '../../core/connectivity/connectivity_service.dart';
 import '../../core/media/media_session_service.dart';
 import '../../core/media/media_state.dart';
@@ -16,12 +18,14 @@ class MediaPage extends StatelessWidget {
     super.key,
     required this.projection,
     this.media,
+    this.spotify,
     this.connectivity,
     this.onDevices,
   });
 
   final ProjectionService projection;
   final MediaSessionService? media;
+  final SpotifyConnectSource? spotify;
   final ConnectivityService? connectivity;
   final VoidCallback? onDevices;
 
@@ -63,6 +67,7 @@ class MediaPage extends StatelessWidget {
                       _NavigationDirections(protocol, guidance),
                     NowPlayingPanel(
                       media: media,
+                      spotify: spotify,
                       projectionSnapshot: snapshot.data,
                       onDevices: onDevices,
                       prioritizeControls: constraints.maxHeight < 440,

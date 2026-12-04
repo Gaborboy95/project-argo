@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../integrations/spotify/spotify_connect_source.dart';
+
 import '../../core/media/media_session_service.dart';
 import 'dashboard_media_strip.dart';
 import '../../core/media/media_state.dart';
@@ -18,6 +20,7 @@ class DashboardFloatingMedia extends StatefulWidget {
     required this.media,
     required this.scale,
     this.onDevices,
+    this.spotify,
     this.guidance,
   });
   final double collapsedHeight, expandedHeight, scale;
@@ -26,6 +29,7 @@ class DashboardFloatingMedia extends StatefulWidget {
   final VoidCallback? onDevices;
   final ProjectionNavigation? guidance;
   final MediaSessionService? media;
+  final SpotifyConnectSource? spotify;
   @override
   State<DashboardFloatingMedia> createState() => _DashboardFloatingMediaState();
 }
@@ -196,6 +200,7 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
                               media: widget.media,
                               scale: widget.scale,
                               expanded: true,
+                              spotify: widget.spotify,
                               onDevices: widget.onDevices,
                               onDismiss: () => _snap(0),
                             ),
