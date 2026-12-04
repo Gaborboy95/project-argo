@@ -19,6 +19,7 @@ class DashboardMediaStrip extends StatefulWidget {
     required this.media,
     required this.scale,
     this.expanded = false,
+    this.prioritizeControls = true,
     this.dragEnabled = true,
     this.onOpen,
     this.onDismiss,
@@ -28,7 +29,7 @@ class DashboardMediaStrip extends StatefulWidget {
   final MediaSessionService? media;
   final SpotifyConnectSource? spotify;
   final double scale;
-  final bool expanded, dragEnabled;
+  final bool expanded, dragEnabled, prioritizeControls;
   final VoidCallback? onOpen, onDismiss, onDevices;
   @override
   State<DashboardMediaStrip> createState() => _DashboardMediaStripState();
@@ -166,7 +167,7 @@ class _DashboardMediaStripState extends State<DashboardMediaStrip> {
             scale: widget.scale,
             onClose: widget.onDismiss,
             onDevices: widget.onDevices,
-            prioritizeControls: true,
+            prioritizeControls: widget.prioritizeControls,
           ),
         );
       }

@@ -1,3 +1,4 @@
+import 'package:argo/app/shell/dashboard_geometry.dart';
 import 'package:argo/app/shell/dashboard_floating_media.dart';
 import 'package:argo/core/media/media_session_service.dart';
 import 'package:argo/core/media/media_state.dart';
@@ -5,6 +6,111 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'expanded track information fits above the dock on the bench and in portrait',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final media = CachedMediaSessionService();
+      final provider = media.register('playing');
+      provider.publish(1, [
+        const MediaSourceState(
+          id: 'song',
+          sessionId: 'player',
+          deviceId: 'speaker',
+          kind: MediaSourceKind.spotifyConnect,
+          details: MediaDetails(
+            title: 'Midnight',
+            artist: 'Artist',
+            album: 'Album',
+            playlist: 'Road',
+            playback: MediaPlaybackState.paused,
+            positionMs: 12000,
+            durationMs: 180000,
+            shuffle: true,
+            repeat: false,
+          ),
+          commands: ['play', 'next', 'previous'],
+          revision: 1,
+          updatedAtMs: 1,
+        ),
+        const MediaSourceState(
+          id: 'phone',
+          sessionId: 'phone',
+          deviceId: 'phone',
+          kind: MediaSourceKind.bluetooth,
+          details: MediaDetails(),
+          revision: 1,
+          updatedAtMs: 1,
+        ),
+      ]);
+      media.reflectSelection('song');
+      for (final (size, guidance) in [
+        (
+          const Size(867, 1108),
+          const ProjectionNavigation(instruction: 'Turn left'),
+        ),
+        (const Size(414, 758), null),
+      ]) {
+        tester.view.physicalSize = size;
+        final geometry = DashboardGeometry(size);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Stack(
+                children: [
+                  Positioned(
+                    left: size.width * .025,
+                    right: size.width * .025,
+                    bottom:
+                        geometry.dockHeight + DashboardGeometry.mediaEdgeGap,
+                    child: DashboardFloatingMedia(
+                      collapsedHeight: geometry.closedMediaHeight,
+                      expandedHeight: geometry.expandedMediaHeight(
+                        hasSources: true,
+                        textScale: 1,
+                        hasGuidance: guidance != null,
+                      ),
+                      open: true,
+                      onOpen: () {},
+                      onClose: () {},
+                      media: media,
+                      scale: 1,
+                      guidance: guidance,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final player = tester.getRect(
+          find.byKey(const ValueKey('floating-media-surface')),
+        );
+        final scroll = tester.widget<SingleChildScrollView>(
+          find.byType(SingleChildScrollView),
+        );
+        expect(
+          scroll.controller!.position.maxScrollExtent,
+          0,
+          reason: 'Viewport $size',
+        );
+        expect(
+          tester.getRect(find.text('Repeat off')).bottom,
+          lessThanOrEqualTo(player.bottom),
+        );
+        expect(find.byTooltip('play').hitTestable(), findsOneWidget);
+        expect(find.text('0:12'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpWidget(const SizedBox());
+      provider.close();
+      await tester.runAsync(media.close);
+    },
+  );
+
   testWidgets(
     'dashboard guidance shares the media safe area at both widths and clears with the route',
     (tester) async {

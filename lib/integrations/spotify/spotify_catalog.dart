@@ -5,7 +5,11 @@ import 'dart:io';
 enum SpotifyAccountState { unconfigured, signedOut, connecting, connected }
 
 class SpotifyCatalogException implements Exception {
-  const SpotifyCatalogException(this.message);
+  const SpotifyCatalogException(
+    this.message, {
+    this.requiresAuthorization = false,
+  });
+  final bool requiresAuthorization;
   final String message;
 
   @override
@@ -40,13 +44,16 @@ class SpotifyCatalogPage {
 }
 
 /// The desktop host owns the browser, Spotify credentials and HTTPS connection.
-/// Only display data and playable Spotify URIs cross the local socket.
+/// Library requests use track URIs and keep account credentials on the host.
 class SpotifyCatalog {
   SpotifyCatalog({String? socketPath})
     : _socketPath =
           socketPath ??
           '${Platform.environment['XDG_RUNTIME_DIR']}/project-argo/spotify-catalog.sock';
   final String _socketPath;
+  final _savedTracks = StreamController<({String uri, bool saved})>.broadcast();
+  Stream<({String uri, bool saved})> get savedTrackChanges =>
+      _savedTracks.stream;
 
   Future<SpotifyAccountState> account() async => SpotifyAccountState.values
       .byName((await _call('account'))['state'] as String);
@@ -69,6 +76,14 @@ class SpotifyCatalog {
 
   Future<void> signOut() async {
     await _call('signOut');
+  }
+
+  Future<bool> isTrackSaved(String uri) async =>
+      (await _call('isTrackSaved', {'uri': uri}))['saved'] as bool;
+
+  Future<void> setTrackSaved(String uri, bool saved) async {
+    await _call('setTrackSaved', {'uri': uri, 'saved': saved});
+    _savedTracks.add((uri: uri, saved: saved));
   }
 
   Future<SpotifyCatalogPage> playlists({int offset = 0}) =>
@@ -113,7 +128,10 @@ class SpotifyCatalog {
           .timeout(const Duration(seconds: 35));
       final result = jsonDecode(response) as Map<String, dynamic>;
       if (result['error'] case final String error) {
-        throw SpotifyCatalogException(error);
+        throw SpotifyCatalogException(
+          error,
+          requiresAuthorization: result['requiresAuthorization'] == true,
+        );
       }
       return result;
     } on SocketException {

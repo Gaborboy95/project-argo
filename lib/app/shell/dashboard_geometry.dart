@@ -35,5 +35,20 @@ class DashboardGeometry {
   // Insets are measured from the viewport edge, so include the bottom gap.
   double get mediaSafeHeight => closedMediaHeight + mediaEdgeGap;
 
+  double expandedMediaHeight({
+    required bool hasSources,
+    required double textScale,
+    required bool hasGuidance,
+  }) {
+    // At default text size, fit artwork, source selection, timeline, transport
+    // and playback options. Short windows can use the space up to the status bar.
+    final content =
+        (hasSources ? 640.0 : 300.0) * textScale + (hasGuidance ? 62.0 : 0.0);
+    return math.max(
+      closedMediaHeight,
+      math.min(content, dockTop - 2 * mediaEdgeGap),
+    );
+  }
+
   late final double primaryHeight, dockHeight, dockTop, mediaHeight;
 }

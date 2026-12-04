@@ -20,8 +20,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 CALLBACK_PORT = 43821
 REDIRECT = f"http://127.0.0.1:{CALLBACK_PORT}/callback"
-SCOPES = "playlist-read-private playlist-read-collaborative user-library-read"
+READ_SCOPES = "playlist-read-private playlist-read-collaborative user-library-read"
+SCOPES = READ_SCOPES + " user-library-modify"
 SIGNED_OUT = "Sign in to your Spotify library in Argo."
+RECONNECT = "Connect your Spotify library again to manage Liked Songs."
 SETUP = "Add your Spotify Web API client ID to the host's spotify/client-id file."
 
 
@@ -29,12 +31,16 @@ class CatalogError(Exception):
     """Only these curated messages may cross the IVI socket."""
 
 
+class AuthorizationRequired(CatalogError):
+    """A new PKCE grant can satisfy this request."""
+
+
 class SpotifyError(Exception):
     def __init__(self, status, code, retry_after):
         self.status, self.code, self.retry_after = status, code, retry_after
 
 
-def request_json(host, path, *, token=None, form=None):
+def request_json(host, path, *, token=None, form=None, method="GET", response_type=dict):
     # Destinations and path prefixes are selected in code. Never forward a bearer
     # to an upstream redirect or a URL supplied in a search result.
     connection = http.client.HTTPSConnection(host, timeout=7)
@@ -44,11 +50,11 @@ def request_json(host, path, *, token=None, form=None):
     if form:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     try:
-        connection.request("POST" if form else "GET", path,
+        connection.request("POST" if form else method, path,
                            urlencode(form) if form else None, headers)
         reply = connection.getresponse()
         data = reply.read(2_000_001)
-        if reply.status != 200:
+        if reply.status != 200 and not (reply.status == 204 and response_type is None):
             try:
                 error = json.loads(data).get("error")
             except (ValueError, AttributeError):
@@ -56,8 +62,10 @@ def request_json(host, path, *, token=None, form=None):
             raise SpotifyError(reply.status, error, reply.getheader("Retry-After"))
         if len(data) > 2_000_000:
             raise CatalogError("Spotify's response was too large.")
+        if response_type is None:
+            return None
         result = json.loads(data)
-        if not isinstance(result, dict):
+        if not isinstance(result, response_type):
             raise ValueError
         return result
     except (OSError, ValueError, http.client.HTTPException):
@@ -230,7 +238,7 @@ class Catalog:
         except SpotifyError as error:
             if error.code == "invalid_grant" and previous:
                 self.token_file.unlink(missing_ok=True)
-                raise CatalogError(SIGNED_OUT)
+                raise AuthorizationRequired(SIGNED_OUT)
             if error.code in ("invalid_client", "invalid_grant"):
                 raise CatalogError("Spotify rejected sign-in. Check the app client ID and sign in again.")
             raise api_error(error)
@@ -239,8 +247,13 @@ class Catalog:
         if (not access or not refresh or not isinstance(expires, int) or expires <= 0
                 or str(data.get("token_type")).lower() != "bearer"):
             raise CatalogError("Spotify returned an incomplete sign-in response.")
+        # Refresh cannot add scopes. Older Argo sessions only requested read access.
+        fallback_scopes = previous.get("scope", READ_SCOPES) if previous else SCOPES
+        scope = data.get("scope", fallback_scopes)
+        if not isinstance(scope, str):
+            raise CatalogError("Spotify returned invalid account permissions.")
         session = {"client_id": client_id, "access_token": access, "refresh_token": refresh,
-                   "expires": time.time() + expires}
+                   "expires": time.time() + expires, "scope": scope}
         with tempfile.NamedTemporaryFile("w", dir=self.config, delete=False) as file:
             try:
                 json.dump(session, file)
@@ -251,37 +264,46 @@ class Catalog:
                 Path(file.name).unlink(missing_ok=True)
         return session
 
-    def access_token(self, rejected=None):
+    def access_token(self, rejected=None, required_scope=None):
         with self.lock:
             session = self.session()
             if not session:
-                raise CatalogError(SIGNED_OUT)
+                if not self.client_id():
+                    raise CatalogError(SETUP)
+                raise AuthorizationRequired(SIGNED_OUT)
             if session.get("access_token") == rejected or session.get("expires", 0) <= time.time() + 30:
                 session = self.store_tokens(
                     {"grant_type": "refresh_token", "refresh_token": session["refresh_token"]},
                     session["client_id"], session)
+            if required_scope and required_scope not in session.get("scope", READ_SCOPES).split():
+                raise AuthorizationRequired(RECONNECT)
             return session["access_token"]
 
-    def get(self, path, **params):
+    def api(self, path, *, method="GET", scope=None, response_type=dict, **params):
         if time.monotonic() < self.retry_at:
             raise CatalogError(f"Spotify is busy. Try again in {int(self.retry_at - time.monotonic()) + 1} seconds.")
         if params:
             path += "?" + urlencode(params)
-        token = self.access_token()
+        token = self.access_token(required_scope=scope)
         for attempt in range(2):
             try:
-                return self.fetch("api.spotify.com", "/v1/" + path, token=token)
+                return self.fetch("api.spotify.com", "/v1/" + path, token=token,
+                                  method=method, response_type=response_type)
             except SpotifyError as error:
                 if error.status == 401 and attempt == 0:
-                    token = self.access_token(rejected=token)
+                    token = self.access_token(rejected=token, required_scope=scope)
                     continue
                 if error.status == 401:
                     with self.lock:
                         if self.session().get("access_token") == token:
                             self.token_file.unlink(missing_ok=True)
-                    raise CatalogError(SIGNED_OUT)
+                    raise AuthorizationRequired(SIGNED_OUT)
                 if error.status == 429 and error.retry_after and error.retry_after.isdigit():
                     self.retry_at = time.monotonic() + int(error.retry_after)
+                if error.status == 403 and scope and isinstance(error.code, dict):
+                    reason = str(error.code.get("message", "")).lower()
+                    if "scope" in reason:
+                        raise AuthorizationRequired(RECONNECT)
                 raise api_error(error)
 
     def state(self):
@@ -369,7 +391,22 @@ class Catalog:
                 self.token_file.unlink(missing_ok=True)
             return {}
         if method == "profile":
-            return {"name": self.get("me").get("display_name")}
+            return {"name": self.api("me").get("display_name")}
+        if method in ("isTrackSaved", "setTrackSaved"):
+            uri = req.get("uri")
+            if not isinstance(uri, str) or not re.fullmatch(r"spotify:track:[A-Za-z0-9]{22}", uri):
+                raise CatalogError("Liked Songs requires a Spotify track.")
+            if method == "isTrackSaved":
+                values = self.api("me/library/contains", scope="user-library-read", response_type=list, uris=uri)
+                if len(values) != 1 or type(values[0]) is not bool:
+                    raise CatalogError("Spotify returned an invalid Liked Songs status.")
+                return {"saved": values[0]}
+            saved = req.get("saved")
+            if type(saved) is not bool:
+                raise CatalogError("Invalid Liked Songs request.")
+            self.api("me/library", method="PUT" if saved else "DELETE", scope="user-library-modify",
+                     response_type=None, uris=uri)
+            return {}
         offset = req.get("offset", 0)
         if type(offset) is not int or not 0 <= offset <= 100000:
             raise CatalogError("Invalid Spotify page.")
@@ -378,12 +415,12 @@ class Catalog:
             if not isinstance(query, str) or not 0 < len(query.strip()) <= 250 or offset > 1000:
                 raise CatalogError("Enter a search of up to 250 characters.")
             limit = 10
-            data = self.get("search", q=query.strip(), type="track,album,playlist", limit=limit, offset=offset)
+            data = self.api("search", q=query.strip(), type="track,album,playlist", limit=limit, offset=offset)
             pages = [data[key] for key in ("tracks", "albums", "playlists") if isinstance(data.get(key), dict)]
         elif method in ("playlists", "savedTracks"):
             limit = 20
             path = "me/playlists" if method == "playlists" else "me/tracks"
-            pages = [self.get(path, limit=limit, offset=offset)]
+            pages = [self.api(path, limit=limit, offset=offset)]
         else:
             raise CatalogError("Unsupported Spotify library request.")
         items = []
@@ -436,6 +473,8 @@ class LocalRequest(socketserver.StreamRequestHandler):
             if not isinstance(request, dict):
                 raise ValueError
             result = self.server.catalog.dispatch(request)
+        except AuthorizationRequired as error:
+            result = {"error": str(error), "requiresAuthorization": True}
         except CatalogError as error:
             result = {"error": str(error)}
         except (ValueError, TypeError):

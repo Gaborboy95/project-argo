@@ -10,6 +10,7 @@ import 'package:argo/core/projection/projection_service.dart';
 import 'package:argo/core/projection/projection_types.dart';
 import 'package:argo/features/media/media_page.dart';
 import 'package:argo/features/media/widgets/now_playing_panel.dart';
+import 'package:argo/integrations/spotify/spotify_catalog.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -72,6 +73,146 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  const firstTrack = 'spotify:track:1111111111111111111111';
+  const nextTrack = 'spotify:track:2222222222222222222222';
+  MediaSourceState spotifyTrack(String uri) => _source(
+    id: 'spotify.connect',
+    kind: MediaSourceKind.spotifyConnect,
+    details: MediaDetails(
+      title: 'Current track',
+      trackId: uri,
+      playback: MediaPlaybackState.paused,
+      positionMs: 12000,
+      durationMs: 90000,
+    ),
+    commands: const ['previous', 'play', 'next'],
+  );
+
+  Widget player(
+    _Media media,
+    _LikedCatalog catalog, {
+    double width = 600,
+    bool short = false,
+  }) => MaterialApp(
+    home: Scaffold(
+      body: SingleChildScrollView(
+        child: SizedBox(
+          width: width,
+          child: NowPlayingPanel(
+            media: media,
+            catalog: catalog,
+            prioritizeControls: short,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  testWidgets(
+    'timeline sits above centered transports and the liked toggle stays at the right edge',
+    (tester) async {
+      final catalog = _LikedCatalog();
+      final media = _Media([spotifyTrack(firstTrack)]);
+      for (final (width, short) in [
+        (640.0, false),
+        (340.0, true),
+        (220.0, true),
+      ]) {
+        await tester.pumpWidget(
+          player(media, catalog, width: width, short: short),
+        );
+        await tester.pumpAndSettle();
+        final bar = tester.getRect(
+          find.byKey(const ValueKey('media-reported-progress')),
+        );
+        final play = tester.getRect(find.byTooltip('play'));
+        final next = tester.getRect(find.byTooltip('next'));
+        final add = tester.getRect(find.byTooltip('Add to Liked Songs'));
+        expect(bar.bottom, lessThan(play.top));
+        expect(add.center.dy, closeTo(play.center.dy, .01));
+        expect(add.left, greaterThanOrEqualTo(next.right));
+        expect(add.right, closeTo(bar.right, .01));
+        expect(add.width, greaterThanOrEqualTo(48));
+        if (width > 240) expect(play.center.dx, closeTo(bar.center.dx, .01));
+      }
+      await _tap(tester, find.byTooltip('Add to Liked Songs'));
+      expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
+      await _tap(tester, find.byTooltip('Remove from Liked Songs'));
+      expect(find.byIcon(Icons.add_circle_outline_rounded), findsOneWidget);
+      expect(catalog.writes, [(firstTrack, true), (firstTrack, false)]);
+      expect(catalog.reads.toSet(), {firstTrack});
+      final readsBeforeMetadata = catalog.reads.length;
+      media.publish([spotifyTrack(firstTrack)]);
+      await tester.pumpAndSettle();
+      expect(catalog.reads.length, readsBeforeMetadata);
+      catalog.saved.add((uri: firstTrack, saved: true));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Remove from Liked Songs'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await media.events.close();
+      await catalog.saved.close();
+    },
+  );
+
+  testWidgets(
+    'late reads and writes for the previous song never change the next liked button',
+    (tester) async {
+      final catalog = _LikedCatalog();
+      final delayedRead = Completer<bool>();
+      catalog.delayed[firstTrack] = delayedRead.future;
+      final media = _Media([spotifyTrack(firstTrack)]);
+      await tester.pumpWidget(player(media, catalog));
+      expect(find.byTooltip('Checking Liked Songs'), findsOneWidget);
+      media.publish([spotifyTrack(nextTrack)]);
+      await tester.pump();
+      await tester.pump();
+      delayedRead.complete(true);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Add to Liked Songs'), findsOneWidget);
+      final delayedWrite = Completer<void>();
+      catalog.writing = delayedWrite.future;
+      await tester.tap(find.byTooltip('Add to Liked Songs'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Add to Liked Songs'));
+      media.publish([spotifyTrack(firstTrack)]);
+      await tester.pump();
+      delayedWrite.complete();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Remove from Liked Songs'), findsOneWidget);
+      expect(catalog.writes, [(nextTrack, true)]);
+      media.publish([spotifyTrack('spotify:episode:3333333333333333333333')]);
+      await tester.pump();
+      expect(find.byIcon(Icons.add_circle_outline_rounded), findsNothing);
+      expect(find.byIcon(Icons.check_circle_rounded), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await media.events.close();
+      await catalog.saved.close();
+    },
+  );
+
+  testWidgets(
+    'reconnects a read-only Spotify grant on request and rechecks before writing',
+    (tester) async {
+      final catalog = _LikedCatalog()..readOnly = true;
+      final media = _Media([spotifyTrack(firstTrack)]);
+      await tester.pumpWidget(player(media, catalog));
+      await tester.pumpAndSettle();
+      await _tap(tester, find.byTooltip('Add to Liked Songs'));
+      expect(catalog.logins, 0);
+      expect(find.byIcon(Icons.check_circle_rounded), findsNothing);
+      await _tap(tester, find.text('Link Spotify'));
+      expect(catalog.logins, 1);
+      expect(catalog.reads, [firstTrack, firstTrack]);
+      expect(catalog.writes, isEmpty);
+      await _tap(tester, find.byTooltip('Add to Liked Songs'));
+      expect(catalog.writes, [(firstTrack, true)]);
+      expect(find.byTooltip('Remove from Liked Songs'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await media.events.close();
+      await catalog.saved.close();
+    },
+  );
+
   testWidgets(
     'Spotify progress follows a timestamp and resets on pause and seek',
     (tester) async {
@@ -652,4 +793,43 @@ final class _DirectProjectionService implements ProjectionService {
   @override
   Future<void> setVideoVisibility(String streamId, bool visible) =>
       backend.setVideoVisibility(streamId, visible);
+}
+
+class _LikedCatalog extends SpotifyCatalog {
+  final saved = StreamController<({String uri, bool saved})>.broadcast();
+  final reads = <String>[];
+  final writes = <(String, bool)>[];
+  final delayed = <String, Future<bool>>{};
+  bool readOnly = false;
+  int logins = 0;
+  Future<void>? writing;
+  @override
+  Stream<({String uri, bool saved})> get savedTrackChanges => saved.stream;
+  @override
+  Future<bool> isTrackSaved(String uri) async {
+    reads.add(uri);
+    return await delayed[uri] ?? false;
+  }
+
+  @override
+  Future<void> setTrackSaved(String uri, bool liked) async {
+    if (readOnly) {
+      throw const SpotifyCatalogException(
+        'Spotify permission required.',
+        requiresAuthorization: true,
+      );
+    }
+    writes.add((uri, liked));
+    await writing;
+    saved.add((uri: uri, saved: liked));
+  }
+
+  @override
+  Future<void> beginLogin() async {
+    logins++;
+    readOnly = false;
+  }
+
+  @override
+  Future<SpotifyAccountState> account() async => SpotifyAccountState.connected;
 }

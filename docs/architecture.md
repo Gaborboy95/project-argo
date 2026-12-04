@@ -96,7 +96,7 @@ retain horizontal scrolling. There is no reference canvas or application scale t
 Short content areas let panels use all space above the dock. The compact Climate
 panel prioritizes temperature controls before the simulation explanation, and
 narrow Apps grids use smaller tiles while preserving visible labels.
-Narrow expanded Media panels place playback controls before artwork and detailed metadata.
+Expanded Media places the timeline above the playback controls. Short windows bring this row ahead of the track details.
 The compact player shows artwork and two metadata lines beside playback controls
 on wider screens. Narrow portrait players put metadata above 48-pixel transport
 targets; very short narrow windows omit artwork to preserve those controls. Drag

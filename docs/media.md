@@ -541,7 +541,10 @@ configuration determine the final output. [Spotify Soloist](https://github.com/s
    choose the sign-in action, and approve access in the browser **on the same host**.
    Use the same Spotify account you paired to the Soloist receiver.
 4. Choose a playlist or liked song, or search for a track, album or playlist on
-   the head unit. Catalog requests use the host's network even in the IVI simulator.
+   the head unit. In the expanded player, tap the circled plus to add the current
+   track to Liked Songs. A checkmark means it is saved. Tap it to remove the track.
+   Existing accounts may need to approve library editing once. Catalog requests
+   use the host's network even in the IVI simulator.
 
 Soloist supplies the current album cover even when the Spotify library is signed out.
 Library lists, saved tracks and search show the artwork supplied by the Web API.

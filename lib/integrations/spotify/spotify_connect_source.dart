@@ -36,6 +36,7 @@ final class SpotifyConnectSource {
   final Future<void> Function() takeEntertainment;
   final String _socketPath;
   final SpotifyCatalog _catalog;
+  SpotifyCatalog get catalog => _catalog;
   final SpotifyResumeStore? _resumeStore;
   Timer? _retryPosition;
   int _positionAttempts = 0;

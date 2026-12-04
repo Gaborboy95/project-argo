@@ -200,6 +200,10 @@ class _DashboardFloatingMediaState extends State<DashboardFloatingMedia>
                               media: widget.media,
                               scale: widget.scale,
                               expanded: true,
+                              prioritizeControls:
+                                  widget.expandedHeight -
+                                      (widget.guidance == null ? 0 : 62) <
+                                  480,
                               spotify: widget.spotify,
                               onDevices: widget.onDevices,
                               onDismiss: () => _snap(0),

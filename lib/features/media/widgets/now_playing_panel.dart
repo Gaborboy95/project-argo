@@ -2,8 +2,10 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../integrations/spotify/spotify_catalog.dart';
 import '../../../integrations/spotify/spotify_connect_source.dart';
 import 'spotify_library_panel.dart';
+import 'spotify_liked_track_button.dart';
 
 import '../../../core/media/media_session_service.dart';
 import '../../../core/media/media_state.dart';
@@ -41,6 +43,7 @@ class NowPlayingPanel extends StatefulWidget {
     super.key,
     required this.media,
     this.spotify,
+    this.catalog,
     this.projectionSnapshot,
     this.onDevices,
     this.onClose,
@@ -49,6 +52,7 @@ class NowPlayingPanel extends StatefulWidget {
   });
   final MediaSessionService? media;
   final SpotifyConnectSource? spotify;
+  final SpotifyCatalog? catalog;
   final ProjectionSnapshot? projectionSnapshot;
   final VoidCallback? onDevices, onClose;
   final double scale;
@@ -105,9 +109,11 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
       final snapshot = state.data ?? widget.media?.current;
       final source = snapshot?.activeSource;
       final spotify = widget.spotify;
+      final catalog = widget.catalog ?? spotify?.catalog;
       if (_showSpotify && spotify != null) {
         final playing = source?.id == SpotifyConnectSource.id ? source : null;
         return SpotifyLibraryPanel(
+          catalog: catalog,
           onBack: () => setState(() => _showSpotify = false),
           onPlay: spotify.play,
           current: playing,
@@ -125,7 +131,6 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
       return LayoutBuilder(
         builder: (context, constraints) {
           final narrow = constraints.maxWidth < 520;
-          final controlsFirst = narrow || widget.prioritizeControls;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -169,9 +174,9 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
                 _empty(snapshot)
               else ...[
                 const SizedBox(height: 16),
-                if (controlsFirst) ...[
-                  _controls(source, available),
-                  const SizedBox(height: 20),
+                if (widget.prioritizeControls) ...[
+                  _playback(source, available, catalog),
+                  const SizedBox(height: 16),
                 ],
                 MediaTrackGestures(
                   key: ValueKey((source.id, source.sessionId, source.deviceId)),
@@ -183,11 +188,9 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
                       : null,
                   child: _track(source, narrow),
                 ),
-                const SizedBox(height: 20),
-                MediaPlaybackProgress(details: source.details),
-                if (!controlsFirst) ...[
-                  const SizedBox(height: 20),
-                  _controls(source, available),
+                if (!widget.prioritizeControls) ...[
+                  const SizedBox(height: 16),
+                  _playback(source, available, catalog),
                 ],
                 if (source.commands.isEmpty) ...[
                   const SizedBox(height: 12),
@@ -331,7 +334,7 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
       builder: (context, constraints) {
         final textScale = MediaQuery.textScalerOf(context).scale(1);
         final art = math.min(
-          narrow ? 112.0 : 220.0,
+          narrow ? 112.0 : 176.0,
           constraints.maxWidth * .32,
         );
         final metadata = Column(
@@ -423,21 +426,68 @@ class _NowPlayingPanelState extends State<NowPlayingPanel> {
     );
   }
 
-  Widget _controls(MediaSourceState source, bool available) => LayoutBuilder(
-    builder: (context, constraints) => Center(
-      child: MediaTransportControls(
-        source: source,
-        busy: !available,
-        extent: math.min(
-          72 * widget.scale.clamp(1, 1.3),
-          constraints.maxWidth / 3,
+  Widget _playback(
+    MediaSourceState source,
+    bool available,
+    SpotifyCatalog? catalog,
+  ) {
+    final track = source.details.trackId;
+    final like =
+        source.kind == MediaSourceKind.spotifyConnect &&
+            catalog != null &&
+            track != null &&
+            SpotifyLikedTrackButton.supports(track)
+        ? SpotifyLikedTrackButton(
+            key: ValueKey((catalog, source.sessionId, track)),
+            catalog: catalog,
+            uri: track,
+            enabled: available,
+          )
+        : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        MediaPlaybackProgress(details: source.details),
+        const SizedBox(height: 8),
+        LayoutBuilder(
+          builder: (context, box) {
+            const tap = kMinInteractiveDimension;
+            final width = like == null
+                ? box.maxWidth
+                : math.max(4 * tap, box.maxWidth);
+            final leading = like == null
+                ? 0.0
+                : (width - 4 * tap).clamp(0.0, tap);
+            final groupWidth = width - leading - (like == null ? 0 : tap);
+            final controls = MediaTransportControls(
+              source: source,
+              busy: !available,
+              extent: math.min(72 * widget.scale.clamp(1, 1.3), groupWidth / 3),
+              filledPrimary: true,
+              showSeek: true,
+              onCommand: (command) => _command(source, command),
+            );
+            if (like == null) return Center(child: controls);
+            final row = SizedBox(
+              width: width,
+              child: Row(
+                children: [
+                  SizedBox(width: leading),
+                  Expanded(child: Center(child: controls)),
+                  SizedBox.square(dimension: tap, child: like),
+                ],
+              ),
+            );
+            if (width <= box.maxWidth) return row;
+            return SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: row,
+            );
+          },
         ),
-        filledPrimary: true,
-        showSeek: true,
-        onCommand: (command) => _command(source, command),
-      ),
-    ),
-  );
+      ],
+    );
+  }
 
   Future<void> _command(MediaSourceState source, String command) => _run(
     () => widget.media!.command(source.id, command),

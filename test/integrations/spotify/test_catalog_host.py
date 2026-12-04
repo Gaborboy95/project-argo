@@ -90,6 +90,73 @@ class CatalogTest(unittest.TestCase):
                 response.read.return_value = invalid
                 self.assertIsNone(host.download_cover(url))
 
+    def test_liked_track_status_save_and_remove_use_track_uris(self):
+        self.sign_in()
+        uri = "spotify:track:" + "B" * 22
+        req = {"method": "isTrackSaved", "uri": uri}
+        self.fetch.side_effect = [[False], None, [True], None, [False]]
+        self.assertEqual(self.catalog.dispatch(req), {"saved": False})
+        self.assertEqual(self.catalog.dispatch({**req, "method": "setTrackSaved", "saved": True}), {})
+        self.assertEqual(self.catalog.dispatch(req), {"saved": True})
+        self.assertEqual(self.catalog.dispatch({**req, "method": "setTrackSaved", "saved": False}), {})
+        self.assertEqual(self.catalog.dispatch(req), {"saved": False})
+        calls = self.fetch.call_args_list
+        self.assertEqual([call.kwargs["method"] for call in calls], ["GET", "PUT", "GET", "DELETE", "GET"])
+        for call in calls:
+            url = urlsplit(call.args[1])
+            self.assertEqual(call.args[0], "api.spotify.com")
+            self.assertEqual(url.path, "/v1/me/library/contains" if call.kwargs["method"] == "GET" else "/v1/me/library")
+            self.assertEqual(parse_qs(url.query), {"uris": [uri]})
+        self.fetch.reset_mock()
+        for bad in [None, "spotify:episode:" + "B" * 22, "spotify:track:a", uri + "," + uri]:
+            with self.assertRaises(host.CatalogError):
+                self.catalog.dispatch({**req, "uri": bad})
+        with self.assertRaises(host.CatalogError):
+            self.catalog.dispatch({**req, "method": "setTrackSaved", "saved": "false"})
+        self.fetch.assert_not_called()
+
+    def test_old_grant_remains_readable_and_cannot_gain_write_access_on_refresh(self):
+        self.sign_in()
+        session = self.catalog.session()
+        session.pop("scope")
+        session["expires"] = 0
+        self.catalog.token_file.write_text(json.dumps(session))
+        uri = "spotify:track:" + "A" * 22
+        self.fetch.side_effect = [token("renewed", None), [True]]
+        self.assertEqual(self.catalog.dispatch({"method": "isTrackSaved", "uri": uri}), {"saved": True})
+        self.assertEqual(self.catalog.session()["scope"], host.READ_SCOPES)
+        self.fetch.reset_mock()
+        with self.assertRaises(host.AuthorizationRequired):
+            self.catalog.dispatch({"method": "setTrackSaved", "uri": uri, "saved": False})
+        self.fetch.assert_not_called()
+        self.assertEqual(self.catalog.state(), "connected")
+        self.catalog.token_file.unlink()
+        with self.assertRaises(host.AuthorizationRequired):
+            self.catalog.dispatch({"method": "isTrackSaved", "uri": uri})
+
+    def test_library_http_boolean_arrays_and_bodyless_success(self):
+        with patch.object(host.http.client, "HTTPSConnection") as conn:
+            response = conn.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b"[false]"
+            self.assertEqual(host.request_json("api.spotify.com", "/v1/me/library/contains",
+                                               response_type=list), [False])
+            for method, status in [("PUT", 200), ("DELETE", 204)]:
+                response.status = status
+                response.read.return_value = b""
+                self.assertIsNone(host.request_json("api.spotify.com", "/v1/me/library", method=method,
+                                                     response_type=None))
+                self.assertEqual(conn.return_value.request.call_args.args[:3], (method, "/v1/me/library", None))
+            response.status = 403
+            response.read.return_value = b'{"error":{"message":"Insufficient client scope"}}'
+            self.sign_in()
+            self.catalog.fetch = host.request_json
+            with self.assertRaises(host.AuthorizationRequired):
+                self.catalog.dispatch({"method": "setTrackSaved", "uri": "spotify:track:" + "A" * 22, "saved": True})
+            response.read.return_value = b'{"error":{"message":"App access denied"}}'
+            with self.assertRaisesRegex(host.CatalogError, "allowed in your app dashboard"):
+                self.catalog.dispatch({"method": "setTrackSaved", "uri": "spotify:track:" + "A" * 22, "saved": False})
+
     def test_browser_pkce_state_and_private_session(self):
         self.assertEqual(self.catalog.dispatch({"method": "account"}), {"state": "unconfigured"})
         (self.directory / "client-id").write_text(self.client)
@@ -103,6 +170,7 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(auth.hostname, "accounts.spotify.com")
         self.assertEqual(fields["redirect_uri"], [host.REDIRECT])
         self.assertEqual(fields["code_challenge_method"], ["S256"])
+        self.assertIn("user-library-modify", fields["scope"][0].split())
         self.assertEqual(self.catalog.state(), "connecting")
         with self.assertRaises(host.CatalogError):
             self.catalog.callback({"state": ["wrong"], "code": ["bad"]})

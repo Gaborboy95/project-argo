@@ -686,17 +686,6 @@ class _AppShellState extends State<AppShell>
                                     final textScale = MediaQuery.textScalerOf(
                                       context,
                                     ).scale(1).clamp(1.0, 2.0);
-                                    final idealHeight =
-                                        (hasSources ? 460.0 : 300.0) *
-                                            textScale +
-                                        (route == null ? 0 : 64);
-                                    final maxHeight =
-                                        (sheetHeight -
-                                                DashboardGeometry.mediaEdgeGap)
-                                            .clamp(
-                                              geometry.closedMediaHeight,
-                                              double.infinity,
-                                            );
                                     return DashboardFloatingMedia(
                                       spotify:
                                           services
@@ -716,10 +705,12 @@ class _AppShellState extends State<AppShell>
                                           : null,
                                       collapsedHeight:
                                           geometry.closedMediaHeight,
-                                      expandedHeight: idealHeight.clamp(
-                                        geometry.closedMediaHeight,
-                                        maxHeight,
-                                      ),
+                                      expandedHeight: geometry
+                                          .expandedMediaHeight(
+                                            hasSources: hasSources,
+                                            textScale: textScale,
+                                            hasGuidance: route != null,
+                                          ),
                                       open: _panel == 'media',
                                       onOpen: () {
                                         if (!_reverseOwnsPresentation) {
