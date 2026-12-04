@@ -324,10 +324,9 @@ final class SocketCanProvider implements CanProvider {
       case 'startupError':
         final error = StateError('${raw['error']}');
         if (!_ready.isCompleted) _ready.completeError(error);
-      case 'workerError':
+      case 'transportOffline':
         final error = StateError('${raw['error']}');
         final stackTrace = StackTrace.fromString('${raw['stackTrace'] ?? ''}');
-        _workerFailure = error;
         _reportError(error, stackTrace);
     }
   }
@@ -495,22 +494,40 @@ void _socketCanWorkerMain(Map<String, Object?> initial) async {
   final hostPort = initial['hostPort']! as SendPort;
   final commands = ReceivePort();
   _SocketCanWorker? worker;
-  try {
+  Timer? retry;
+  void report(Object error, StackTrace trace) {
+    hostPort.send({
+      'type': 'transportOffline',
+      'error': error.toString(),
+      'stackTrace': trace.toString(),
+    });
+  }
+
+  void openSocket() {
     worker = _SocketCanWorker.open(
       hostPort: hostPort,
       interfaceName: initial['interfaceName']! as String,
       logicalBus: initial['logicalBus']! as String,
       writesEnabled: initial['writesEnabled']! as bool,
       onFatalError: (error, stackTrace) {
-        hostPort.send({
-          'type': 'workerError',
-          'error': error.toString(),
-          'stackTrace': stackTrace.toString(),
+        worker = null;
+        report(error, stackTrace);
+        // Keep the command port and plugin subscriptions alive. Never replay a
+        // write from the previous connection, even if the interface name returns.
+        retry = Timer.periodic(const Duration(seconds: 1), (timer) {
+          try {
+            openSocket();
+            timer.cancel();
+          } on FileSystemException {
+            // The CAN interface may still be down or absent.
+          }
         });
-        commands.close();
       },
-    );
-    worker.start();
+    )..start();
+  }
+
+  try {
+    openSocket();
     hostPort.send({'type': 'ready', 'commands': commands.sendPort});
   } on Object catch (error, stackTrace) {
     worker?.close();
@@ -523,7 +540,7 @@ void _socketCanWorkerMain(Map<String, Object?> initial) async {
     if (raw is! Map<Object?, Object?>) continue;
     if (raw['type'] == 'frameAck') {
       final batchId = raw['batchId'];
-      if (batchId is int) worker.acknowledgeFrames(batchId);
+      if (batchId is int) worker?.acknowledgeFrames(batchId);
       continue;
     }
     if (raw['type'] != 'command') continue;
@@ -534,10 +551,15 @@ void _socketCanWorkerMain(Map<String, Object?> initial) async {
     try {
       switch (operation) {
         case 'send':
-          worker.send(raw['frame']! as Uint8List);
+          final connection = worker;
+          if (connection == null) {
+            throw StateError('SocketCAN interface is offline.');
+          }
+          connection.send(raw['frame']! as Uint8List);
         case 'close':
           shouldClose = true;
-          worker.close();
+          retry?.cancel();
+          worker?.close();
         default:
           throw StateError('Unknown SocketCAN operation "$operation".');
       }
@@ -555,7 +577,8 @@ void _socketCanWorkerMain(Map<String, Object?> initial) async {
       return;
     }
   }
-  worker.close();
+  retry?.cancel();
+  worker?.close();
 }
 
 final class _SocketCanWorker {
@@ -642,7 +665,10 @@ final class _SocketCanWorker {
         calloc.free(errorMask);
       }
 
-      buffer = calloc<Uint8>(_canFdFrameSize);
+      buffer = calloc<Uint8>(_canFdFrameSize + _pollFdSize);
+      final pollFd = buffer + _canFdFrameSize;
+      pollFd.cast<Int32>().value = socket;
+      (pollFd + 4).cast<Int16>().value = _pollIn;
       return _SocketCanWorker._(
         hostPort: hostPort,
         interfaceName: interfaceName,
@@ -694,6 +720,17 @@ final class _SocketCanWorker {
     try {
       final frames = <Map<String, Object?>>[];
       for (var received = 0; received < 128; received++) {
+        final pollFd = buffer + _canFdFrameSize;
+        final ready = _bindings.poll(pollFd.cast(), 1, 0);
+        if (ready == 0) break;
+        if (ready < 0 && _bindings.errno == _errorInterrupted) continue;
+        final events = (pollFd + 6).cast<Int16>().value;
+        if (ready < 0 || (events & (_pollHup | _pollNval)) != 0) {
+          throw FileSystemException(
+            'SocketCAN poll failed (events $events)',
+            interfaceName,
+          );
+        }
         final length = _bindings.receive(
           _socket,
           buffer.cast(),
@@ -702,7 +739,7 @@ final class _SocketCanWorker {
         );
         if (length < 0) {
           final errorNumber = _bindings.errno;
-          if (errorNumber == _errorTryAgain) break;
+          if (errorNumber == _errorTryAgain && (events & _pollErr) == 0) break;
           if (errorNumber == _errorInterrupted) continue;
           throw FileSystemException(
             'Could not receive SocketCAN frame (errno $errorNumber)',
@@ -875,7 +912,14 @@ final class _LinuxSocketBindings {
   _LinuxSocketBindings(DynamicLibrary library)
     : socket = library.lookupFunction<_SocketNative, _SocketDart>('socket'),
       bind = library.lookupFunction<_BindNative, _BindDart>('bind'),
-      receive = library.lookupFunction<_ReceiveNative, _ReceiveDart>('recv'),
+      poll = library.lookupFunction<_PollNative, _PollDart>(
+        'poll',
+        isLeaf: true,
+      ),
+      receive = library.lookupFunction<_ReceiveNative, _ReceiveDart>(
+        'recv',
+        isLeaf: true,
+      ),
       send = library.lookupFunction<_SendNative, _SendDart>('send'),
       setSocketOption = library
           .lookupFunction<_SetSocketOptionNative, _SetSocketOptionDart>(
@@ -904,6 +948,7 @@ final class _LinuxSocketBindings {
 
   final _SocketDart socket;
   final _BindDart bind;
+  final _PollDart poll;
   final _ReceiveDart receive;
   final _SendDart send;
   final _SetSocketOptionDart setSocketOption;
@@ -937,6 +982,13 @@ typedef _IfNameToIndexDart = int Function(Pointer<Utf8>);
 typedef _ErrnoLocationNative = Pointer<Int32> Function();
 typedef _ErrnoLocationDart = Pointer<Int32> Function();
 
+typedef _PollNative = Int32 Function(Pointer<Void>, UnsignedLong, Int32);
+typedef _PollDart = int Function(Pointer<Void>, int, int);
+const _pollFdSize = 8;
+const _pollIn = 1;
+const _pollErr = 0x08;
+const _pollHup = 0x10;
+const _pollNval = 0x20;
 const _interfaceNameSize = 16;
 const _addressFamilyCan = 29;
 const _socketRaw = 3;
