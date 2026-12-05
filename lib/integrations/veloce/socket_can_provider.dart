@@ -17,6 +17,7 @@ final class SocketCanConfiguration {
     required this.logicalBus,
     this.writesEnabled = false,
     this.requiresListenOnly = false,
+    this.expectedInterfaceIndex,
     this.maxPendingPerSubscription = 32,
   }) {
     if (requiresListenOnly && writesEnabled) {
@@ -76,6 +77,7 @@ final class SocketCanConfiguration {
   final String logicalBus;
   final bool writesEnabled;
   final bool requiresListenOnly;
+  final int? expectedInterfaceIndex;
   final int maxPendingPerSubscription;
 
   static String _valueOrDefault(
@@ -172,6 +174,7 @@ final class SocketCanProvider implements CanProvider {
           'logicalBus': configuration.logicalBus,
           'writesEnabled': configuration.writesEnabled,
           'requiresListenOnly': configuration.requiresListenOnly,
+          'expectedIndex': configuration.expectedInterfaceIndex,
         },
         debugName: 'argo:socketcan:${configuration.interfaceName}',
         onError: _errors.sendPort,
@@ -547,6 +550,7 @@ void _socketCanWorkerMain(Map<String, Object?> initial) async {
       logicalBus: initial['logicalBus']! as String,
       writesEnabled: initial['writesEnabled']! as bool,
       requiresListenOnly: initial['requiresListenOnly']! as bool,
+      expectedIndex: initial['expectedIndex'] as int?,
       onFatalError: (error, stackTrace) {
         worker = null;
         report(error, stackTrace);
@@ -637,6 +641,7 @@ final class _SocketCanWorker {
     required String logicalBus,
     required bool writesEnabled,
     required bool requiresListenOnly,
+    required int? expectedIndex,
     required void Function(Object error, StackTrace stackTrace) onFatalError,
   }) {
     final bindings = _LinuxSocketBindings.open();
@@ -652,6 +657,12 @@ final class _SocketCanWorker {
         );
       }
 
+      if (expectedIndex != null && interfaceIndex != expectedIndex) {
+        throw FileSystemException(
+          'CAN interface was replaced; restart discovery',
+          interfaceName,
+        );
+      }
       if (requiresListenOnly) {
         final details = Process.runSync('ip', [
           '-json',

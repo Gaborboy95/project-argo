@@ -44,6 +44,12 @@ Each socket open (including reconnect) checks the active physical interface
 with iproute2 and requires UP and LISTEN-ONLY. Configure the adapter in silent
 mode before connecting it to the vehicle. Older Argo builds reject schema 2.
 
+To listen on multiple physical buses, select `VELOCE_CAN_INPUT=socketcan-listen`.
+Supply the logical bus names in `VELOCE_SOCKETCAN_BUSES`, for example
+`{"front":{"interface":"can3","ifindex":5},"rear":{"interface":"can2","ifindex":4}}`.
+Use current Linux interface indices. All sockets require active listen-only mode.
+A replacement interface with the same name requires a new launch.
+
 Other unknown JSON fields are ignored by the current parser; there is no plugin-path,
 credential, CAN-interface or schema-extension field in this schema.
 Recognized capability constants are `vehicle.telemetry`, `climate.control`,

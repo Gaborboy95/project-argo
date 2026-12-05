@@ -2,6 +2,7 @@ import 'package:veloce_lua_core/veloce_lua_core.dart';
 
 import '../../core/runtime/argo_runtime_mode.dart';
 import '../../core/vehicle/vehicle_transport_lifecycle.dart';
+import 'listen_only_can_buses.dart';
 import 'restartable_can_provider.dart';
 import 'socket_can_provider.dart';
 
@@ -53,6 +54,28 @@ Future<VeloceCanProviderSelection> selectVeloceCanProvider({
     );
   }
 
+  Future<CanProvider> open(SocketCanConfiguration config) =>
+      startSocketCan == null
+      ? SocketCanProvider.start(config, onError: onSocketCanError)
+      : startSocketCan(config);
+
+  if (environment['VELOCE_CAN_INPUT']?.trim().toLowerCase() ==
+      'socketcan-listen') {
+    final buses = parseListenOnlyCanBuses(
+      environment['VELOCE_SOCKETCAN_BUSES'],
+    );
+    final provider = await RestartableCanProvider.start(
+      delegateFactory: () => ListenOnlyCanBuses.open(buses, open),
+      writesEnabled: false,
+    );
+    return VeloceCanProviderSelection._(
+      source: VeloceCanProviderSource.socketCan,
+      provider: provider,
+      transportLifecycle: provider,
+      description:
+          'SocketCAN listen-only (${buses.map((b) => "${b.logicalBus}=${b.interfaceName}").join(", ")}, writes=false)',
+    );
+  }
   final configuration = SocketCanConfiguration.fromEnvironment(
     environment,
     requiresListenOnly: requiresListenOnly,
@@ -66,12 +89,8 @@ Future<VeloceCanProviderSelection> selectVeloceCanProvider({
     );
   }
 
-  Future<CanProvider> createDelegate() => startSocketCan == null
-      ? SocketCanProvider.start(configuration, onError: onSocketCanError)
-      : startSocketCan(configuration);
-
   final provider = await RestartableCanProvider.start(
-    delegateFactory: createDelegate,
+    delegateFactory: () => open(configuration),
     writesEnabled: configuration.writesEnabled,
   );
   return VeloceCanProviderSelection._(

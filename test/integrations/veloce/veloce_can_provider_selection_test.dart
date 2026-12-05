@@ -81,6 +81,78 @@ void main() {
     },
   );
 
+  const multi = {
+    'VELOCE_CAN_INPUT': 'socketcan-listen',
+    'VELOCE_SOCKETCAN_BUSES': '{"a":{"interface":"can9","ifindex":8},"b":{"interface":"can2","ifindex":7}}',
+    'VELOCE_CAN_WRITE_ENABLED': 'true',
+  };
+  test('two physical channels route independently and restore subscriptions after resume', () async {
+    final peers = <String, InMemoryCanProvider>{};
+    final selection = await selectVeloceCanProvider(
+      runtimeMode: ArgoRuntimeMode.production,
+      environment: multi,
+      startSocketCan: (c) async {
+        expect(c.writesEnabled, isFalse);
+        expect(c.requiresListenOnly, isTrue);
+        expect(c.expectedInterfaceIndex, c.logicalBus == 'a' ? 8 : 7);
+        return peers[c.logicalBus] = InMemoryCanProvider();
+      },
+    );
+    final can = selection.provider!;
+    addTearDown(can.close);
+    final events = <String>[];
+    for (final bus in ['a', 'b']) {
+      await can.subscribe(
+        ownerId: 'test',
+        filter: CanFilter(bus: bus),
+        onFrame: (f) {
+          events.add(f.bus);
+        },
+      );
+    }
+    Future<void> receive() async {
+      for (final bus in ['a', 'b']) {
+        final frame = CanFrame(bus: bus, id: 1, data: [1]);
+        expect(peers[bus]!.inject(frame).matchedSubscriptions, 1);
+        expect(
+          peers[bus == 'a' ? 'b' : 'a']!.inject(frame).matchedSubscriptions,
+          0,
+        );
+        await peers[bus]!.flush();
+        await expectLater(
+          can.send(ownerId: 'test', frame: frame),
+          throwsA(isA<CanWriteDisabledException>()),
+        );
+        expect(peers[bus]!.sentHistory, isEmpty);
+      }
+    }
+
+    await receive();
+    await selection.transportLifecycle.quiesce();
+    await selection.transportLifecycle.resume();
+    await receive();
+    expect(events, ['a', 'b', 'a', 'b']);
+  });
+
+  test('partial multibus startup closes the first channel', () async {
+    final first = InMemoryCanProvider();
+    await expectLater(
+      selectVeloceCanProvider(
+        runtimeMode: ArgoRuntimeMode.production,
+        environment: multi,
+        startSocketCan: (c) async {
+          if (c.logicalBus == 'b') throw StateError('offline');
+          return first;
+        },
+      ),
+      throwsStateError,
+    );
+    expect(
+      () => first.inject(CanFrame(bus: 'a', id: 1, data: [0])),
+      throwsStateError,
+    );
+  });
+
   test('simulation selects a write-disabled in-memory provider', () async {
     final selection = await selectVeloceCanProvider(
       runtimeMode: ArgoRuntimeMode.simulation,

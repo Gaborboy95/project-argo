@@ -117,7 +117,8 @@ not by a separate Veloce daemon. All are optional.
 | `VELOCE_PLUGIN_STORAGE` | Per-user `storage/` | Directory, not database filename; app appends `plugins.sqlite3`. Writable. Example `$HOME/.local/share/project-argo/dev-plugin-storage`. |
 | `VELOCE_LUA_LIBRARY` | Platform loader name: Linux `libveloce_lua_native.so`, Windows `veloce_lua_native.dll` | Matching built native library. Example `$HOME/dev/infotainment/bundle/argo-render-test/lib/libveloce_lua_native.so`. |
 | `VELOCE_TRACE_VEHICLE_KEY` | Unset/blank: off; one normalized signal key | Terminal/developer log subscription. Example `engine.rpm` with synthetic input; do not trace private vehicle data in shared logs. |
-| `VELOCE_CAN_INPUT` | Unset: unavailable; trimmed case-insensitive `socketcan` selects Linux CAN; other strings also leave it unavailable | Only production mode uses selection. Safe example unset; use `socketcan` only with preconfigured vcan for development. |
+| `VELOCE_CAN_INPUT` | Unset by default | `socketcan` selects one interface. `socketcan-listen` selects the named read-only interfaces below. |
+| `VELOCE_SOCKETCAN_BUSES` | Required for `socketcan-listen` | JSON mapping each logical bus to its physical interface name and current ifindex. See [vehicle integrations](vehicle-integrations.md). |
 | `VELOCE_SOCKETCAN_INTERFACE` | `can0`; nonempty interface name under 16 characters, no slash/NUL | Only SocketCAN selection; existing Linux interface. Example `vcan0`. |
 | `VELOCE_CAN_BUS` | `comfort`; 1–64 letters/digits/underscore/hyphen | Logical name used by plugin filters, not interface name. Example `comfort`. |
 | `VELOCE_CAN_WRITE_ENABLED` | `false`; true: `1/true/yes/on`; false: `0/false/no/off` (case-insensitive) | Only SocketCAN selection; invalid boolean fails. Example `false`. Writes additionally need plugin `can.write` permission/filter/rate grants. Simulation always disables writes. |
