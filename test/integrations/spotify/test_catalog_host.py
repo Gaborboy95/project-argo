@@ -43,6 +43,53 @@ class CatalogTest(unittest.TestCase):
         self.catalog.store_tokens({}, self.client)
         self.fetch.reset_mock()
 
+    def test_album_and_playlist_cover_selection_and_private_cache(self):
+        def url(char):
+            return "https://i.scdn.co/image/" + char * 40
+        images = [{"width": w, "url": url(c)} for w, c in [(640, "a"), (64, "b"), (300, "c")]]
+        for kind in ("track", "album", "playlist"):
+            art = {"album": {"images": images}} if kind == "track" else {"images": images}
+            self.assertEqual(host.compact_item({**item(kind, "Title"), **art})["artworkUrl"], url("c"))
+        for candidate in ["https://image-cdn-fa.spotifycdn.com/image/" + "a" * 40,
+                          "https://image-cdn-ak.spotifycdn.com/image/" + "b" * 40,
+                          "https://mosaic.scdn.co/300/" + "c" * 160]:
+            self.assertEqual(host.cover_url([{"url": candidate}]), candidate)
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
+                               "/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")
+        self.assertEqual(host.image_dimensions(png), (1, 1))
+        fetch = Mock(return_value=png)
+        cache = host.ArtworkCache(self.directory / "cache", fetch, limit=1)
+        self.catalog.artwork = cache
+        # The same public cover works before account setup and is downloaded once.
+        path = Path(self.catalog.dispatch({"method": "artwork", "url": url("c")})["path"])
+        self.assertEqual(path.read_bytes(), png)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(str(path), cache.resolve(url("c")))
+        fetch.assert_called_once_with(url("c"))
+        self.assertIsNone(cache.resolve("http://127.0.0.1/"))
+        self.assertIsNone(cache.resolve("https://i.scdn.co@evil.example/image/" + "a" * 40))
+        cache.resolve(url("b"))
+        self.assertFalse(path.exists())
+
+    def test_cdn_image_bounds_and_redirect(self):
+        url = "https://i.scdn.co/image/" + "a" * 40
+        jpeg = bytes.fromhex("ffd8 ffc0 000b 08 012c 0280 01 01 11 00 ffd9")
+        with patch.object(host.http.client, "HTTPSConnection") as connection:
+            client = connection.return_value
+            response = client.getresponse.return_value
+            response.status = 302
+            self.assertIsNone(host.download_cover(url))
+            response.read.assert_not_called()
+            response.status = 200
+            response.read.return_value = jpeg
+            self.assertEqual(host.image_dimensions(jpeg), (640, 300))
+            self.assertEqual(host.download_cover(url), jpeg)
+            response.read.assert_called_with(host._MAX_ART_BYTES + 1)
+            for invalid in [jpeg[:7], jpeg.replace(bytes.fromhex("0280"), bytes.fromhex("1000")),
+                            jpeg + b"0" * host._MAX_ART_BYTES]:
+                response.read.return_value = invalid
+                self.assertIsNone(host.download_cover(url))
+
     def test_browser_pkce_state_and_private_session(self):
         self.assertEqual(self.catalog.dispatch({"method": "account"}), {"state": "unconfigured"})
         (self.directory / "client-id").write_text(self.client)

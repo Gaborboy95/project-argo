@@ -10,9 +10,18 @@ class MediaArtwork extends StatelessWidget {
   static bool allowed(String path) {
     final root = Platform.environment['XDG_RUNTIME_DIR'];
     if (root == null) return false;
-    return RegExp(
-      '^${RegExp.escape(root)}/argo-artwork-[0-9]+-[a-f0-9]{32}/[a-f0-9]{32}\\.img\$',
-    ).hasMatch(path);
+    return _spotifyCover(path) ||
+        RegExp(
+          '^${RegExp.escape(root)}/argo-artwork-[0-9]+-[a-f0-9]{32}/[a-f0-9]{32}\\.img\$',
+        ).hasMatch(path);
+  }
+
+  static bool _spotifyCover(String path) {
+    final root = Platform.environment['XDG_RUNTIME_DIR'];
+    return root != null &&
+        RegExp(
+          '^${RegExp.escape(root)}/project-argo/spotify-artwork/[a-f0-9]{64}\\.img\$',
+        ).hasMatch(path);
   }
 
   @override
@@ -27,18 +36,19 @@ class MediaArtwork extends StatelessWidget {
         ),
       ),
     );
+    final spotify = path != null && _spotifyCover(path!);
     return Semantics(
       label: path == null ? 'Music artwork unavailable' : 'Album artwork',
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(size / 10),
+        borderRadius: BorderRadius.circular(spotify ? 0 : size / 10),
         child: SizedBox(
           width: size,
           height: size,
           child: path != null && allowed(path!)
               ? Image.file(
                   File(path!),
-                  fit: BoxFit.cover,
-                  cacheWidth: 512,
+                  fit: spotify ? BoxFit.contain : BoxFit.cover,
+                  cacheWidth: spotify && size <= 64 ? 128 : 512,
                   errorBuilder: (_, _, _) => fallback,
                 )
               : fallback,

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/media/media_state.dart';
+import '../media_artwork.dart';
 import '../../../integrations/spotify/spotify_catalog.dart';
 import '../../../integrations/spotify/spotify_connect_source.dart';
 
@@ -47,6 +48,7 @@ class _SpotifyLibraryPanelState extends State<SpotifyLibraryPanel> {
   var _shelf = _Shelf.playlists;
   var _items = <SpotifyCatalogItem>[];
   int? _next;
+  final _covers = <String, Future<String?>>{};
   int _revision = 0;
   bool _loading = false, _playing = false, _accountBusy = false;
   String _searched = '';
@@ -82,6 +84,7 @@ class _SpotifyLibraryPanelState extends State<SpotifyLibraryPanel> {
         if (state != SpotifyAccountState.connected) {
           _revision++;
           _items = [];
+          _covers.clear();
           _loading = false;
           _accountName = null;
           if (wasConnected) {
@@ -128,6 +131,7 @@ class _SpotifyLibraryPanelState extends State<SpotifyLibraryPanel> {
     setState(() {
       if (offset == 0) {
         _items = [];
+        _covers.clear();
         _next = null;
         if (search) _searched = query;
       }
@@ -237,10 +241,12 @@ class _SpotifyLibraryPanelState extends State<SpotifyLibraryPanel> {
               horizontal: 20,
               vertical: 8,
             ),
-            leading: Icon(
-              playing ? Icons.equalizer_rounded : Icons.speaker_outlined,
-              color: colors.onSecondaryContainer,
-            ),
+            leading: details?.artworkPath != null
+                ? MediaArtwork(path: details!.artworkPath, size: 48)
+                : Icon(
+                    playing ? Icons.equalizer_rounded : Icons.speaker_outlined,
+                    color: colors.onSecondaryContainer,
+                  ),
             title: Text(
               details?.title ?? 'Resume on Argo',
               maxLines: 1,
@@ -363,11 +369,17 @@ class _SpotifyLibraryPanelState extends State<SpotifyLibraryPanel> {
           for (final item in _items)
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-              leading: Icon(switch (item.type) {
-                'album' => Icons.album_outlined,
-                'playlist' => Icons.queue_music_rounded,
-                _ => Icons.music_note_outlined,
-              }),
+              leading: item.artworkUrl != null
+                  ? FutureBuilder<String?>(
+                      key: ValueKey(item.artworkUrl),
+                      future: _covers.putIfAbsent(
+                        item.artworkUrl!,
+                        () => _catalog.artwork(item.artworkUrl!),
+                      ),
+                      builder: (_, art) =>
+                          MediaArtwork(path: art.data, size: 48),
+                    )
+                  : const MediaArtwork(size: 48),
               title: Text(
                 item.title,
                 maxLines: 1,

@@ -10,12 +10,17 @@ void main() {
     (tester) async {
       final runtime = Platform.environment['XDG_RUNTIME_DIR'];
       final owned = '$runtime/argo-artwork-123-${'a' * 32}/${'b' * 32}.img';
-      if (runtime != null) expect(MediaArtwork.allowed(owned), isTrue);
+      final spotify = '$runtime/project-argo/spotify-artwork/${'b' * 64}.img';
+      if (runtime != null) {
+        expect(MediaArtwork.allowed(owned), isTrue);
+        expect(MediaArtwork.allowed(spotify), isTrue);
+      }
       for (final invalid in [
         'https://phone/art.jpg',
         '/etc/passwd',
         '$owned/../../secret',
         '$owned.extra',
+        '$spotify.extra',
       ]) {
         expect(MediaArtwork.allowed(invalid), isFalse);
         await tester.pumpWidget(MaterialApp(home: MediaArtwork(path: invalid)));

@@ -537,6 +537,10 @@ configuration determine the final output. [Spotify Soloist](https://github.com/s
 4. Choose a playlist or liked song, or search for a track, album or playlist on
    the head unit. Catalog requests use the host's network even in the IVI simulator.
 
+Soloist supplies the current album cover even when the Spotify library is signed out.
+Library lists, saved tracks and search show the artwork supplied by the Web API.
+The host caches up to 128 JPEG or PNG images in the per-user runtime directory.
+
 Argo stores the library grant in the owner-only file `spotify/library-session.json`
 beside the client ID. Signing out of the library removes this grant. Spotify also
 lets you revoke the app from your [account's app settings](https://www.spotify.com/account/apps/).

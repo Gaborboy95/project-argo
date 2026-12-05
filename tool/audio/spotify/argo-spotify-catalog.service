@@ -3,5 +3,8 @@ Description=Argo Spotify library and account sign-in
 
 [Service]
 ExecStart=%h/.local/libexec/argo/spotify-catalog
+RuntimeDirectory=project-argo/spotify-artwork
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
 UMask=0077
 NoNewPrivileges=yes

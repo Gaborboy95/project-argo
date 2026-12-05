@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'spotify_catalog.dart';
+
 import '../../core/audio/audio_service.dart';
 import '../../core/audio/audio_types.dart';
 import '../../core/diagnostics/diagnostics_service.dart';
@@ -23,6 +25,7 @@ final class SpotifyConnectSource {
     this.takeEntertainment,
     this._socketPath,
     this._setGain,
+    this._catalog,
   );
   static const id = 'spotify.connect';
   final CachedMediaSessionService media;
@@ -30,6 +33,10 @@ final class SpotifyConnectSource {
   final DiagnosticsService diagnostics;
   final Future<void> Function() takeEntertainment;
   final String _socketPath;
+  final SpotifyCatalog _catalog;
+  Map? _playbackSnapshot;
+  String? _coverUrl, _coverPath;
+  DateTime? _retryCoverAfter;
   final Future<void> Function(double) _setGain;
   late final MediaProvider _provider;
   late final StreamSubscription<Object?> _focus, _selection;
@@ -56,6 +63,7 @@ final class SpotifyConnectSource {
     required Future<void> Function() takeEntertainment,
     required String socketPath,
     Future<void> Function(double)? setGain,
+    SpotifyCatalog? catalog,
   }) async {
     if ((await FileStat.stat(socketPath)).type ==
         FileSystemEntityType.notFound) {
@@ -78,6 +86,7 @@ final class SpotifyConnectSource {
               throw StateError('Spotify audio route unavailable');
             }
           },
+      catalog ?? SpotifyCatalog(),
     );
     await audio.registerSource(
       AudioSource(id: id, role: AudioSourceRole.media),
@@ -327,7 +336,16 @@ final class SpotifyConnectSource {
           _clearTrack();
           break;
         }
-        _details = _readDetails(event);
+        _playbackSnapshot = event;
+        final url = _cover(event['item']);
+        if (url != _coverUrl ||
+            _retryCoverAfter?.isBefore(DateTime.now()) == true) {
+          _coverUrl = url;
+          _coverPath = null;
+          _retryCoverAfter = null;
+          if (url != null) unawaited(_resolveCover(url, _epoch));
+        }
+        _details = _readDetails(event, _coverPath);
         final actions = event['available_actions'];
         _commands = [
           if (actions is Map)
@@ -355,7 +373,39 @@ final class SpotifyConnectSource {
     _publish();
   }
 
-  static MediaDetails _readDetails(Map event) {
+  static String? _cover(dynamic item) {
+    if (item is! Map || item['decorations'] is! Map) return null;
+    final decorations = item['decorations'] as Map;
+    final cover = decorations['visual_identity'];
+    final images = cover is Map ? cover['cover'] : null;
+    if (images is List) {
+      final choices = <String, String>{
+        for (final image in images)
+          if (image case {'url': final String url, 'size': final String size})
+            if (url.isNotEmpty) size: url,
+      };
+      for (final size in ['default', 'large', 'small', 'xlarge']) {
+        if (choices[size] case final url?) return url;
+      }
+    }
+    final parent = decorations['parent'];
+    return parent is Map ? _cover(parent['entity']) : null;
+  }
+
+  Future<void> _resolveCover(String url, int epoch) async {
+    final path = await _catalog.artwork(url);
+    final state = _playbackSnapshot;
+    if (_closed || _epoch != epoch || _coverUrl != url || state == null) return;
+    if (path == null) {
+      _retryCoverAfter = DateTime.now().add(const Duration(seconds: 30));
+      return;
+    }
+    _coverPath = path;
+    _details = _readDetails(state, path);
+    _publish();
+  }
+
+  static MediaDetails _readDetails(Map event, String? artworkPath) {
     final item = event['item'];
     final d = item is Map ? item['decorations'] : null;
     final decorations = d is Map ? d : const {};
@@ -371,6 +421,7 @@ final class SpotifyConnectSource {
     ].join(', ');
     return MediaDetails(
       title: nameOf(item),
+      artworkPath: artworkPath,
       artist: artist.isEmpty ? null : artist,
       album: switch (decorations['parent']) {
         {'entity': final entity} => nameOf(entity),
@@ -398,6 +449,9 @@ final class SpotifyConnectSource {
   }
 
   void _clearTrack() {
+    _playbackSnapshot = null;
+    _coverUrl = _coverPath = null;
+    _retryCoverAfter = null;
     _details = const MediaDetails();
     _commands = const [];
   }

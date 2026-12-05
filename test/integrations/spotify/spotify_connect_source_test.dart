@@ -11,7 +11,15 @@ import 'package:argo/core/settings/app_setting_keys.dart';
 import 'package:argo/core/settings/settings_service.dart';
 import 'package:argo/core/settings/settings_store.dart';
 import 'package:argo/integrations/spotify/spotify_connect_source.dart';
+import 'package:argo/integrations/spotify/spotify_catalog.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _Catalog extends SpotifyCatalog {
+  final requests = <String, Completer<String?>>{};
+  @override
+  Future<String?> artwork(String url) =>
+      requests.putIfAbsent(url, Completer<String?>.new).future;
+}
 
 class _Store implements SettingsStore {
   @override
@@ -52,11 +60,13 @@ void main() {
       SpotifyConnectSource? source;
       final gains = <double>[];
       var selections = 0;
+      final catalog = _Catalog();
       Future<SpotifyConnectSource?> discover() => SpotifyConnectSource.discover(
         media: media,
         audio: audio,
         diagnostics: DiagnosticsService(),
         socketPath: address.address,
+        catalog: catalog,
         takeEntertainment: () async {
           selections++;
         },
@@ -87,6 +97,12 @@ void main() {
           'uri': 'spotify:track:abc',
           'decorations': {
             'identity': {'name': 'Song'},
+            'visual_identity': {
+              'cover': [
+                {'size': 'large', 'url': 'cover-large'},
+                {'size': 'default', 'url': 'first'},
+              ],
+            },
             'creators': [
               {
                 'entity': {
@@ -154,6 +170,35 @@ void main() {
       await until(() => media.current.activeSource?.details.title == 'Song');
       expect(media.current.activeSource!.details.artist, 'Artist');
       expect(media.current.activeSource!.commands, ['pause', 'next']);
+      expect(catalog.requests.keys, ['first']);
+      final item = state['item'] as Map;
+      final decorations = item['decorations'] as Map;
+      decorations.remove('visual_identity');
+      decorations['parent'] = {
+        'entity': {
+          'decorations': {
+            'visual_identity': {
+              'cover': [
+                {'size': 'default', 'url': 'second'},
+              ],
+            },
+          },
+        },
+      };
+      remote!.add(jsonEncode(state));
+      await until(() => catalog.requests.containsKey('second'));
+      catalog.requests['second']!.complete('/current.img');
+      await until(
+        () => media.current.activeSource?.details.artworkPath == '/current.img',
+      );
+      catalog.requests['first']!.complete('/old.img');
+      await Future<void>.delayed(Duration.zero);
+      expect(media.current.activeSource!.details.artworkPath, '/current.img');
+      decorations.remove('parent');
+      remote!.add(jsonEncode(state));
+      await until(
+        () => media.current.activeSource?.details.artworkPath == null,
+      );
       await media.command(id, 'next');
       expect(commands.last, 'skip_next');
       await expectLater(media.command(id, 'previous'), throwsUnsupportedError);

@@ -18,8 +18,10 @@ class SpotifyCatalogItem {
     required this.title,
     required this.subtitle,
     required this.type,
+    this.artworkUrl,
   });
   final String uri, title, subtitle, type;
+  final String? artworkUrl;
 
   factory SpotifyCatalogItem._fromJson(Map<String, dynamic> item) =>
       SpotifyCatalogItem(
@@ -27,6 +29,7 @@ class SpotifyCatalogItem {
         title: item['title'] as String,
         subtitle: item['subtitle'] as String,
         type: item['type'] as String,
+        artworkUrl: item['artworkUrl'] as String?,
       );
 }
 
@@ -50,6 +53,15 @@ class SpotifyCatalog {
 
   Future<String?> accountName() async =>
       (await _call('profile'))['name'] as String?;
+
+  /// Fetch a public Spotify cover through the host even when library sign-in is off.
+  Future<String?> artwork(String url) async {
+    try {
+      return (await _call('artwork', {'url': url}))['path'] as String?;
+    } on SpotifyCatalogException {
+      return null;
+    }
+  }
 
   Future<void> beginLogin() async {
     await _call('authorize');

@@ -1,12 +1,16 @@
 import 'dart:async';
 
 import 'package:argo/features/media/widgets/spotify_library_panel.dart';
+import 'package:argo/features/media/media_artwork.dart';
 import 'package:argo/integrations/spotify/spotify_catalog.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Catalog extends SpotifyCatalog {
   var state = SpotifyAccountState.connected;
+  @override
+  Future<String?> artwork(String url) async => '/thumb/$url';
+
   final waiting = Completer<SpotifyCatalogPage>();
   @override
   Future<SpotifyAccountState> account() async => state;
@@ -38,6 +42,7 @@ SpotifyCatalogPage _page(String type, String title, {int? nextOffset}) =>
         SpotifyCatalogItem(
           title: title,
           type: type,
+          artworkUrl: type,
           subtitle: 'My library',
           uri: 'spotify:$type:37i9dQZF1DXcBWIGoYBM5M',
         ),
@@ -74,6 +79,11 @@ void main() {
     final plays = <String?>[];
     await _open(tester, catalog, plays);
     expect(find.text('Driver'), findsOneWidget);
+    await tester.pump();
+    expect(
+      tester.widget<MediaArtwork>(find.byType(MediaArtwork)).path,
+      '/thumb/playlist',
+    );
     expect(plays, isEmpty);
     await tester.tap(find.text('Road mix'));
     await tester.pump();
