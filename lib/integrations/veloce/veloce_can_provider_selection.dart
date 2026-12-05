@@ -34,6 +34,7 @@ final class VeloceCanProviderSelection {
 Future<VeloceCanProviderSelection> selectVeloceCanProvider({
   required ArgoRuntimeMode runtimeMode,
   required Map<String, String> environment,
+  bool requiresListenOnly = false,
   SocketCanProviderStarter? startSocketCan,
   SocketCanErrorHandler? onSocketCanError,
   CanProviderErrorHandler? onCanHandlerError,
@@ -52,7 +53,10 @@ Future<VeloceCanProviderSelection> selectVeloceCanProvider({
     );
   }
 
-  final configuration = SocketCanConfiguration.fromEnvironment(environment);
+  final configuration = SocketCanConfiguration.fromEnvironment(
+    environment,
+    requiresListenOnly: requiresListenOnly,
+  );
   if (configuration == null) {
     return const VeloceCanProviderSelection._(
       source: VeloceCanProviderSource.failClosed,

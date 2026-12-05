@@ -76,6 +76,25 @@ void main() {
     );
   });
 
+  test('a configured display name preserves the CAN policy', () {
+    final profiles = VehicleProfileRegistry()
+      ..register(
+        VehicleProfile(
+          id: 'observer',
+          displayName: 'Observer',
+          requiresListenOnlyCan: true,
+        ),
+      );
+    final selected = registerVehicleProfileServices(
+      services: ServiceRegistry(),
+      profiles: profiles,
+      environment: const {'ARGO_VEHICLE_PROFILE': 'observer'},
+      modelName: 'Custom model',
+    );
+    expect(selected.requiresListenOnlyCan, isTrue);
+    expect(selected.displayName, 'Custom model');
+  });
+
   test('registers and selects an external integration profile', () {
     final profiles = VehicleProfileRegistry();
     registerBuiltInVehicleProfiles(profiles);

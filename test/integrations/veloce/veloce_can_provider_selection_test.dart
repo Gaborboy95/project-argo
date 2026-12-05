@@ -53,6 +53,34 @@ void main() {
     },
   );
 
+  test(
+    'listen-only profile disables sends even with a write-enabled environment',
+    () async {
+      final selection = await selectVeloceCanProvider(
+        runtimeMode: ArgoRuntimeMode.production,
+        requiresListenOnly: true,
+        environment: const {
+          'VELOCE_CAN_INPUT': 'socketcan',
+          'VELOCE_CAN_WRITE_ENABLED': 'true',
+        },
+        startSocketCan: (config) async {
+          expect(config.requiresListenOnly, isTrue);
+          expect(config.writesEnabled, isFalse);
+          return InMemoryCanProvider(writesEnabled: config.writesEnabled);
+        },
+      );
+      final provider = selection.provider!;
+      addTearDown(provider.close);
+      await expectLater(
+        provider.send(
+          ownerId: 'observer',
+          frame: CanFrame(bus: 'comfort', id: 1, data: [1]),
+        ),
+        throwsA(isA<CanWriteDisabledException>()),
+      );
+    },
+  );
+
   test('simulation selects a write-disabled in-memory provider', () async {
     final selection = await selectVeloceCanProvider(
       runtimeMode: ArgoRuntimeMode.simulation,

@@ -32,14 +32,20 @@ Exact current vehicle manifest fields:
 
 | Field | Required/default | Validation |
 |---|---|---|
-| `schemaVersion` | Required, `1` | Must equal supported version. |
+| `schemaVersion` | Required, `1` or `2` | Use version 2 for a listen-only profile. |
 | `id` | Required string | At most 128 characters; `^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$`. |
 | `displayName` | Required string | Nonempty after trimming for validation; original value retained. |
 | `climate` | Optional, unavailable | Zone ranges, optional fan range and features; see climate contract below. |
 | `capabilities` | Optional, empty list | Unique nonempty strings, each at most 128 characters; `^[a-z][A-Za-z0-9_-]*(?:\.[a-z][A-Za-z0-9_-]*)+$`. |
 
-Unknown JSON fields are ignored by the current parser; there is no plugin-path,
-credential, CAN-interface, schema-extension or policy field in this schema.
+Schema 2 requires `"canMode": "listen-only"`. On Linux the selected profile
+disables SocketCAN transmission regardless of the write environment variable.
+Each socket open (including reconnect) checks the active physical interface
+with iproute2 and requires UP and LISTEN-ONLY. Configure the adapter in silent
+mode before connecting it to the vehicle. Older Argo builds reject schema 2.
+
+Other unknown JSON fields are ignored by the current parser; there is no plugin-path,
+credential, CAN-interface or schema-extension field in this schema.
 Recognized capability constants are `vehicle.telemetry`, `climate.control`,
 `parking.sensors`, `camera.reverse`; syntactically valid additional IDs are
 accepted metadata, not dynamically implemented features. Parking remains placeholder UI. Climate requires both `climate.control` and usable

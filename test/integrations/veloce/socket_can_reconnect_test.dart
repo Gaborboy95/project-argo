@@ -8,6 +8,87 @@ import 'package:veloce_lua_core/veloce_lua_core.dart';
 
 // Enable inside a disposable Linux network namespace with vcan support.
 void main() {
+  test(
+    'a passive profile rejects vcan and disabling writes still allows RX',
+    () async {
+      final name = 'silent$pid';
+      final links = await Process.run('ip', ['-j', 'link']);
+      expect(
+        (jsonDecode(links.stdout as String) as List).map(
+          (link) => link['ifname'],
+        ),
+        ['lo'],
+      );
+      Future<void> ip(List<String> args) async {
+        final result = await Process.run('ip', ['link', ...args]);
+        expect(result.exitCode, 0, reason: result.stderr.toString());
+      }
+
+      await ip(['add', name, 'type', 'vcan']);
+      addTearDown(() => ip(['del', name]));
+      await ip(['set', name, 'up']);
+      await expectLater(
+        SocketCanProvider.start(
+          SocketCanConfiguration(
+            interfaceName: name,
+            logicalBus: 'test',
+            requiresListenOnly: true,
+          ),
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'error',
+            contains('LISTEN-ONLY'),
+          ),
+        ),
+      );
+
+      final observer = await SocketCanProvider.start(
+        SocketCanConfiguration(interfaceName: name, logicalBus: 'test'),
+      );
+      addTearDown(observer.close);
+      final peer = await SocketCanProvider.start(
+        SocketCanConfiguration(
+          interfaceName: name,
+          logicalBus: 'test',
+          writesEnabled: true,
+        ),
+      );
+      addTearDown(peer.close);
+      final received = Completer<void>();
+      final sentByObserver = <int>[];
+      await peer.subscribe(
+        ownerId: 'peer',
+        filter: CanFilter(bus: 'test'),
+        onFrame: (frame) {
+          sentByObserver.add(frame.id);
+        },
+      );
+      await observer.subscribe(
+        ownerId: 'observer',
+        filter: CanFilter(bus: 'test'),
+        onFrame: (frame) {
+          if (frame.id == 0x321 && !received.isCompleted) received.complete();
+        },
+      );
+      await expectLater(
+        observer.send(
+          ownerId: 'observer',
+          frame: CanFrame(bus: 'test', id: 0x322, data: [1]),
+        ),
+        throwsA(isA<CanWriteDisabledException>()),
+      );
+      await peer.send(
+        ownerId: 'peer',
+        frame: CanFrame(bus: 'test', id: 0x321, data: [1]),
+      );
+      await received.future.timeout(const Duration(seconds: 2));
+      expect(sentByObserver, isNot(contains(0x322)));
+    },
+    skip: Platform.environment['ARGO_TEST_VCAN'] != '1',
+  );
+
   test('recovers both directions after a CAN interface is recreated', () async {
     final links = await Process.run('ip', ['-j', 'link']);
     final interfaces = jsonDecode(links.stdout as String) as List<Object?>;

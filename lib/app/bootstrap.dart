@@ -211,6 +211,7 @@ Future<Widget> bootstrapArgoApplication({
           '"${veloceConfiguration.pluginRoot.path}".',
     );
     final canSelection = await selectVeloceCanProvider(
+      requiresListenOnly: activeProfile.requiresListenOnlyCan,
       runtimeMode: runtimeMode,
       environment: processEnvironment,
       onSocketCanError: (error, stackTrace) {

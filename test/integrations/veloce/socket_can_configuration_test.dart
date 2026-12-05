@@ -1,7 +1,44 @@
+import 'dart:convert';
+
 import 'package:argo/integrations/veloce/socket_can_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'only accepts the active, up, matching physical listen-only controller',
+    () {
+      bool check({
+        String kind = 'can',
+        List<String> flags = const ['UP'],
+        List<String> modes = const ['LISTEN-ONLY'],
+        int index = 7,
+      }) => socketCanLinkIsListenOnly(
+        jsonEncode([
+          {
+            'ifname': 'can0',
+            'ifindex': index,
+            'flags': flags,
+            'linkinfo': {
+              'info_kind': kind,
+              'info_data': {
+                'ctrlmode': modes,
+                'ctrlmode_supported': ['LISTEN-ONLY'],
+              },
+            },
+          },
+        ]),
+        'can0',
+        7,
+      );
+      expect(check(), isTrue);
+      expect(check(modes: []), isFalse);
+      expect(check(kind: 'vcan'), isFalse);
+      expect(check(flags: []), isFalse);
+      expect(check(index: 8), isFalse);
+      expect(socketCanLinkIsListenOnly('{}', 'can0', 7), isFalse);
+    },
+  );
+
   test('SocketCAN stays disabled unless explicitly selected', () {
     expect(SocketCanConfiguration.fromEnvironment(const {}), isNull);
     expect(

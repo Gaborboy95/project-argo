@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:ffi';
 import 'dart:io';
@@ -15,8 +16,12 @@ final class SocketCanConfiguration {
     required this.interfaceName,
     required this.logicalBus,
     this.writesEnabled = false,
+    this.requiresListenOnly = false,
     this.maxPendingPerSubscription = 32,
   }) {
+    if (requiresListenOnly && writesEnabled) {
+      throw ArgumentError('Listen-only CAN cannot enable writes.');
+    }
     if (interfaceName.isEmpty ||
         interfaceName.length >= _interfaceNameSize ||
         interfaceName.contains('/') ||
@@ -43,8 +48,9 @@ final class SocketCanConfiguration {
 
   /// Returns `null` unless SocketCAN was explicitly selected.
   static SocketCanConfiguration? fromEnvironment(
-    Map<String, String> environment,
-  ) {
+    Map<String, String> environment, {
+    bool requiresListenOnly = false,
+  }) {
     final mode = environment['VELOCE_CAN_INPUT']?.trim().toLowerCase();
     if (mode != 'socketcan') return null;
 
@@ -55,17 +61,21 @@ final class SocketCanConfiguration {
         'can0',
       ),
       logicalBus: _valueOrDefault(environment, 'VELOCE_CAN_BUS', 'comfort'),
-      writesEnabled: _boolean(
-        environment,
-        'VELOCE_CAN_WRITE_ENABLED',
-        defaultValue: false,
-      ),
+      requiresListenOnly: requiresListenOnly,
+      writesEnabled:
+          !requiresListenOnly &&
+          _boolean(
+            environment,
+            'VELOCE_CAN_WRITE_ENABLED',
+            defaultValue: false,
+          ),
     );
   }
 
   final String interfaceName;
   final String logicalBus;
   final bool writesEnabled;
+  final bool requiresListenOnly;
   final int maxPendingPerSubscription;
 
   static String _valueOrDefault(
@@ -161,6 +171,7 @@ final class SocketCanProvider implements CanProvider {
           'interfaceName': configuration.interfaceName,
           'logicalBus': configuration.logicalBus,
           'writesEnabled': configuration.writesEnabled,
+          'requiresListenOnly': configuration.requiresListenOnly,
         },
         debugName: 'argo:socketcan:${configuration.interfaceName}',
         onError: _errors.sendPort,
@@ -490,6 +501,32 @@ final class _SocketCanSubscription implements CanSubscription {
   }
 }
 
+/// Match the active controller mode, not the driver's supported-mode list.
+bool socketCanLinkIsListenOnly(String json, String name, int index) {
+  try {
+    final links = jsonDecode(json);
+    if (links case [
+      {
+        'ifindex': final int actualIndex,
+        'ifname': final String actualName,
+        'flags': final List flags,
+        'linkinfo': {
+          'info_kind': 'can',
+          'info_data': {'ctrlmode': final List modes},
+        },
+      },
+    ]) {
+      return actualName == name &&
+          actualIndex == index &&
+          flags.contains('UP') &&
+          modes.contains('LISTEN-ONLY');
+    }
+  } on FormatException {
+    return false;
+  }
+  return false;
+}
+
 void _socketCanWorkerMain(Map<String, Object?> initial) async {
   final hostPort = initial['hostPort']! as SendPort;
   final commands = ReceivePort();
@@ -509,6 +546,7 @@ void _socketCanWorkerMain(Map<String, Object?> initial) async {
       interfaceName: initial['interfaceName']! as String,
       logicalBus: initial['logicalBus']! as String,
       writesEnabled: initial['writesEnabled']! as bool,
+      requiresListenOnly: initial['requiresListenOnly']! as bool,
       onFatalError: (error, stackTrace) {
         worker = null;
         report(error, stackTrace);
@@ -518,8 +556,8 @@ void _socketCanWorkerMain(Map<String, Object?> initial) async {
           try {
             openSocket();
             timer.cancel();
-          } on FileSystemException {
-            // The CAN interface may still be down or absent.
+          } on IOException {
+            // The interface or its required listen-only check may be unavailable.
           }
         });
       },
@@ -598,6 +636,7 @@ final class _SocketCanWorker {
     required String interfaceName,
     required String logicalBus,
     required bool writesEnabled,
+    required bool requiresListenOnly,
     required void Function(Object error, StackTrace stackTrace) onFatalError,
   }) {
     final bindings = _LinuxSocketBindings.open();
@@ -611,6 +650,28 @@ final class _SocketCanWorker {
           'SocketCAN interface does not exist',
           interfaceName,
         );
+      }
+
+      if (requiresListenOnly) {
+        final details = Process.runSync('ip', [
+          '-json',
+          '-details',
+          'link',
+          'show',
+          'dev',
+          interfaceName,
+        ]);
+        if (details.exitCode != 0 ||
+            !socketCanLinkIsListenOnly(
+              details.stdout as String,
+              interfaceName,
+              interfaceIndex,
+            )) {
+          throw FileSystemException(
+            'An UP physical CAN interface in LISTEN-ONLY mode is required',
+            interfaceName,
+          );
+        }
       }
 
       socket = bindings.socket(

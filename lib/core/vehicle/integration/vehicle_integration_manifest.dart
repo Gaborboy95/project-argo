@@ -6,7 +6,7 @@ import 'dart:io';
 import '../vehicle_capability.dart';
 import '../vehicle_profile.dart';
 
-const vehicleIntegrationManifestSchemaVersion = 1;
+const vehicleIntegrationManifestSchemaVersion = 2;
 
 /// Parses the public, application-facing metadata for a vehicle integration.
 final class VehicleIntegrationManifestParser {
@@ -21,9 +21,18 @@ final class VehicleIntegrationManifestParser {
       );
     }
     final schemaVersion = source['schemaVersion'];
-    if (schemaVersion != vehicleIntegrationManifestSchemaVersion) {
+    if (schemaVersion != 1 &&
+        schemaVersion != vehicleIntegrationManifestSchemaVersion) {
       throw FormatException(
         'Unsupported vehicle integration schema version: $schemaVersion.',
+      );
+    }
+
+    final listenOnly = schemaVersion == 2;
+    if (listenOnly && source['canMode'] != 'listen-only' ||
+        !listenOnly && source.containsKey('canMode')) {
+      throw const FormatException(
+        'CAN policy requires schema 2 with canMode "listen-only".',
       );
     }
 
@@ -60,6 +69,7 @@ final class VehicleIntegrationManifestParser {
         id: id,
         displayName: displayName,
         capabilities: capabilities,
+        requiresListenOnlyCan: listenOnly,
         climate: source.containsKey('climate')
             ? ClimateCapabilities.parse(source['climate'])
             : null,

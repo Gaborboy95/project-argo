@@ -9,6 +9,7 @@ final class VehicleProfile {
     required String displayName,
     Set<VehicleCapability> capabilities = const {},
     ClimateCapabilities? climate,
+    bool requiresListenOnlyCan = false,
   }) {
     if (id.length > 128 || !_idPattern.hasMatch(id)) {
       throw ArgumentError.value(
@@ -29,6 +30,7 @@ final class VehicleProfile {
       displayName: displayName,
       capabilities: Set.unmodifiable(capabilities),
       climate: climate,
+      requiresListenOnlyCan: requiresListenOnlyCan,
     );
   }
 
@@ -37,12 +39,14 @@ final class VehicleProfile {
     required this.displayName,
     required this.capabilities,
     this.climate,
+    required this.requiresListenOnlyCan,
   });
 
   static final RegExp _idPattern = RegExp(
     r'^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$',
   );
 
+  final bool requiresListenOnlyCan;
   final ClimateCapabilities? climate;
   final String id;
   final String displayName;

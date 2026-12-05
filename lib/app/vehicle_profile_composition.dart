@@ -49,6 +49,7 @@ VehicleProfile registerVehicleProfileServices({
           id: selected.id,
           displayName: modelName,
           climate: selected.climate,
+          requiresListenOnlyCan: selected.requiresListenOnlyCan,
           capabilities: selected.capabilities,
         );
   services

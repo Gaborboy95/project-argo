@@ -24,6 +24,37 @@ void main() {
     });
   });
 
+  test(
+    'listen-only policy is mandatory in schema 2 and rejected in schema 1',
+    () {
+      const base = {'id': 'observer', 'displayName': 'Observer'};
+      expect(
+        parser.parse({
+          ...base,
+          'schemaVersion': 2,
+          'canMode': 'listen-only',
+        }).requiresListenOnlyCan,
+        isTrue,
+      );
+      expect(
+        () => parser.parse({...base, 'schemaVersion': 2}),
+        throwsFormatException,
+      );
+      expect(
+        () => parser.parse({...base, 'schemaVersion': 2, 'canMode': 'write'}),
+        throwsFormatException,
+      );
+      expect(
+        () => parser.parse({
+          ...base,
+          'schemaVersion': 1,
+          'canMode': 'listen-only',
+        }),
+        throwsFormatException,
+      );
+    },
+  );
+
   test('defaults omitted capabilities to empty', () {
     final profile = parser.parse({
       'schemaVersion': 1,
@@ -37,7 +68,7 @@ void main() {
   test('rejects unsupported schema versions', () {
     expect(
       () => parser.parse({
-        'schemaVersion': 2,
+        'schemaVersion': 3,
         'id': 'example-vehicle',
         'displayName': 'Example Vehicle',
       }),
@@ -45,7 +76,7 @@ void main() {
         isA<FormatException>().having(
           (error) => error.message,
           'message',
-          contains('Unsupported vehicle integration schema version: 2'),
+          contains('Unsupported vehicle integration schema version: 3'),
         ),
       ),
     );
