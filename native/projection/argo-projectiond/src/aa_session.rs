@@ -315,6 +315,7 @@ async fn run_engine(
 
     let mut microphone = crate::voice::Credits::default();
     let mut microphone_frame = None;
+
     let mut awaiting_video = false;
     let mut streaming = false;
     // Scalar checkpoints only, bounded for the entire session. Do not retain
@@ -387,11 +388,15 @@ async fn run_engine(
                 frame
             };
             match frame {
-                Ok(bytes) if microphone.ready() => {
-                    send(transport, &mut tls, Reply::new(9, 1, bytes)).await?;
-                    microphone.sent();
+                Ok(bytes) => {
+                    if let Some((timestamp, pcm)) =
+                        microphone.push_pcm(input_timestamp_us()?, &bytes)
+                    {
+                        let packet = Reply::microphone_pcm(timestamp, &pcm);
+                        send(transport, &mut tls, packet).await?;
+                        microphone.sent();
+                    }
                 }
-                Ok(_) => {} // Bounded live capture: discard while phone has no credit.
                 Err(error) => {
                     microphone.stop();
                     if let Some(capture) = media.microphone.as_mut() {
@@ -550,6 +555,11 @@ async fn run_engine(
                                         Ok(frame) => {
                                             microphone_frame = Some(Ok(frame));
                                             microphone.start(limit);
+                                            crate::daemon_log!(
+                                                Info,
+                                                "microphone",
+                                                "AA capture window={limit}"
+                                            );
                                         }
                                         Err(error) => {
                                             status = 1;

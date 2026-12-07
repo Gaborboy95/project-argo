@@ -373,16 +373,47 @@ impl Capture {
 pub struct Credits {
     pub session: u32,
     outstanding: u32,
+    pending: Vec<u8>,
+    pending_since: u64,
+    captured: u64,
+    delivered: u64,
     limit: u32,
     last_ack: Option<tokio::time::Instant>,
 }
 impl Credits {
     pub fn start(&mut self, limit: u64) {
+        self.pending.clear();
+        self.captured = 0;
+        self.delivered = 0;
         self.session = self.session.wrapping_add(1).max(1);
         self.outstanding = 0;
         self.limit = limit.clamp(1, 8) as u32;
         self.last_ack = None;
     }
+    // PipeWire supplies 20 ms at a time. The phone can acknowledge much more
+    // slowly, so retain contiguous PCM and spend one credit on the whole batch.
+    pub fn push_pcm(&mut self, timestamp: u64, frame: &[u8]) -> Option<(u64, Vec<u8>)> {
+        const FRAME_BYTES: usize = 640;
+        const MAX_BYTES: usize = 10 * FRAME_BYTES; // 200 ms, 16 kHz mono s16
+        if self.limit == 0 || frame.len() != FRAME_BYTES {
+            return None;
+        }
+        self.captured += 1;
+        if self.pending.is_empty() {
+            self.pending_since = timestamp;
+        }
+        if self.pending.len() == MAX_BYTES {
+            self.pending.drain(..FRAME_BYTES);
+            self.pending_since = self.pending_since.saturating_add(20_000);
+        }
+        self.pending.extend_from_slice(frame);
+        if !self.ready() {
+            return None;
+        }
+        self.delivered += (self.pending.len() / FRAME_BYTES) as u64;
+        Some((self.pending_since, std::mem::take(&mut self.pending)))
+    }
+
     pub fn ready(&self) -> bool {
         self.limit > 0 && self.outstanding < self.limit
     }
@@ -407,6 +438,16 @@ impl Credits {
                 .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
     }
     pub fn stop(&mut self) {
+        if self.limit != 0 {
+            crate::daemon_log!(
+                Info,
+                "microphone",
+                "AA 20ms blocks: captured={} forwarded={}",
+                self.captured,
+                self.delivered
+            );
+        }
+        self.pending.clear();
         self.limit = 0;
         self.outstanding = 0;
     }
@@ -555,6 +596,31 @@ mod tests {
         tokio::time::advance(Duration::from_secs(3)).await;
         assert!(reader.frame().await.is_err());
     }
+    #[test]
+    fn delayed_ack_preserves_pcm_order_and_first_timestamp() {
+        let mut mic = Credits::default();
+        mic.start(1);
+        mic.sent();
+        for n in 1..=5 {
+            assert!(mic.push_pcm(n * 20_000, &[n as u8; 640]).is_none());
+        }
+        assert!(mic.ack(1, 1));
+        let (ts, pcm) = mic.push_pcm(120_000, &[6; 640]).unwrap();
+        assert_eq!(ts, 20_000);
+        assert_eq!(pcm.len(), 6 * 640);
+        for (i, block) in pcm.chunks_exact(640).enumerate() {
+            assert_eq!(block, &[(i + 1) as u8; 640]);
+        }
+        mic.sent();
+        for n in 0..20 {
+            assert!(mic.push_pcm(n * 20_000, &[1; 640]).is_none());
+        }
+        assert_eq!(mic.pending.len(), 6400);
+        mic.stop();
+        mic.start(1);
+        assert_eq!(mic.push_pcm(42, &[2; 640]).unwrap(), (42, vec![2; 640]));
+    }
+
     #[test]
     fn microphone_protocol_controls_bounded_credit_and_replacement() {
         use crate::aa_channels::{Channels, DisplayConfig, Effect, Proto};

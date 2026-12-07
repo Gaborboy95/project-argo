@@ -25,7 +25,7 @@ pub(crate) const SCREEN_KEYS: [(u8, u64); 7] = [
     (4, 20),
     (5, 21),
     (6, 22),
-    (12, 231),
+    (12, 84), // Android Auto uses KEYCODE_SEARCH for the steering-wheel assistant.
 ];
 const ROTARY_KEY: u64 = 65536;
 const INPUT_CAPABILITIES: u16 = (1 << INPUT_KEYS.len()) - 1;
@@ -448,6 +448,13 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 impl Reply {
+    pub fn microphone_pcm(timestamp_us: u64, pcm: &[u8]) -> Self {
+        let mut body = Vec::with_capacity(8 + pcm.len());
+        body.extend_from_slice(&timestamp_us.to_be_bytes());
+        body.extend_from_slice(pcm);
+        Self::new(9, 0, body)
+    }
+
     pub fn new(channel: u8, id: u16, body: Vec<u8>) -> Self {
         Self {
             channel,
@@ -914,7 +921,7 @@ impl Channels {
                 0x8002 => vec![Effect::MicrophoneStop],
                 0x8004 => vec![Effect::MicrophoneAck(
                     number(1).unwrap_or(0),
-                    number(2).unwrap_or(0),
+                    number(2).unwrap_or(1), // A single-frame ACK may omit its count.
                 )],
 
                 _ => vec![],
@@ -1338,6 +1345,12 @@ mod media_key_tests {
             channels.handle(9, 0x8005, &[8, 1]).unwrap().as_slice(),
             [Effect::Microphone(true, 1)]
         ));
+        for (payload, count) in [(vec![8, 7], 1), (vec![8, 7, 16, 3], 3)] {
+            assert!(matches!(
+                channels.handle(9, 0x8004, &payload).unwrap().as_slice(),
+                [Effect::MicrophoneAck(7, n)] if *n == count
+            ));
+        }
     }
 
     #[test]
@@ -1430,6 +1443,43 @@ mod media_key_tests {
         assert!(channels.button(23, true, 42).is_err());
         assert!(channels.button(23, false, 42).is_ok());
         assert!(channels.rotary(1, 42).is_err());
+    }
+
+    #[test]
+    fn microphone_data_has_a_big_endian_microsecond_timestamp_before_pcm() {
+        let frame = Reply::microphone_pcm(0x0102030405060708, &[0x34, 0x12]);
+        assert_eq!((frame.channel, frame.id), (9, 0));
+        assert_eq!(frame.body, [1, 2, 3, 4, 5, 6, 7, 8, 0x34, 0x12]);
+    }
+
+    #[test]
+    fn steering_voice_sends_search_press_and_release() {
+        let mut channels = Channels::new(DisplayConfig::default());
+        channels.open.insert(8);
+        channels.set_video_requested(true);
+        let code = SCREEN_KEYS.iter().find(|k| k.0 == 12).unwrap().1;
+        for pressed in [true, false] {
+            let reply = channels.button(code, pressed, 42).unwrap();
+            assert_eq!(
+                reply.body,
+                [
+                    8,
+                    42,
+                    34,
+                    10,
+                    10,
+                    8,
+                    8,
+                    84,
+                    16,
+                    u8::from(pressed),
+                    24,
+                    0,
+                    32,
+                    0
+                ]
+            );
+        }
     }
 
     #[test]
