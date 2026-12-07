@@ -35,13 +35,25 @@ class ClimateTemperatureRange extends ClimateRange {
   double get stepC => step;
 }
 
+enum ClimateMode {
+  auto,
+  sync,
+  upper,
+  face,
+  feet;
+
+  String get signal => 'climate.$name.enabled';
+}
+
 class ClimateCapabilities {
   ClimateCapabilities({
     required Map<ClimateZoneId, ClimateTemperatureRange> zones,
     this.fan,
     this.acSupported = false,
+    Set<ClimateMode> modes = const {},
     this.readOnly = false,
-  }) : zones = Map.unmodifiable(zones) {
+  }) : modes = Set.unmodifiable(modes),
+       zones = Map.unmodifiable(zones) {
     if (zones.length > 8 ||
         zones.keys.any(
           (id) => !RegExp(r'^[a-z][a-z0-9_]{0,31}$').hasMatch(id),
@@ -52,8 +64,10 @@ class ClimateCapabilities {
   final Map<ClimateZoneId, ClimateTemperatureRange> zones;
   final ClimateRange? fan;
   final bool acSupported;
+  final Set<ClimateMode> modes;
   final bool readOnly;
-  bool get usable => zones.isNotEmpty || fan != null || acSupported;
+  bool get usable =>
+      zones.isNotEmpty || fan != null || acSupported || modes.isNotEmpty;
 
   static ClimateCapabilities parse(Object? value, {bool readOnly = false}) {
     if (value is! Map<String, Object?>) {
@@ -84,7 +98,9 @@ class ClimateCapabilities {
     final features = value['features'] ?? <Object?>[];
     if (zones is! Map<String, Object?> ||
         features is! List ||
-        features.any((v) => v != 'ac') ||
+        features.any(
+          (v) => v != 'ac' && !ClimateMode.values.any((mode) => mode.name == v),
+        ) ||
         features.toSet().length != features.length) {
       throw const FormatException('Invalid climate zones/features');
     }
@@ -98,6 +114,10 @@ class ClimateCapabilities {
           : null,
       readOnly: readOnly,
       acSupported: features.contains('ac'),
+      modes: {
+        for (final mode in ClimateMode.values)
+          if (features.contains(mode.name)) mode,
+      },
     );
   }
 
@@ -132,11 +152,14 @@ class ClimateSnapshot {
     Map<ClimateZoneId, ClimateValue<double>> temperatures = const {},
     this.fan = const ClimateValue(),
     this.ac = const ClimateValue(),
-  }) : temperatures = Map.unmodifiable(temperatures);
+    Map<ClimateMode, ClimateValue<bool>> modes = const {},
+  }) : modes = Map.unmodifiable(modes),
+       temperatures = Map.unmodifiable(temperatures);
   final ClimateCapabilities? capabilities;
   final bool available, simulated;
   bool get canAdjust => available && capabilities?.readOnly == false;
   final Map<ClimateZoneId, ClimateValue<double>> temperatures;
   final ClimateValue<double> fan;
   final ClimateValue<bool> ac;
+  final Map<ClimateMode, ClimateValue<bool>> modes;
 }

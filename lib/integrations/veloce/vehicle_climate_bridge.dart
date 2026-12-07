@@ -58,7 +58,10 @@ class VehicleClimateBridge {
         final value = switch (payload['operation']) {
           'set_temperature' => state.temperatures[payload['zone']],
           'set_fan_level' => state.fan,
-          _ => state.ac,
+          'set_ac' => state.ac,
+          'set_mode' =>
+            state.modes[ClimateMode.values.byName(payload['mode'] as String)],
+          _ => null,
         };
         if (!state.available ||
             value?.pending != true ||

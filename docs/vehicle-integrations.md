@@ -333,8 +333,9 @@ Schema version 1 accepts optional metadata; old manifests remain valid:
 This is a fragment inside `vehicle.json`, alongside `capabilities: ["climate.control"]`.
 Ranges require finite endpoints and span, min < max, and a finite positive step no
 larger than the span. Values must lie on the declared grid from min. Zone IDs match
-`^[a-z][a-z0-9_]{0,31}$`, at most eight zones; this dashboard displays `front_left`
-and `front_right`. Fan is optional. The only supported feature name is `ac`;
+`^[a-z][a-z0-9_]{0,31}$`, at most eight zones; the dashboard displays declared `front_left`,
+`front_right`, `rear_left` and `rear_right` zones. Fan is optional. Supported features
+are `ac`, `auto`, `sync`, `upper`, `face` and `feet`. Each is optional and
 unknown/duplicate features are rejected. There are no inferred production defaults.
 
 The host publishes one topic, `vehicle.climate.request.v1`, with one of:
@@ -343,7 +344,14 @@ The host publishes one topic, `vehicle.climate.request.v1`, with one of:
 { "operation": "set_temperature", "zone": "front_left", "valueC": 22.5 }
 { "operation": "set_fan_level", "value": 3 }
 { "operation": "set_ac", "value": true }
+{ "operation": "set_mode", "mode": "face", "value": true }
 ```
+
+Use `set_mode` for the five switches other than A/C. Publish each boolean as
+`climate.<mode>.enabled`. Air outlets can be combined. The integration owns AUTO
+and SYNC transitions and must confirm every affected mode and zone. The host
+does not infer synchronization from identical temperatures. Read-only profiles
+display reported values without sending requests.
 
 An integration subscribes through `veloce.events.subscribe` (the `events`
 permission). It validates the operation and performs its own vehicle-specific

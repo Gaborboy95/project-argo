@@ -40,7 +40,10 @@ void main() {
       events: events,
       isLoaded: (_) => true,
       root: selected.parent,
-      capabilities: ClimateCapabilities.simulation(),
+      capabilities: ClimateCapabilities(
+        zones: {'front_left': ClimateTemperatureRange(18, 26, .5)},
+        modes: {ClimateMode.sync},
+      ),
       vehicle: VeloceVehicleDataService(data),
       diagnostics: diagnostics,
     );
@@ -83,6 +86,16 @@ void main() {
     ]);
     await feedback('selected', 22);
     expect(bridge.service.current.temperatures['front_left']!.confirmed, 22);
+    bridge.service.requestMode(ClimateMode.sync, true);
+    for (var i = 0; i < 100 && requests.length < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    await events.flush();
+    expect(requests.last, {
+      'operation': 'set_mode',
+      'mode': 'sync',
+      'value': true,
+    });
     bridge.service.requestTemperature('front_left', 23);
     registry.remove('selected');
     await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -91,7 +104,7 @@ void main() {
       bridge.service.current.temperatures['front_left']!.confirmed,
       isNull,
     );
-    expect(requests.length, 1);
+    expect(requests.length, 2);
     registry.put(record('selected', selected, 'two'));
     for (var i = 0; i < 100 && !bridge.service.current.available; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 5));

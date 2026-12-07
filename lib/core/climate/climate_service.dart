@@ -17,6 +17,7 @@ abstract interface class ClimateService {
   });
   void requestFanLevel(double value);
   void requestAc(bool enabled);
+  void requestMode(ClimateMode mode, bool enabled);
   Future<void> close();
 }
 
@@ -66,6 +67,8 @@ class VehicleClimateService implements ClimateService {
       'climate.$zone.target_temperature_c',
     if (capabilities?.fan != null) 'climate.fan.level',
     if (capabilities?.acSupported == true) 'climate.ac.enabled',
+    for (final mode in capabilities?.modes ?? const <ClimateMode>{})
+      mode.signal,
   ];
   ClimateValue<T> _value<T>(String key) {
     final v = _values[key];
@@ -88,6 +91,10 @@ class VehicleClimateService implements ClimateService {
     },
     fan: _value<double>('climate.fan.level'),
     ac: _value<bool>('climate.ac.enabled'),
+    modes: {
+      for (final mode in capabilities?.modes ?? const <ClimateMode>{})
+        mode: _value<bool>(mode.signal),
+    },
   );
   @override
   Stream<ClimateSnapshot> get changes => _events.stream;
@@ -123,6 +130,9 @@ class VehicleClimateService implements ClimateService {
   Object? _validated(String key, Object? raw) {
     if (key == 'climate.ac.enabled') {
       return capabilities?.acSupported == true && raw is bool ? raw : null;
+    }
+    if (capabilities?.modes.any((m) => m.signal == key) == true) {
+      return raw is bool ? raw : null;
     }
     if (raw is! num) return null;
     final range = key == 'climate.fan.level'
@@ -167,6 +177,7 @@ class VehicleClimateService implements ClimateService {
     if (matched) {
       _deadlines.remove(point.key)?.cancel();
     }
+    if (!matched && old.confirmed == value) return;
     _values[point.key] = ClimateValue(
       confirmed: value,
       requested: old.requested,
@@ -196,6 +207,13 @@ class VehicleClimateService implements ClimateService {
     'operation': 'set_ac',
     'value': enabled,
   });
+  @override
+  void requestMode(ClimateMode mode, bool enabled) => _request(
+    mode.signal,
+    enabled,
+    {'operation': 'set_mode', 'mode': mode.name, 'value': enabled},
+  );
+
   void _request(
     String key,
     Object value,

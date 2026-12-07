@@ -9,6 +9,76 @@ import 'package:veloce_lua_core/veloce_lua_core.dart';
 
 void main() {
   testWidgets(
+    'four-zone panel combines air outlets and waits for mode feedback',
+    (tester) async {
+      final bus = VehicleDataBus();
+      final requests = <Map<String, Object>>[];
+      final service = VehicleClimateService(
+        capabilities: ClimateCapabilities(
+          zones: {
+            for (final z in [
+              'front_left',
+              'front_right',
+              'rear_left',
+              'rear_right',
+            ])
+              z: ClimateTemperatureRange(18, 28, .5),
+          },
+          modes: ClimateMode.values.toSet(),
+          fan: ClimateRange(0, 8, 1),
+          acSupported: true,
+        ),
+        diagnostics: DiagnosticsService(),
+        vehicle: VeloceVehicleDataService(bus),
+        authorize: (id) async => id == 'controls',
+        publish: (request) async {
+          requests.add(request);
+        },
+      )..invalidate(available: true);
+      for (final mode in ClimateMode.values) {
+        bus.publish(mode.signal, false, sourcePluginId: 'controls');
+      }
+      await tester.pump();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: DashboardClimate(service: service, onDismiss: () {}),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(ClimateTemperatureControl), findsNWidgets(4));
+      for (final label in ['SYNC', 'AUTO', 'Upper', 'Face', 'Feet']) {
+        await tester.tap(find.text(label));
+        await tester.pump();
+        final mode = ClimateMode.values.byName(label.toLowerCase());
+        expect(requests.last, {
+          'operation': 'set_mode',
+          'mode': mode.name,
+          'value': true,
+        });
+        expect(service.current.modes[mode]!.pending, isTrue);
+        bus.publish(mode.signal, true, sourcePluginId: 'controls');
+        await tester.pump();
+        await tester.pump();
+        expect(service.current.modes[mode]!.confirmed, isTrue);
+        expect(service.current.modes[mode]!.pending, isFalse);
+      }
+      await tester.tap(find.byTooltip('Rear right warmer'));
+      await tester.pump();
+      expect(requests.last['zone'], 'rear_right');
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await service.close();
+      await bus.close();
+    },
+  );
+
+  testWidgets(
     'passive climate follows feedback, ignores edits and expires stale values',
     (tester) async {
       final data = VehicleDataBus();
