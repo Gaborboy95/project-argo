@@ -71,7 +71,7 @@ final class VehicleIntegrationManifestParser {
         capabilities: capabilities,
         requiresListenOnlyCan: listenOnly,
         climate: source.containsKey('climate')
-            ? ClimateCapabilities.parse(source['climate'])
+            ? ClimateCapabilities.parse(source['climate'], readOnly: listenOnly)
             : null,
       );
     } on ArgumentError catch (error) {

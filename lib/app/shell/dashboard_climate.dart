@@ -31,6 +31,8 @@ class DashboardClimate extends StatelessWidget {
                   child: Text(
                     state.simulated && !compact
                         ? 'Climate • simulation'
+                        : caps?.readOnly == true
+                        ? 'Climate • Read only'
                         : 'Climate',
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
@@ -53,6 +55,12 @@ class DashboardClimate extends StatelessWidget {
                   for (final side in [
                     ('Left', 'front_left'),
                     ('Right', 'front_right'),
+                    if (caps?.readOnly == true &&
+                        caps!.zones.containsKey('rear_left'))
+                      ('Rear left', 'rear_left'),
+                    if (caps?.readOnly == true &&
+                        caps!.zones.containsKey('rear_right'))
+                      ('Rear right', 'rear_right'),
                   ])
                     Expanded(
                       child: ClimateTemperatureControl(
@@ -76,29 +84,31 @@ class DashboardClimate extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  IconButton(
-                    tooltip: 'Lower fan',
-                    onPressed: state.available
-                        ? () => service!.requestFanLevel(
-                            range.snap((fan ?? range.min) - range.step),
-                          )
-                        : null,
-                    icon: const Icon(Icons.remove),
-                  ),
+                  if (caps?.readOnly != true)
+                    IconButton(
+                      tooltip: 'Lower fan',
+                      onPressed: state.canAdjust
+                          ? () => service!.requestFanLevel(
+                              range.snap((fan ?? range.min) - range.step),
+                            )
+                          : null,
+                      icon: const Icon(Icons.remove),
+                    ),
                   Text(
                     fan == null
                         ? '--'
                         : '$fan / ${range.max}${state.fan.pending ? ' …' : ''}',
                   ),
-                  IconButton(
-                    tooltip: 'Raise fan',
-                    onPressed: state.available
-                        ? () => service!.requestFanLevel(
-                            range.snap((fan ?? range.min) + range.step),
-                          )
-                        : null,
-                    icon: const Icon(Icons.add),
-                  ),
+                  if (caps?.readOnly != true)
+                    IconButton(
+                      tooltip: 'Raise fan',
+                      onPressed: state.canAdjust
+                          ? () => service!.requestFanLevel(
+                              range.snap((fan ?? range.min) + range.step),
+                            )
+                          : null,
+                      icon: const Icon(Icons.add),
+                    ),
                 ],
               ),
               if (state.fan.failure != null) Text(state.fan.failure!),
@@ -109,7 +119,7 @@ class DashboardClimate extends StatelessWidget {
                   'A/C${state.ac.displayed == null ? ' — unknown' : ''}${state.ac.pending ? ' …' : ''}',
                 ),
                 selected: state.ac.displayed == true,
-                onSelected: state.available
+                onSelected: state.canAdjust
                     ? (v) => service!.requestAc(v)
                     : null,
               ),

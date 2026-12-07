@@ -54,7 +54,7 @@ Other unknown JSON fields are ignored by the current parser; there is no plugin-
 credential, CAN-interface or schema-extension field in this schema.
 Recognized capability constants are `vehicle.telemetry`, `climate.control`,
 `parking.sensors`, `camera.reverse`; syntactically valid additional IDs are
-accepted metadata, not dynamically implemented features. Parking remains placeholder UI. Climate requires both `climate.control` and usable
+accepted metadata, not dynamically implemented features. Parking remains placeholder UI. A listen-only profile with `vehicle.telemetry` and climate ranges displays live feedback without accepting climate commands. Active adjustment requires both `climate.control` and usable
 climate metadata; declaring the capability alone does not invent a temperature range.
 
 Plugin-root precedence is explicit `VELOCE_PLUGIN_DIR` → selected bundle's

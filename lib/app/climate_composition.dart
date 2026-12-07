@@ -41,7 +41,9 @@ Future<void> registerClimateService({
     isLoaded: runtime.pluginManager.isLoaded,
     root: integration?.velocePluginDirectory,
     capabilities:
-        profile.capabilities.contains(VehicleCapabilities.climateControl)
+        profile.capabilities.contains(VehicleCapabilities.climateControl) ||
+            (profile.requiresListenOnlyCan &&
+                profile.capabilities.contains(VehicleCapabilities.telemetry))
         ? profile.climate
         : null,
     vehicle: services.get<VehicleDataService>(),

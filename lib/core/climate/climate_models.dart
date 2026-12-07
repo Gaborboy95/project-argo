@@ -40,6 +40,7 @@ class ClimateCapabilities {
     required Map<ClimateZoneId, ClimateTemperatureRange> zones,
     this.fan,
     this.acSupported = false,
+    this.readOnly = false,
   }) : zones = Map.unmodifiable(zones) {
     if (zones.length > 8 ||
         zones.keys.any(
@@ -51,9 +52,10 @@ class ClimateCapabilities {
   final Map<ClimateZoneId, ClimateTemperatureRange> zones;
   final ClimateRange? fan;
   final bool acSupported;
+  final bool readOnly;
   bool get usable => zones.isNotEmpty || fan != null || acSupported;
 
-  static ClimateCapabilities parse(Object? value) {
+  static ClimateCapabilities parse(Object? value, {bool readOnly = false}) {
     if (value is! Map<String, Object?>) {
       throw const FormatException('climate must be an object');
     }
@@ -94,6 +96,7 @@ class ClimateCapabilities {
       fan: value.containsKey('fan')
           ? range(value['fan'], 'min', 'max', 'step')
           : null,
+      readOnly: readOnly,
       acSupported: features.contains('ac'),
     );
   }
@@ -132,6 +135,7 @@ class ClimateSnapshot {
   }) : temperatures = Map.unmodifiable(temperatures);
   final ClimateCapabilities? capabilities;
   final bool available, simulated;
+  bool get canAdjust => available && capabilities?.readOnly == false;
   final Map<ClimateZoneId, ClimateValue<double>> temperatures;
   final ClimateValue<double> fan;
   final ClimateValue<bool> ac;

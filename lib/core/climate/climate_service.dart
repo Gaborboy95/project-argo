@@ -150,6 +150,15 @@ class VehicleClimateService implements ClimateService {
     if (point.sequence <= (_sequences[point.key] ?? -1)) return;
     _sequences[point.key] = point.sequence;
     final old = _values[point.key] ?? const ClimateValue<Object>();
+    if (capabilities?.readOnly == true) {
+      _deadlines.remove(point.key)?.cancel();
+      _deadlines[point.key] = timer(const Duration(seconds: 4), () {
+        _deadlines.remove(point.key);
+        _values.remove(point.key);
+        _emit();
+      });
+      if (old.confirmed == value) return;
+    }
     final matched =
         old.requested != null &&
         old.requested == value &&
@@ -193,7 +202,7 @@ class VehicleClimateService implements ClimateService {
     Map<String, Object> payload, {
     bool debounce = false,
   }) {
-    if (_closed || !_available) return;
+    if (_closed || !_available || capabilities?.readOnly == true) return;
     final validated = _validated(key, value);
     if (!keys.contains(key) || validated == null) {
       throw ArgumentError('Unsupported climate request');

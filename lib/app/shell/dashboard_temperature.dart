@@ -255,16 +255,16 @@ class ClimateTemperatureControl extends StatelessWidget {
             ),
           Expanded(
             child: DashboardTemperature(
-              compact: compact,
+              compact: compact || state.capabilities?.readOnly == true,
               side: side,
               value: value.displayed,
-              range: range,
+              range: state.canAdjust ? range : null,
               pending: value.pending,
               failure: value.failure,
-              onChange: range == null
+              onChange: !state.canAdjust || range == null
                   ? null
                   : (v) => service!.requestTemperature(zone, v),
-              onImmediate: range == null
+              onImmediate: !state.canAdjust || range == null
                   ? null
                   : (v) =>
                         service!.requestTemperature(zone, v, immediate: true),

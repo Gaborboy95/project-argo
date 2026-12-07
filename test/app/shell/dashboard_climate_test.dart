@@ -9,6 +9,64 @@ import 'package:veloce_lua_core/veloce_lua_core.dart';
 
 void main() {
   testWidgets(
+    'passive climate follows feedback, ignores edits and expires stale values',
+    (tester) async {
+      final data = VehicleDataBus();
+      final requests = <Object>[];
+      final service = VehicleClimateService(
+        capabilities: ClimateCapabilities(
+          zones: {'front_left': ClimateTemperatureRange(18, 28, .5)},
+          readOnly: true,
+        ),
+        vehicle: VeloceVehicleDataService(data),
+        diagnostics: DiagnosticsService(),
+        authorize: (_) async => true,
+        publish: (request) async {
+          requests.add(request);
+        },
+      )..invalidate(available: true);
+      var opened = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ClimateTemperatureControl(
+              service: service,
+              zone: 'front_left',
+              side: 'Left',
+              scale: 1,
+              onTap: () => opened = true,
+            ),
+          ),
+        ),
+      );
+      for (final value in [24.0, 23.5, 23.0, 24.0]) {
+        data.publish(
+          'climate.front_left.target_temperature_c',
+          value,
+          sourcePluginId: 'observer',
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('${value.toStringAsFixed(1)}°'), findsOneWidget);
+      }
+      await tester.tap(find.byKey(const ValueKey('temperature-Left')));
+      expect(opened, isTrue);
+      await tester.drag(
+        find.byKey(const ValueKey('temperature-Left')),
+        const Offset(80, 0),
+      );
+      service.requestTemperature('front_left', 26, immediate: true);
+      await tester.pump(const Duration(seconds: 1));
+      expect(requests, isEmpty);
+      expect(find.text('24.0°'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.text('--'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await service.close();
+    },
+  );
+
+  testWidgets(
     'compact temperatures open climate and fit pending or failed large text',
     (tester) async {
       final service = VehicleClimateService(
