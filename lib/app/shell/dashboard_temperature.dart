@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../core/haptics/haptics.dart';
 import '../../core/climate/climate_service.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -43,6 +44,11 @@ class _DashboardTemperatureState extends State<DashboardTemperature> {
     if (!_enabled) return;
     final next = widget.range!.snap(value);
     if (next != widget.value) {
+      Haptics.play(
+        next == widget.range!.minC || next == widget.range!.maxC
+            ? Pulse.limit
+            : Pulse.step,
+      );
       (immediate ? widget.onImmediate ?? widget.onChange : widget.onChange)
           ?.call(next);
     }

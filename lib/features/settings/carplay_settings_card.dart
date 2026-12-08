@@ -1,3 +1,4 @@
+import '../../core/haptics/haptics.dart';
 import '../projection/projection_recovery_panel.dart';
 import '../../core/audio/microphone_ownership.dart';
 import '../shared/argo_components.dart';
@@ -94,7 +95,7 @@ class CarPlaySettingsCard extends StatelessWidget {
                 title: const Text('Enable CarPlay'),
                 value: settings['enabled'] == true,
                 onChanged: enabled
-                    ? (v) => service.configure({'enabled': v})
+                    ? Haptics.toggle((v) => service.configure({'enabled': v}))
                     : null,
               ),
               SwitchListTile(
@@ -105,7 +106,9 @@ class CarPlaySettingsCard extends StatelessWidget {
                 ),
                 value: settings['auto_connect'] == true,
                 onChanged: enabled
-                    ? (v) => service.configure({'auto_connect': v})
+                    ? Haptics.toggle(
+                        (v) => service.configure({'auto_connect': v}),
+                      )
                     : null,
               ),
               if (service.current['wireless'] == true) ...[
@@ -280,7 +283,9 @@ class CarPlaySettingsCard extends StatelessWidget {
                   title: const Text('Right-hand drive'),
                   value: settings['right_hand_drive'] == true,
                   onChanged: enabled
-                      ? (v) => service.configure({'right_hand_drive': v})
+                      ? Haptics.toggle(
+                          (v) => service.configure({'right_hand_drive': v}),
+                        )
                       : null,
                 ),
               ],

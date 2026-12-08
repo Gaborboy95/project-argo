@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/haptics/haptics.dart';
 import '../../../core/media/media_state.dart';
 
 /// The icon describes the requested action; playback state is never changed
@@ -105,13 +106,17 @@ class MediaTransportControls extends StatelessWidget {
     return filledPrimary && primary
         ? IconButton.filled(
             tooltip: tooltip,
-            onPressed: busy ? null : () => onCommand(command),
+            onPressed: busy
+                ? null
+                : Haptics.wrap(() => onCommand(command), Pulse.transport),
             icon: child,
           )
         : IconButton(
             padding: EdgeInsets.zero,
             tooltip: tooltip,
-            onPressed: busy ? null : () => onCommand(command),
+            onPressed: busy
+                ? null
+                : Haptics.wrap(() => onCommand(command), Pulse.transport),
             icon: child,
           );
   }

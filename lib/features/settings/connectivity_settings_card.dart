@@ -1,3 +1,5 @@
+import '../../core/haptics/haptics.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/connectivity/connectivity_service.dart';
@@ -169,7 +171,7 @@ class _ConnectivitySettingsCardState extends State<ConnectivitySettingsCard> {
             ready &&
                 (state.projectionEnabled ??
                     (state.enabled || state.wirelessAvailable == true))
-            ? (value) => _command('enable', accept: value)
+            ? Haptics.toggle((value) => _command('enable', accept: value))
             : null,
       ),
       const SizedBox(height: 16),

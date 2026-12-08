@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import '../core/haptics/haptics.dart';
 import '../core/diagnostics/diagnostics_service.dart';
 import 'argo_error_capture.dart';
 import 'bootstrap.dart';
@@ -18,6 +19,7 @@ void runArgoApplication({
   runZonedGuarded(
     () async {
       WidgetsFlutterBinding.ensureInitialized();
+      Haptics.configure(processEnvironment);
       errorCapture = ArgoErrorCapture.install(diagnostics);
       runApp(
         await bootstrapArgoApplication(

@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/haptics/haptics.dart';
+
 /// Small product vocabulary layered on the user's Material color/scale choices.
 abstract final class ArgoSpacing {
   static const page = 24.0, section = 24.0, gap = 12.0, radius = 16.0;
@@ -119,11 +121,11 @@ class ArgoDeviceChoice extends StatelessWidget {
                     ? 'Selected'
                     : 'Available'),
           ),
-          onTap: available ? onSelect : null,
+          onTap: available ? Haptics.wrap(onSelect) : null,
           trailing: onPreview == null
               ? null
               : TextButton(
-                  onPressed: available ? onPreview : null,
+                  onPressed: available ? Haptics.wrap(onPreview) : null,
                   child: const Text('Preview'),
                 ),
         ),
@@ -174,7 +176,10 @@ class _ArgoExpansionTileState extends State<ArgoExpansionTile> {
       tilePadding: widget.tilePadding,
       childrenPadding: widget.childrenPadding,
       expandedCrossAxisAlignment: widget.expandedCrossAxisAlignment,
-      onExpansionChanged: widget.onExpansionChanged,
+      onExpansionChanged: (expanded) {
+        Haptics.play(Pulse.panel);
+        widget.onExpansionChanged?.call(expanded);
+      },
       children: widget.children,
     ),
   );
@@ -193,7 +198,10 @@ Future<bool> confirmArgoAction(
         content: Text(explanation),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: Haptics.wrap(
+              () => Navigator.pop(context, false),
+              Pulse.disable,
+            ),
             child: const Text('Cancel'),
           ),
           FilledButton(
@@ -201,7 +209,10 @@ Future<bool> confirmArgoAction(
               backgroundColor: Theme.of(context).colorScheme.error,
               foregroundColor: Theme.of(context).colorScheme.onError,
             ),
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: Haptics.wrap(
+              () => Navigator.pop(context, true),
+              Pulse.enable,
+            ),
             child: Text(action),
           ),
         ],

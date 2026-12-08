@@ -1,3 +1,4 @@
+import '../../core/haptics/haptics.dart';
 import '../../core/camera/camera_service.dart';
 import '../../core/climate/climate_service.dart';
 
@@ -185,9 +186,9 @@ class DashboardDock extends StatelessWidget {
             key: ValueKey('${favorite ? 'favorite' : 'recent'}-${m.id}'),
             isSelected: activeModule == m.id,
             onPressed: removing
-                ? () => onRemove(m.id)
+                ? Haptics.wrap(() => onRemove(m.id), Pulse.disable)
                 : available
-                ? () => onOpenApp(m.id)
+                ? Haptics.wrap(() => onOpenApp(m.id))
                 : null,
             icon: Opacity(
               opacity: available || removing ? 1 : .45,
@@ -293,7 +294,7 @@ class DashboardDock extends StatelessWidget {
         side: side,
         scale: scale,
         compact: compact,
-        onTap: () => onClimate(side),
+        onTap: Haptics.wrap(() => onClimate(side), Pulse.panel),
       );
   Widget _button(
     String label,
@@ -310,7 +311,7 @@ class DashboardDock extends StatelessWidget {
         child: IconButton(
           tooltip: label,
           isSelected: selected,
-          onPressed: tap,
+          onPressed: Haptics.wrap(tap, Pulse.panel),
           icon: Icon(
             icon,
             size: math.min(32 * scale, math.min(c.maxWidth, c.maxHeight) * .65),
@@ -369,11 +370,14 @@ class _DockLauncherState extends State<_DockLauncher> {
     onVerticalDragStart: (_) => distance = 0,
     onVerticalDragUpdate: (d) => distance += d.delta.dy,
     onVerticalDragEnd: (d) {
-      if (distance < -24 || (d.primaryVelocity ?? 0) < -450) widget.onOpen();
+      if (distance < -24 || (d.primaryVelocity ?? 0) < -450) {
+        Haptics.play(Pulse.panel);
+        widget.onOpen();
+      }
     },
     child: IconButton(
       tooltip: 'Apps',
-      onPressed: widget.onTap,
+      onPressed: Haptics.wrap(widget.onTap, Pulse.panel),
       icon: Icon(Icons.apps_rounded, size: 32 * widget.scale),
     ),
   );

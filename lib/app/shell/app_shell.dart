@@ -606,7 +606,9 @@ class _AppShellState extends State<AppShell>
                                 maxWidth: panel == 'apps'
                                     ? 820
                                     : constraints.maxWidth,
-                                minHeight: panel == 'apps' ? 0 : sheetHeight,
+                                minHeight: panel == 'apps' || panel == 'climate'
+                                    ? 0
+                                    : sheetHeight,
                               ),
                               child: DashboardPanel(
                                 key: ValueKey(_panel),

@@ -1,3 +1,5 @@
+import '../../core/haptics/haptics.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/connectivity/device_connection_service.dart';
@@ -117,7 +119,9 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
                 ),
                 value: service.autoConnect,
                 onChanged: ready
-                    ? (value) => _run(() => service.setAutoConnect(value))
+                    ? Haptics.toggle(
+                        (value) => _run(() => service.setAutoConnect(value)),
+                      )
                     : null,
               ),
               const SizedBox(height: 12),
@@ -180,6 +184,7 @@ class _DeviceHubCardState extends State<DeviceHubCard> {
                 subtitle: const Text('Include devices without a name.'),
                 value: showAll,
                 onChanged: (value) async {
+                  Haptics.play(value ? Pulse.enable : Pulse.disable);
                   try {
                     await service.setShowAllBluetoothDevices(value);
                   } on Object catch (error) {

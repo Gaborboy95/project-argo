@@ -1,3 +1,4 @@
+import '../../core/haptics/haptics.dart';
 import '../../core/diagnostics/service_failure.dart';
 import '../../core/settings/app_setting_keys.dart';
 import '../../core/settings/settings_service.dart';
@@ -62,7 +63,9 @@ class AudioSettingsCard extends StatelessWidget {
                 title: const Text('Mute output'),
                 value: s.muted,
                 onChanged: s.backendAvailable && s.capabilities.mute
-                    ? (v) => _run(context, () => audio.setMuted(v))
+                    ? Haptics.toggle(
+                        (v) => _run(context, () => audio.setMuted(v)),
+                      )
                     : null,
               ),
               if (settings case final preferences?)
@@ -104,11 +107,13 @@ class AudioSettingsCard extends StatelessWidget {
                         value: preferences.get(
                           AppSettingKeys.spotifyResumeOnStartup,
                         ),
-                        onChanged: (value) => _run(
-                          context,
-                          () => preferences.set(
-                            AppSettingKeys.spotifyResumeOnStartup,
-                            value,
+                        onChanged: Haptics.toggle(
+                          (value) => _run(
+                            context,
+                            () => preferences.set(
+                              AppSettingKeys.spotifyResumeOnStartup,
+                              value,
+                            ),
                           ),
                         ),
                       ),

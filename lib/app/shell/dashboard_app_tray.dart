@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/haptics/haptics.dart';
 import '../navigation/app_module.dart';
 
 /// Only drags that originate in the app tray or favorites can edit the dock.
@@ -128,12 +129,12 @@ class DashboardAppTray extends StatelessWidget {
                     child: Text('Apps', style: theme.textTheme.titleLarge),
                   ),
                   TextButton(
-                    onPressed: () => onEdit(!editing),
+                    onPressed: Haptics.wrap(() => onEdit(!editing)),
                     child: Text(editing ? 'Done' : 'Edit dock'),
                   ),
                   IconButton(
                     tooltip: 'Close apps',
-                    onPressed: onClose,
+                    onPressed: Haptics.wrap(onClose, Pulse.panel),
                     icon: const Icon(Icons.close),
                   ),
                 ],
@@ -192,7 +193,9 @@ class DashboardAppTray extends StatelessWidget {
         key: ValueKey('tray-${module.id}'),
         borderRadius: BorderRadius.circular(12),
         onTap: active
-            ? () => editing ? onToggleFavorite(module.id) : onOpen(module.id)
+            ? Haptics.wrap(
+                () => editing ? onToggleFavorite(module.id) : onOpen(module.id),
+              )
             : null,
         child: Opacity(
           opacity: active ? 1 : .5,

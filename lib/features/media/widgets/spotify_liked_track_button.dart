@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/haptics/haptics.dart';
 import '../../../integrations/spotify/spotify_catalog.dart';
 
 class SpotifyLikedTrackButton extends StatefulWidget {
@@ -124,6 +125,13 @@ class _SpotifyLikedTrackButtonState extends State<SpotifyLikedTrackButton> {
 
   Future<void> _press() async {
     if (_busy || !widget.enabled) return;
+    Haptics.play(
+      _saved == null
+          ? Pulse.tap
+          : _saved!
+          ? Pulse.disable
+          : Pulse.enable,
+    );
     if (_needsAuthorization) return _link();
     final saved = _saved;
     if (saved == null) return _read(showError: true);

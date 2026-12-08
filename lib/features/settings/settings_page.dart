@@ -1,3 +1,4 @@
+import '../../core/haptics/haptics.dart';
 import '../../core/camera/camera_presentation_policy.dart';
 import '../../core/camera/camera_service.dart';
 import '../setup/setup_assistant.dart';
@@ -171,6 +172,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               value: settings.get(AppSettingKeys.showCameraInReverse),
               onChanged: (value) async {
+                Haptics.play(value ? Pulse.enable : Pulse.disable);
                 try {
                   await settings.set(AppSettingKeys.showCameraInReverse, value);
                 } on Object {
@@ -259,7 +261,9 @@ class _SettingsPageState extends State<SettingsPage> {
               borderRadius: BorderRadius.circular(16),
               child: InkWell(
                 borderRadius: BorderRadius.circular(16),
-                onTap: () => setState(() => selectedSection = sections[i].$1),
+                onTap: Haptics.wrap(
+                  () => setState(() => selectedSection = sections[i].$1),
+                ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,

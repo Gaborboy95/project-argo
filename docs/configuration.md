@@ -498,3 +498,12 @@ as unverified in Argo.
 Wired CarPlay may opt into `"usb_lease": true` in `carplay.json` after installing
 the [fixed polkit helper](carplay.md#automatic-usb-configuration-lease). This keeps
 the receiver unprivileged and restores normal USB mode on daemon shutdown.
+
+
+## Display haptics on Linux
+
+The [Arduino Nano sketch](../tool/haptics/ArgoHaptics/ArgoHaptics.ino) uses the built-in Wire library. Upload it unchanged to test the onboard LED. Set `ARGO_HAPTIC_DEVICE` to the dedicated Nano's USB serial path before launching Argo. Prefer a unique `/dev/serial/by-id/` or `/dev/serial/by-path/` entry. Leave it unset to disable haptics. Argo never scans serial ports. Opening the port may reset the Nano.
+
+For an LRA use an I²C-compatible DRV2605L breakout with suitable logic levels and power. Configure the rated-voltage and overdrive register codes for the actual actuator per the [TI datasheet](https://www.ti.com/lit/ds/symlink/drv2605l.pdf). The sketch defaults to LED only until both codes are set. Calibration runs on boot. A calibration error leaves motor output disabled. The initial drive time is the chip default. Check the measured resonance after mounting.
+
+With Argo closed, open Serial Monitor at 115200 baud with LF line endings. Try `@S` for a detent, `@L` for an end stop, `@T` for a tap, `@Y` and `@N` for switches, `@P` for a panel or `@M` for media. After successful calibration, `@?` plays a brief test waveform and reads the active period from register `0x22`. Repeat the measurement to check consistency. The frequency readout does not establish a safe drive voltage.

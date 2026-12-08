@@ -4,6 +4,7 @@ import 'dart:ui' show ViewFocusEvent, ViewFocusState;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/haptics/haptics.dart';
 import '../../core/audio/audio_service.dart';
 
 /// One in-flight write plus one replaceable target. No pointer event backlog.
@@ -47,6 +48,9 @@ class _DashboardVolumeState extends State<DashboardVolume>
   Future<void> _mute() async {
     if (widget.audio?.current.capabilities.mute != true) return;
     try {
+      Haptics.play(
+        widget.audio!.current.muted == true ? Pulse.enable : Pulse.disable,
+      );
       await widget.audio!.toggleMuted();
     } on Object {
       if (mounted) {
@@ -162,7 +166,13 @@ class _DashboardVolumeState extends State<DashboardVolume>
               120.0,
               400.0,
             );
-            _value = (_originVolume + delta / travel).clamp(0.0, 1.0);
+            final next = (_originVolume + delta / travel).clamp(0.0, 1.0);
+            if (next != _value && (next == 0 || next == 1)) {
+              Haptics.play(Pulse.limit);
+            } else if ((next * 20).round() != (_value * 20).round()) {
+              Haptics.play(Pulse.step);
+            }
+            _value = next;
             widget.onIndicator(_value);
             _queue(_value);
           },
